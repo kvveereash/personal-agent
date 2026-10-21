@@ -1,0 +1,46 @@
+# Model provider settings. Agent code never hard-codes a model:
+# change `active` here (or set AGENT_PROVIDER in .env) to switch backends.
+#
+# Model IDs change often. Before editing, check the provider's current list:
+#   Groq:       https://console.groq.com/docs/models
+#   OpenRouter: https://openrouter.ai/models?max_price=0   (free IDs end in ":free")
+#   Ollama:     run `ollama list` to see what is pulled on this laptop
+
+[settings]
+# Local by default so nothing calls a remote API unless you choose it,
+# e.g. `python -m personal_agent chat --provider groq`.
+active = "ollama-local"
+# The local model to offer when a free remote provider is unavailable.
+# It is offered, never switched to silently.
+fallback = "ollama-local"
+# Paid providers are refused unless this is true. Keep it false.
+allow_paid = false
+
+[providers.groq]
+kind = "groq"                      # LiteLLM prefix -> "groq/<model>"
+model = "openai/gpt-oss-120b"      # Groq production model (checked 2026-10-21)
+hosting = "remote"
+cost = "free"                      # free plan, rate limited
+api_key_env = "GROQ_API_KEY"
+timeout_s = 60
+max_retries = 1
+
+[providers.openrouter]
+kind = "openrouter"
+model = "google/gemma-4-31b-it:free"   # open-weight, tool calling; on free list 2026-10-21
+hosting = "remote"
+cost = "free"                      # 50 requests/day without purchased credits
+api_key_env = "OPENROUTER_API_KEY"
+base_url = "https://openrouter.ai/api/v1"
+timeout_s = 60
+max_retries = 1
+
+[providers.ollama-local]
+kind = "ollama"
+model = "qwen3.5:2b"               # pulled on this laptop; supports tool calling
+hosting = "local"
+cost = "free"
+base_url = "http://localhost:11434"
+reasoning_effort = "none"          # without this the 2B model "thinks" for 80s+ and replies empty
+timeout_s = 120                    # CPU inference is slow on first load
+max_retries = 0

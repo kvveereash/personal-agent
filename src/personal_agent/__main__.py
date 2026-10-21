@@ -1,0 +1,84 @@
+"""Command line entry point: `python -m personal_agent [command]` (default: chat)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from dotenv import load_dotenv
+
+from personal_agent.config import PROJECT_ROOT, ConfigError, ProviderConfig, Settings, load_settings
+from personal_agent.doctor import report
+from personal_agent.llm import ProviderUnavailable, connection_kwargs, ping
+
+
+def _pick_provider(settings: Settings, name: str | None) -> ProviderConfig | None:
+    if not name:
+        return settings.active
+    return settings.providers.get(name)
+
+
+def _ping(settings: Settings, provider: ProviderConfig) -> int:
+    try:
+        connection_kwargs(provider)  # fail on a missing key before announcing anything
+        if not provider.is_local:
+            print(f"Note: this uses 1 request of {provider.name}'s free quota.")
+        print(f"Pinging {provider.label()} ...", flush=True)
+        result = ping(provider)
+    except (ConfigError, ProviderUnavailable) as exc:
+        print(f"Failed: {exc}", file=sys.stderr)
+        fallback = settings.fallback
+        if fallback and not provider.is_local:
+            print(f"Local fallback available: python -m personal_agent ping --provider {fallback.name}", file=sys.stderr)
+        return 1
+
+    if not result.text:
+        print("Warning: the model returned no text. A reasoning model may have used every token thinking;"
+              " try reasoning_effort = \"none\" for this provider.", file=sys.stderr)
+    tokens = f"{result.prompt_tokens} in / {result.completion_tokens} out" if result.prompt_tokens is not None else "not reported"
+    print(f"Reply:   {result.text}")
+    print(f"Latency: {result.latency_s:.2f}s")
+    print(f"Tokens:  {tokens}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="personal_agent")
+    sub = parser.add_subparsers(dest="command")
+    chat_cmd = sub.add_parser("chat", help="interactive chat with the agent (default)")
+    sub.add_parser("doctor", help="check setup without calling any remote model")
+    ping_cmd = sub.add_parser("ping", help="send one tiny request to a model")
+    for cmd in (chat_cmd, ping_cmd):
+        cmd.add_argument("--provider", help="provider name from config/providers.toml (default: active)")
+    args = parser.parse_args(argv)
+    command = args.command or "chat"
+
+    load_dotenv(PROJECT_ROOT / ".env")
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        return 2
+
+    if command == "doctor":
+        print(report(settings))
+        return 0
+
+    provider = _pick_provider(settings, getattr(args, "provider", None))
+    if provider is None:
+        print(f"Unknown provider '{args.provider}'. Choose one of {sorted(settings.providers)}.", file=sys.stderr)
+        return 2
+
+    if command == "ping":
+        return _ping(settings, provider)
+
+    from personal_agent.chat import run_chat
+
+    # CrewAI logs raw tracebacks at ERROR level; the chat prints its own short error line.
+    logging.disable(logging.ERROR)
+    return run_chat(settings, provider)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
