@@ -28,7 +28,7 @@ GROQ = SETTINGS.providers["groq"]
     ("remember that my sister lives in Pune", "my sister lives in Pune"),
     ("REMEMBER THAT the project is called Atlas!", "the project is called Atlas"),
     ("  Remember that   I am vegetarian  ", "I am vegetarian"),
-    ("﻿Remember that I work at Acme", "I work at Acme"),  # PowerShell pipe prefix
+    ("\ufeffRemember that I work at Acme", "I work at Acme"),  # PowerShell pipe prefix
 ])
 def test_unambiguous_requests_are_parsed(text, fact):
     assert parse_remember_that(text) == fact

@@ -66,9 +66,9 @@ def test_help_command():
 
 
 def test_commands_work_with_powershell_bom():
-    # Regression: `"help" | python -m personal_agent` sent "﻿help" to the model.
+    # Regression: `"help" | python -m personal_agent` sent "\ufeffhelp" to the model.
     asked = []
-    _, out = run(["﻿help", "﻿exit"], lambda r: asked.append(r) or "x")
+    _, out = run(["\ufeffhelp", "\ufeffexit"], lambda r: asked.append(r) or "x")
     assert asked == []
     assert out.count("Commands:") == 2
 

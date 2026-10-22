@@ -57,7 +57,7 @@ _PRONOUNS = {
 
 def is_memory_question(text: str) -> bool:
     """True only for a short, single-line question about the user that is not a task."""
-    text = (text or "").replace("﻿", "").strip()
+    text = (text or "").replace("\ufeff", "").strip()
     if not text or len(text) > MAX_QUESTION_CHARS or "\n" in text:
         return False
     if not _QUESTION_START.match(text) or not _FIRST_PERSON.search(text):

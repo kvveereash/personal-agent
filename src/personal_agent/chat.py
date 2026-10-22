@@ -53,7 +53,7 @@ def parse_remember_that(user_input: str) -> str | None:
     retrieved memories, tool output or model text. The line must START with the
     phrase, so quoting it ('He said "remember that ..."') does not count.
     """
-    text = (user_input or "").replace("﻿", "").strip()
+    text = (user_input or "").replace("\ufeff", "").strip()
     match = _REMEMBER_THAT.fullmatch(text)
     if not match or "\n" in text or "\r" in text:
         return None
@@ -135,7 +135,7 @@ def chat_loop(
     while True:
         try:
             # PowerShell 5.1 prefixes piped input with a byte-order mark.
-            request = read("\nyou> ").replace("﻿", "").strip()
+            request = read("\nyou> ").replace("\ufeff", "").strip()
         except (EOFError, KeyboardInterrupt):
             write("\nGoodbye.")
             return 0
@@ -185,7 +185,7 @@ def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Ca
         except (EOFError, KeyboardInterrupt):
             write("")
             return False
-        return answer.replace("﻿", "").strip().lower() in CONFIRM_WORDS
+        return answer.replace("\ufeff", "").strip().lower() in CONFIRM_WORDS
 
     return confirm
 
