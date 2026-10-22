@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 
 from personal_agent.config import ConfigError, ProviderConfig, get_api_key
 
@@ -32,11 +33,40 @@ def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = 
     return kwargs
 
 
+@cache
+def _litellm_client_class():
+    """CrewAI's LiteLLM client, minus its internal prompt-cache marker.
+
+    CrewAI 1.15.28 tags agent messages with {"cache_breakpoint": True}. Its
+    native clients (Ollama, OpenRouter) strip the tag before sending; its
+    LiteLLM client does not, and Groq rejects the request with HTTP 400
+    ("property 'cache_breakpoint' is unsupported"). Remove this class once
+    test_upstream_litellm_client_still_sends_marker starts failing.
+    """
+    from crewai import LLM
+    from crewai.llms.cache import CACHE_BREAKPOINT_KEY
+
+    class LiteLLMWithoutCacheMarker(LLM):
+        def _format_messages_for_provider(self, messages):
+            # Copy each message: CrewAI reuses its message list across calls.
+            cleaned = [
+                {k: v for k, v in m.items() if k != CACHE_BREAKPOINT_KEY} if isinstance(m, dict) else m
+                for m in messages
+            ]
+            return super()._format_messages_for_provider(cleaned)
+
+    return LiteLLMWithoutCacheMarker
+
+
 def build_crewai_llm(provider: ProviderConfig, env: Mapping[str, str] | None = None):
     """The model object CrewAI agents use (Phase A onward)."""
     from crewai import LLM
 
-    return LLM(**connection_kwargs(provider, env), max_retries=provider.max_retries)
+    kwargs = {**connection_kwargs(provider, env), "max_retries": provider.max_retries}
+    llm = LLM(**kwargs)
+    if type(llm) is LLM:  # CrewAI fell back to LiteLLM (e.g. Groq); native clients need no fix
+        llm = _litellm_client_class()(**kwargs)
+    return llm
 
 
 @dataclass
