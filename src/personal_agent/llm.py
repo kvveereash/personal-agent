@@ -47,8 +47,11 @@ class PingResult:
     completion_tokens: int | None
 
 
+PING_MAX_TOKENS = 512  # room for reasoning models to think and still answer
+
+
 def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env: Mapping[str, str] | None = None) -> PingResult:
-    """Send one tiny request. Remote providers spend one request of free quota."""
+    """Send exactly one request, never retried: a diagnostic must not spend extra free quota."""
     import litellm
 
     kwargs = connection_kwargs(provider, env)
@@ -57,8 +60,9 @@ def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env
     try:
         response = litellm.completion(
             messages=[{"role": "user", "content": prompt}],
-            num_retries=provider.max_retries,
-            max_tokens=200,
+            num_retries=0,
+            max_retries=0,
+            max_tokens=PING_MAX_TOKENS,
             **kwargs,
         )
     except litellm.RateLimitError as exc:
