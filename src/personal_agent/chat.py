@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -11,6 +12,7 @@ from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, Pr
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
+from personal_agent.memory_answers import answer_from_memory
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import NoteStore
 from personal_agent.semantic import SemanticUnavailable
@@ -36,6 +38,30 @@ MAX_REQUEST_CHARS = 4000
 MAX_ERROR_CHARS = 300
 
 Command = Callable[[str], str]  # receives the text after the command words
+
+# "Remember that <fact>" typed by the user is saved by code, not by the model:
+# small local models do not reliably choose the remember_fact tool.
+_REMEMBER_THAT = re.compile(r"remember that\s+(?P<fact>.+)", re.IGNORECASE)
+# "Remember that time/day ..." asks to recall something; it is not a fact to save.
+_RECOLLECTION_WORDS = {"time", "times", "day", "night", "moment", "one", "thing", "place", "trip", "when"}
+
+
+def parse_remember_that(user_input: str) -> str | None:
+    """The fact from an unambiguous "Remember that <fact>" request, else None.
+
+    Only the user's own typed line is ever passed here (see run_chat), never
+    retrieved memories, tool output or model text. The line must START with the
+    phrase, so quoting it ('He said "remember that ..."') does not count.
+    """
+    text = (user_input or "").replace("﻿", "").strip()
+    match = _REMEMBER_THAT.fullmatch(text)
+    if not match or "\n" in text or "\r" in text:
+        return None
+    fact = match.group("fact").strip().rstrip(".!").strip()
+    words = fact.split()
+    if fact.endswith("?") or len(words) < 2 or words[0].lower().strip(",:") in _RECOLLECTION_WORDS:
+        return None
+    return fact
 
 
 def preflight(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -236,6 +262,21 @@ def run_chat(
     secrets = [get_api_key(p) for p in settings.providers.values()]
 
     def ask(request: str) -> str:
+        fact = parse_remember_that(request)
+        if fact is not None:  # explicit save: handled by code, no model call
+            if service is None:
+                return "Not saved: memory is unavailable (see the warning when the chat started)."
+            answer = service.remember(fact, "general", source="user typed 'remember that'").message
+            _save_exchange(service, session_id, request, answer, secrets, write)
+            return answer
+        if service is not None:  # simple question about saved facts: answered from them, no model call
+            try:
+                direct = answer_from_memory(request, service)
+            except (sqlite3.Error, MemoryStoreError):
+                direct = None  # fall through to the agent
+            if direct is not None:
+                _save_exchange(service, session_id, request, direct, secrets, write)
+                return direct
         context = MemoryContext()
         if service is not None:
             try:

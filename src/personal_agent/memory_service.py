@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from personal_agent.memory import BackupStore, Fact, MemoryStoreError, Turn
+from personal_agent.memory import BackupStore, Fact, MemoryStoreError, Turn, search_tokens
 from personal_agent.semantic import SemanticIndex, SemanticUnavailable
 
 BACKUP_NAME = re.compile(r"memory_backup-\d{8}-\d{6}(?:-\d{1,3})?\.db")
@@ -137,6 +137,27 @@ class MemoryService:
             if fact.uid not in {f.uid for f in found}:
                 found.append(fact)
         return found
+
+    def grounded_facts(self, query: str, limit: int = 3) -> list[Fact]:
+        """Facts strong enough to answer a question from directly (stricter than search()).
+
+        With semantic search on: only active facts the index scored at or above
+        min_relevance, never the keyword fill (one shared word like "like" is not
+        evidence). With it off: keyword matches sharing at least two meaningful words.
+        """
+        limit = max(0, min(int(limit), 10))
+        if limit == 0 or not isinstance(query, str) or not query.strip():
+            return []
+        if self.index is not None and not self.index_reason():
+            try:
+                hits = self.index.search(query, limit * 2)
+                active = self.backup.facts_by_uid([h.uid for h in hits])
+                return [active[h.uid] for h in hits if h.uid in active][:limit]
+            except Exception as exc:
+                self._index_reason = _reason(exc)
+        wanted = set(search_tokens(query))
+        return [f for f in self.backup.keyword_search(query, limit)
+                if len(wanted & set(search_tokens(f.content))) >= 2][:limit]
 
     # --- recovery ---
 
