@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 
-from personal_agent.config import ConfigError, ProviderConfig, Settings, get_api_key
+from personal_agent.config import WORKSPACE_DIR, ConfigError, ProviderConfig, Settings, get_api_key
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs
+from personal_agent.notes import NoteStore
+from personal_agent.todos import TodoStore
 
-HELP = """Type a question or a planning request and press Enter.
+HELP = """Type a question or a request and press Enter.
+Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
+           delete #1 (asks you first)    |   save a note called ideas: ...   |   read note ideas
 Commands:  help   show this message
            exit   quit (also: quit, Ctrl+C)"""
+
+CONFIRM_WORDS = {"y", "yes"}
 
 EXIT_WORDS = {"exit", "quit"}
 MAX_REQUEST_CHARS = 4000
@@ -115,7 +122,28 @@ def chat_loop(
         write(f"agent> {answer}")
 
 
-def run_chat(settings: Settings, provider: ProviderConfig, read=input, write=print, assistant_factory=None) -> int:
+def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Callable[[str], bool]:
+    """Ask the human, not the model. Anything but 'y'/'yes' (or no answer) means no."""
+
+    def confirm(question: str) -> bool:
+        try:
+            answer = read(f"confirm> {question} Type 'yes' to confirm: ")
+        except (EOFError, KeyboardInterrupt):
+            write("")
+            return False
+        return answer.replace("﻿", "").strip().lower() in CONFIRM_WORDS
+
+    return confirm
+
+
+def run_chat(
+    settings: Settings,
+    provider: ProviderConfig,
+    read=input,
+    write=print,
+    assistant_factory=None,
+    workspace: Path = WORKSPACE_DIR,
+) -> int:
     problem = preflight(provider)
     if problem:
         write(f"Cannot start chat with {provider.name}: {problem}")
@@ -126,7 +154,11 @@ def run_chat(settings: Settings, provider: ProviderConfig, read=input, write=pri
 
     if assistant_factory is None:
         from personal_agent.agent import Assistant as assistant_factory
+    from personal_agent.tools import build_tools
 
-    assistant = assistant_factory(provider)
+    todos = TodoStore(workspace / "todos.db")
+    notes = NoteStore(workspace / "notes")
+    confirm = make_confirm(read, write)
+    assistant = assistant_factory(provider, tools_factory=lambda: build_tools(todos, notes, confirm))
     secrets = [get_api_key(p) for p in settings.providers.values()]
     return chat_loop(assistant.ask, provider, read=read, write=write, secrets=secrets)

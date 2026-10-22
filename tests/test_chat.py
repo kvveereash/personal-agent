@@ -219,23 +219,26 @@ def test_remote_failure_offers_local_fallback(monkeypatch):
     assert "--provider ollama-local" in "\n".join(out)
 
 
-def test_run_chat_uses_chosen_provider(monkeypatch):
+def test_run_chat_uses_chosen_provider(monkeypatch, tmp_path):
     monkeypatch.setattr(chat, "ollama_models", lambda *_: [LOCAL.model])
     built = []
 
     class FakeAssistant:
-        def __init__(self, provider):
-            built.append(provider)
+        def __init__(self, provider, tools_factory):
+            built.append((provider, {t.name for t in tools_factory()}))
 
         def ask(self, request):
             return "ok"
 
     inputs = iter(["hi", "exit"])
     out = []
-    code = chat.run_chat(SETTINGS, LOCAL, read=lambda _p: next(inputs), write=out.append, assistant_factory=FakeAssistant)
+    code = chat.run_chat(SETTINGS, LOCAL, read=lambda _p: next(inputs), write=out.append,
+                         assistant_factory=FakeAssistant, workspace=tmp_path)
     assert code == 0
-    assert built == [LOCAL]
+    from personal_agent.tools import TOOL_NAMES
+    assert built == [(LOCAL, TOOL_NAMES)]
     assert "agent> ok" in out
+    assert (tmp_path / "todos.db").exists() and (tmp_path / "notes").is_dir()
 
 
 # --- command line parsing ---

@@ -70,7 +70,7 @@ def test_ask_rejects_empty_result(monkeypatch):
             assert inputs == {"request": "hi"}
             return type("Out", (), {"raw": "   "})()
 
-    monkeypatch.setattr(agent_module, "build_crew", lambda llm: FakeCrew())
+    monkeypatch.setattr(agent_module, "build_crew", lambda llm, tools=(): FakeCrew())
     with pytest.raises(agent_module.EmptyResponse):
         Assistant(SETTINGS.providers["ollama-local"], env=ENV).ask("hi")
 

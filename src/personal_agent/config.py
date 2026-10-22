@@ -14,6 +14,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.toml"
+# The agent's data lives here (git-ignored). Note tools cannot reach outside workspace/notes.
+WORKSPACE_DIR = PROJECT_ROOT / "workspace"
 
 SUPPORTED_KINDS = {"groq", "openrouter", "ollama"}
 MAX_RETRIES_CAP = 2  # retries burn free quota, so keep them low
