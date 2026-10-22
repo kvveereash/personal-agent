@@ -53,8 +53,13 @@ def test_crew_is_single_agent_single_task_without_memory_or_tracing():
     assert task.expected_output
 
 
-def test_task_template_has_one_placeholder():
-    assert TASK_DESCRIPTION.count("{") == 1
+def test_task_template_has_exactly_the_three_inputs():
+    import re
+
+    from personal_agent.agent import TASK_INPUTS
+
+    assert re.findall(r"\{(\w+)\}", TASK_DESCRIPTION) == list(TASK_INPUTS)
+    assert TASK_DESCRIPTION.count("{") == 3
 
 
 def test_telemetry_disabled_on_import():
@@ -67,7 +72,7 @@ def test_ask_rejects_empty_result(monkeypatch):
 
     class FakeCrew:
         def kickoff(self, inputs):
-            assert inputs == {"request": "hi"}
+            assert inputs == {"recent_conversation": "(none)", "memory_context": "(none)", "request": "hi"}
             return type("Out", (), {"raw": "   "})()
 
     monkeypatch.setattr(agent_module, "build_crew", lambda llm, tools=(): FakeCrew())

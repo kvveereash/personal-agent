@@ -16,6 +16,24 @@ fallback = "ollama-local"
 # Paid providers are refused unless this is true. Keep it false.
 allow_paid = false
 
+[memory]
+# "crewai": CrewAI Memory (local semantic search) + SQLite backup in workspace/memory_backup.db
+# "sqlite": keyword search on the SQLite backup only
+engine = "crewai"
+local_provider = "ollama-local"        # local model CrewAI Memory may use for analysis; must be local
+embedding_model = "mxbai-embed-large"  # never downloaded automatically: ollama pull mxbai-embed-large
+# false: CrewAI never asks a model to merge/update/delete similar memories (they are stored side by side)
+# true: CrewAI may use local_provider for that analysis (still local, but a 2B model may merge facts)
+allow_analysis = false
+min_relevance = 0.5         # 0-1 recall score a saved fact needs to be used (~0.33 = unrelated)
+history_turns = 6           # recent exchanges given to the model (0-20)
+max_facts = 5               # saved facts retrieved per request (0-10)
+max_context_chars = 3000    # cap on history + facts text per prompt
+history_retention = 200     # conversation turns kept on disk
+# Remote providers get no saved facts, no memory tools and no earlier-session
+# history unless this is true. Data lives in workspace/ either way.
+share_with_remote = false
+
 [providers.groq]
 kind = "groq"                      # LiteLLM prefix -> "groq/<model>"
 model = "openai/gpt-oss-120b"      # Groq production model (checked 2026-10-21)

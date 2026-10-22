@@ -199,7 +199,8 @@ def run_agent(stores, replies, request, confirm=None):
     llm = FakeLLM(replies)
     todos, notes = stores
     tools = build_tools(todos, notes) if confirm is None else build_tools(todos, notes, confirm)
-    result = build_crew(llm, tools=tools).kickoff(inputs={"request": request})
+    inputs = {"recent_conversation": "(none)", "memory_context": "(none)", "request": request}
+    result = build_crew(llm, tools=tools).kickoff(inputs=inputs)
     return result.raw, llm
 
 

@@ -225,9 +225,9 @@ def test_run_chat_uses_chosen_provider(monkeypatch, tmp_path):
 
     class FakeAssistant:
         def __init__(self, provider, tools_factory):
-            built.append((provider, {t.name for t in tools_factory()}))
+            built.append((provider, {t.name for t in tools_factory("hi")}))
 
-        def ask(self, request):
+        def ask(self, request, **context):
             return "ok"
 
     inputs = iter(["hi", "exit"])
@@ -235,8 +235,8 @@ def test_run_chat_uses_chosen_provider(monkeypatch, tmp_path):
     code = chat.run_chat(SETTINGS, LOCAL, read=lambda _p: next(inputs), write=out.append,
                          assistant_factory=FakeAssistant, workspace=tmp_path)
     assert code == 0
-    from personal_agent.tools import TOOL_NAMES
-    assert built == [(LOCAL, TOOL_NAMES)]
+    from personal_agent.tools import MEMORY_TOOL_NAMES, TOOL_NAMES
+    assert built == [(LOCAL, TOOL_NAMES | MEMORY_TOOL_NAMES)]  # local model: memory tools included
     assert "agent> ok" in out
     assert (tmp_path / "todos.db").exists() and (tmp_path / "notes").is_dir()
 

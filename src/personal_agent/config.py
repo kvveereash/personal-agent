@@ -54,11 +54,37 @@ class ProviderConfig:
 
 
 @dataclass(frozen=True)
+class MemorySettings:
+    engine: str = "crewai"  # "crewai": CrewAI Memory + SQLite backup; "sqlite": keyword search on the backup only
+    local_provider: str = "ollama-local"  # local model CrewAI Memory may use for analysis (must be local)
+    embedding_model: str = "mxbai-embed-large"  # local Ollama embedding model; never downloaded automatically
+    # Let CrewAI use the local model to analyse/merge similar memories. Off: facts are never
+    # merged or deleted by a model; similar facts are simply stored side by side.
+    allow_analysis: bool = False
+    min_relevance: float = 0.5  # CrewAI recall score (0-1) a fact needs to be used; ~0.33 means unrelated
+    history_turns: int = 6  # recent user+assistant exchanges given to the model
+    max_facts: int = 5  # saved facts retrieved per request
+    max_context_chars: int = 3000  # cap on history + facts text added to each prompt
+    history_retention: int = 200  # conversation turns kept on disk
+    # Remote models get no saved facts, no memory tools and no earlier-session
+    # history unless this is explicitly true.
+    share_with_remote: bool = False
+
+
+MEMORY_ENGINES = {"crewai", "sqlite"}
+MAX_HISTORY_TURNS = 20
+MAX_FACTS_PER_REQUEST = 10
+MAX_CONTEXT_CHARS = 20_000
+MAX_HISTORY_RETENTION = 5000
+
+
+@dataclass(frozen=True)
 class Settings:
     active: ProviderConfig
     fallback: ProviderConfig | None
     providers: dict[str, ProviderConfig]
     allow_paid: bool
+    memory: MemorySettings = MemorySettings()
 
 
 def get_api_key(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -118,6 +144,67 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
     return provider
 
 
+def _fraction(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ConfigError("[memory] min_relevance must be a number from 0 to 1.")
+    return float(value)
+
+
+def _default_memory_provider(providers: dict[str, ProviderConfig], fallback: ProviderConfig | None) -> str | None:
+    if fallback is not None and fallback.kind == "ollama":
+        return fallback.name
+    return next((p.name for p in providers.values() if p.is_local and p.kind == "ollama"), None)
+
+
+def _parse_memory(raw: dict, providers: dict[str, ProviderConfig], fallback: ProviderConfig | None) -> MemorySettings:
+    defaults = MemorySettings()
+
+    def bounded_int(field: str, default: int, lower: int, upper: int) -> int:
+        value = raw.get(field, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not lower <= value <= upper:
+            raise ConfigError(f"[memory] {field} must be a whole number from {lower} to {upper}.")
+        return value
+
+    def text(field: str, default: str) -> str:
+        value = raw.get(field, default)
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"[memory] {field} must be a non-empty string.")
+        return value.strip()
+
+    def flag(field: str, default: bool) -> bool:
+        value = raw.get(field, default)
+        if not isinstance(value, bool):
+            raise ConfigError(f"[memory] {field} must be true or false.")
+        return value
+
+    share = flag("share_with_remote", defaults.share_with_remote)
+    engine = text("engine", defaults.engine)
+    if engine not in MEMORY_ENGINES:
+        raise ConfigError(f"[memory] engine must be one of {sorted(MEMORY_ENGINES)}.")
+    if "local_provider" in raw:
+        local_provider = text("local_provider", defaults.local_provider)
+        if local_provider not in providers:
+            raise ConfigError(f"[memory] local_provider '{local_provider}' is not defined.")
+        if not providers[local_provider].is_local or providers[local_provider].kind != "ollama":
+            raise ConfigError("[memory] local_provider must be a local Ollama provider: memory is never processed remotely.")
+    else:
+        local_provider = _default_memory_provider(providers, fallback) or ""
+        if not local_provider:  # no local model at all: keyword search on the backup only
+            engine = "sqlite"
+    return MemorySettings(
+        engine=engine,
+        local_provider=local_provider,
+        embedding_model=text("embedding_model", defaults.embedding_model),
+        allow_analysis=flag("allow_analysis", defaults.allow_analysis),
+        min_relevance=_fraction(raw.get("min_relevance", defaults.min_relevance)),
+        history_turns=bounded_int("history_turns", defaults.history_turns, 0, MAX_HISTORY_TURNS),
+        max_facts=bounded_int("max_facts", defaults.max_facts, 0, MAX_FACTS_PER_REQUEST),
+        max_context_chars=bounded_int("max_context_chars", defaults.max_context_chars, 0, MAX_CONTEXT_CHARS),
+        history_retention=bounded_int("history_retention", defaults.history_retention, 2, MAX_HISTORY_RETENTION),
+        share_with_remote=share,
+    )
+
+
 def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None) -> Settings:
     """Read providers.toml; AGENT_PROVIDER in the environment overrides `active`."""
     path = path or DEFAULT_CONFIG_PATH
@@ -150,4 +237,10 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         if not fallback.is_local or fallback.cost != "free":
             raise ConfigError("The fallback provider must be local and free.")
 
-    return Settings(active=providers[active_name], fallback=fallback, providers=providers, allow_paid=allow_paid)
+    return Settings(
+        active=providers[active_name],
+        fallback=fallback,
+        providers=providers,
+        allow_paid=allow_paid,
+        memory=_parse_memory(data.get("memory", {}), providers, fallback),
+    )

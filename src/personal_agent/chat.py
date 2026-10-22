@@ -2,26 +2,40 @@
 
 from __future__ import annotations
 
+import sqlite3
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
-from personal_agent.config import WORKSPACE_DIR, ConfigError, ProviderConfig, Settings, get_api_key
+from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings, get_api_key
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs
+from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
+from personal_agent.memory_service import MemoryService
 from personal_agent.notes import NoteStore
+from personal_agent.semantic import SemanticUnavailable
 from personal_agent.todos import TodoStore
 
 HELP = """Type a question or a request and press Enter.
 Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
            delete #1 (asks you first)    |   save a note called ideas: ...   |   read note ideas
-Commands:  help   show this message
-           exit   quit (also: quit, Ctrl+C)"""
+           remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
+Commands:  help                  show this message
+           memory status         where memory is stored and whether semantic search is on
+           memory backup         save a copy of memory_backup.db in workspace/backups
+           memory backups        list saved copies
+           memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
+           memory reindex        rebuild the semantic index from the backup
+           clear history         delete saved conversation history (asks you first)
+           exit                  quit (also: quit, Ctrl+C)"""
 
 CONFIRM_WORDS = {"y", "yes"}
 
 EXIT_WORDS = {"exit", "quit"}
 MAX_REQUEST_CHARS = 4000
 MAX_ERROR_CHARS = 300
+
+Command = Callable[[str], str]  # receives the text after the command words
 
 
 def preflight(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -84,8 +98,10 @@ def chat_loop(
     read: Callable[[str], str] = input,
     write: Callable[[str], None] = print,
     secrets: Iterable[str | None] = (),
+    commands: Mapping[str, Command] | None = None,
 ) -> int:
     secrets = list(secrets)
+    commands = commands or {}
     write(f"Personal agent  |  model: {provider.label()}")
     if not provider.is_local:
         write(f"Note: every request uses {provider.name}'s free quota.")
@@ -99,12 +115,16 @@ def chat_loop(
             return 0
         if not request:
             continue
-        command = request.lower()
+        command = " ".join(request.lower().split())
         if command in EXIT_WORDS:
             write("Goodbye.")
             return 0
         if command == "help":
             write(HELP)
+            continue
+        handler = _match_command(command, request, commands)
+        if handler is not None:  # handled by code, never sent to the model
+            write(handler())
             continue
         if len(request) > MAX_REQUEST_CHARS:
             write(f"error> Request is too long ({len(request)} characters, limit {MAX_REQUEST_CHARS}).")
@@ -122,6 +142,14 @@ def chat_loop(
         write(f"agent> {answer}")
 
 
+def _match_command(command: str, request: str, commands: Mapping[str, Command]):
+    for name in sorted(commands, key=len, reverse=True):  # longest name wins
+        if command == name or command.startswith(name + " "):
+            argument = " ".join(request.split())[len(name):].strip()
+            return lambda: commands[name](argument)
+    return None
+
+
 def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Callable[[str], bool]:
     """Ask the human, not the model. Anything but 'y'/'yes' (or no answer) means no."""
 
@@ -136,6 +164,39 @@ def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Ca
     return confirm
 
 
+def default_index_factory(workspace: Path, local_provider: ProviderConfig, memory: MemorySettings):
+    """The shared CrewAI Memory index: local Ollama embeddings and a local, gated analysis model only."""
+    from personal_agent.llm import build_crewai_llm
+    from personal_agent.semantic import SemanticIndex
+
+    return SemanticIndex(
+        workspace,
+        base_url=local_provider.base_url,
+        embedding_model=memory.embedding_model,
+        llm_factory=lambda: build_crewai_llm(local_provider),
+        allow_analysis=memory.allow_analysis,
+        min_score=memory.min_relevance,
+    )
+
+
+def build_memory_service(settings: Settings, workspace: Path, write, index_factory=None) -> MemoryService | None:
+    """One MemoryService per chat session. Returns None only if the backup file is unreadable."""
+    mem = settings.memory
+    try:
+        backup = BackupStore(workspace / "memory_backup.db", history_retention=mem.history_retention)
+    except MemoryStoreError as exc:
+        write(f"warning> Memory disabled: {exc}")
+        return None
+    backups_dir = workspace / "backups"
+    if mem.engine != "crewai":
+        return MemoryService(backup, None, backups_dir, disabled_reason='engine = "sqlite" in [memory]')
+    try:
+        index = (index_factory or default_index_factory)(workspace, settings.providers[mem.local_provider], mem)
+    except SemanticUnavailable as exc:
+        return MemoryService(backup, None, backups_dir, disabled_reason=str(exc))
+    return MemoryService(backup, index, backups_dir)
+
+
 def run_chat(
     settings: Settings,
     provider: ProviderConfig,
@@ -143,6 +204,7 @@ def run_chat(
     write=print,
     assistant_factory=None,
     workspace: Path = WORKSPACE_DIR,
+    index_factory=None,
 ) -> int:
     problem = preflight(provider)
     if problem:
@@ -159,6 +221,96 @@ def run_chat(
     todos = TodoStore(workspace / "todos.db")
     notes = NoteStore(workspace / "notes")
     confirm = make_confirm(read, write)
-    assistant = assistant_factory(provider, tools_factory=lambda: build_tools(todos, notes, confirm))
+    mem = settings.memory
+    # Saved facts and earlier sessions go to the model only if it runs locally,
+    # or the user explicitly turned on sharing with remote models.
+    persistent = provider.is_local or mem.share_with_remote
+    service = build_memory_service(settings, workspace, write, index_factory)
+    session_id = uuid.uuid4().hex
+    _announce_memory(provider, persistent, service, write)
+
+    shared = service if persistent else None
+    assistant = assistant_factory(
+        provider, tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request)
+    )
     secrets = [get_api_key(p) for p in settings.providers.values()]
-    return chat_loop(assistant.ask, provider, read=read, write=write, secrets=secrets)
+
+    def ask(request: str) -> str:
+        context = MemoryContext()
+        if service is not None:
+            try:
+                turns = service.recent_turns(mem.history_turns, session_id=None if persistent else session_id)
+                found = service.search(request, mem.max_facts) if persistent else []
+                context = fit_context(turns, found, mem.max_context_chars)
+            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
+                write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+        answer = assistant.ask(
+            request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
+        )
+        _save_exchange(service, session_id, request, answer, secrets, write)
+        return answer
+
+    commands = _memory_commands(service, confirm) if service is not None else {}
+    try:
+        return chat_loop(ask, provider, read=read, write=write, secrets=secrets, commands=commands)
+    finally:
+        if service is not None:
+            service.close()
+
+
+def _announce_memory(provider: ProviderConfig, persistent: bool, service: MemoryService | None, write) -> None:
+    if service is None:
+        return
+    if not persistent:
+        write(f"Memory: your requests are sent to {provider.name}, but saved memories and earlier "
+              "conversations are NOT shared with it (set share_with_remote = true under [memory] to allow).")
+        return
+    reason = service.index_reason()
+    semantic = "semantic search ON (local)" if not reason else f"semantic search OFF: {reason}"
+    write(f"Memory: on - {semantic}. Type 'memory status' for details.")
+
+
+def _memory_commands(service: MemoryService, confirm) -> dict[str, Command]:
+    def clear_history(_arg: str) -> str:
+        count = service.count_turns()
+        if count == 0:
+            return "Conversation history is already empty."
+        if not confirm(f"Delete all {count} saved conversation turns?"):
+            return f"Not cleared. Conversation history is unchanged ({count} turns)."
+        service.clear_history()
+        return f"Conversation history cleared ({count} turns deleted)."
+
+    def restore(arg: str) -> str:
+        try:
+            service.backup_path(arg)
+        except MemoryStoreError as exc:
+            return f"Error: {exc}"
+        if not confirm(f"Replace current memory with {arg}? A safety copy of the current state is saved first."):
+            return "Restore cancelled. Memory is unchanged."
+        return service.restore(arg).message
+
+    def list_backups(_arg: str) -> str:
+        names = service.list_backups()
+        return "\n".join(names) if names else "No backups yet. Type 'memory backup' to create one."
+
+    return {
+        "clear history": clear_history,
+        "memory status": lambda _arg: service.status(),
+        "memory backup": lambda _arg: service.create_backup().message,
+        "memory backups": list_backups,
+        "memory restore": restore,
+        "memory reindex": lambda _arg: service.reindex().message,
+    }
+
+
+def _save_exchange(service, session_id, request, answer, secrets, write) -> None:
+    """Keep only the user's words and the final answer: no tool output or debug text."""
+    if service is None:
+        return
+    if looks_like_secret(request) or looks_like_secret(answer) or redact(answer, secrets) != answer:
+        write("note> This exchange was not saved to history because it looked like it contained a credential.")
+        return
+    try:
+        service.add_exchange(session_id, request, answer)
+    except (MemoryStoreError, sqlite3.Error) as exc:
+        write(f"warning> Could not save conversation history: {type(exc).__name__}.")

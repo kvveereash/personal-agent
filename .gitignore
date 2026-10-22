@@ -10,8 +10,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Agent data (notes, tasks, drafts) stays local
+# Agent data (notes, tasks, memory, history) stays local
 workspace/
 data/
 *.sqlite
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
