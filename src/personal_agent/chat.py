@@ -231,6 +231,7 @@ def run_chat(
     assistant_factory=None,
     workspace: Path = WORKSPACE_DIR,
     index_factory=None,
+    research_factory=None,
 ) -> int:
     problem = preflight(provider)
     if problem:
@@ -255,9 +256,19 @@ def run_chat(
     session_id = uuid.uuid4().hex
     _announce_memory(provider, persistent, service, write)
 
+    research = None
+    if settings.web.enabled:
+        from personal_agent.research import ResearchSession
+
+        research = (research_factory or ResearchSession)(settings.web)
+        _announce_research(research, write)
+    current = {"log": None}  # this request's RequestLog, read by the web tools
+
     shared = service if persistent else None
     assistant = assistant_factory(
-        provider, tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request)
+        provider,
+        tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
+                                                  research=research, research_log=current["log"]),
     )
     secrets = [get_api_key(p) for p in settings.providers.values()]
 
@@ -285,9 +296,17 @@ def run_chat(
                 context = fit_context(turns, found, mem.max_context_chars)
             except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
                 write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
-        answer = assistant.ask(
-            request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
-        )
+        current["log"] = research.new_request() if research is not None else None
+        try:
+            answer = assistant.ask(
+                request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
+            )
+        finally:
+            log, current["log"] = current["log"], None
+        if research is not None:
+            from personal_agent.research import finalize_answer
+
+            answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
         _save_exchange(service, session_id, request, answer, secrets, write)
         return answer
 
@@ -297,6 +316,19 @@ def run_chat(
     finally:
         if service is not None:
             service.close()
+
+
+def _announce_research(research, write) -> None:
+    reason = research.unavailable_reason()
+    name = research.settings.provider
+    if reason:
+        write(f"Web research: fetch_webpage on; search_web ({name}) OFF - {reason}")
+    else:
+        source = {"environment": "contact from the environment", "config": "contact from providers.toml"}.get(
+            research.settings.contact_source, "no contact needed")
+        write(f"Web research: on (read-only; search via {name}, {source}; at most "
+              f"{research.settings.max_searches_per_request} searches and "
+              f"{research.settings.max_fetches_per_request} page reads per request).")
 
 
 def _announce_memory(provider: ProviderConfig, persistent: bool, service: MemoryService | None, write) -> None:

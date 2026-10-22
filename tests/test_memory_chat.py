@@ -14,7 +14,7 @@ from personal_agent.agent import build_crew, safe_input
 from personal_agent.config import DEFAULT_CONFIG_PATH, ConfigError, MemorySettings, load_settings
 from personal_agent.memory import BackupStore
 from personal_agent.semantic import SemanticIndex
-from personal_agent.tools import MEMORY_TOOL_NAMES, TOOL_NAMES
+from personal_agent.tools import MEMORY_TOOL_NAMES, TOOL_NAMES, WEB_TOOL_NAMES
 
 SETTINGS = load_settings(DEFAULT_CONFIG_PATH, env={})
 LOCAL = SETTINGS.providers["ollama-local"]
@@ -127,7 +127,7 @@ def test_context_is_bounded_by_config(tmp_path):
 def test_local_model_gets_memory_tools_and_one_shared_index(tmp_path):
     factory = fake_factory()
     _, out, calls = run(tmp_path, ["hi", "hello", "exit"], index_factory=factory)
-    assert calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES
+    assert calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES | WEB_TOOL_NAMES
     assert len(factory.created) == 1  # one index per session, shared by every request
     workspace, local, memory = factory.created[0]
     assert local.is_local and local.name == SETTINGS.memory.local_provider
@@ -138,7 +138,7 @@ def test_missing_embedding_model_is_announced(tmp_path):
     reason = "Embedding model 'mxbai-embed-large' is not installed. Install it with: ollama pull mxbai-embed-large"
     _, out, calls = run(tmp_path, ["hi", "exit"], index_factory=fake_factory(FakeIndex(reason=reason)))
     assert f"semantic search OFF: {reason}" in out
-    assert calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES  # memory still works via the backup
+    assert calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES | WEB_TOOL_NAMES  # memory still works via the backup
 
 
 # --- remote providers: nothing persistent is shared unless enabled ---
@@ -150,7 +150,7 @@ def test_remote_gets_no_facts_tools_or_earlier_sessions_by_default(tmp_path):
     _, out, calls = run(tmp_path, ["tea?", "and the second one?", "exit"], provider=GROQ, index_factory=fake_factory(index))
     assert SETTINGS.memory.share_with_remote is False
     assert "your requests are sent to groq, but saved memories and earlier conversations are NOT shared" in out
-    assert calls[0]["tools"] == TOOL_NAMES and calls[0]["memory"] == "(none)"
+    assert calls[0]["tools"] == TOOL_NAMES | WEB_TOOL_NAMES and calls[0]["memory"] == "(none)"
     assert "private earlier" not in calls[0]["recent"] + calls[1]["recent"]
     assert "User: tea?" in calls[1]["recent"]  # this session's own turns only
     assert ("search", None) not in index.calls  # memory was not even searched
@@ -160,7 +160,7 @@ def test_remote_sharing_can_be_enabled_explicitly(tmp_path):
     backup(tmp_path).add_fact("I prefer green tea", "preference")
     settings = dataclasses.replace(SETTINGS, memory=MemorySettings(share_with_remote=True))
     _, out, calls = run(tmp_path, ["green tea?", "exit"], provider=GROQ, settings=settings)
-    assert "Memory: on" in out and calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES
+    assert "Memory: on" in out and calls[0]["tools"] == TOOL_NAMES | MEMORY_TOOL_NAMES | WEB_TOOL_NAMES
     assert "green tea" in calls[0]["memory"]
 
 
@@ -229,7 +229,7 @@ def test_damaged_backup_disables_memory_but_chat_works(tmp_path):
     (tmp_path / "memory_backup.db").write_bytes(b"garbage" * 100)
     code, out, calls = run(tmp_path, ["hi", "memory status", "exit"])
     assert code == 0 and "warning> Memory disabled: memory_backup.db could not be opened" in out
-    assert calls[0]["tools"] == TOOL_NAMES and "agent> answer to: hi" in out
+    assert calls[0]["tools"] == TOOL_NAMES | WEB_TOOL_NAMES and "agent> answer to: hi" in out
 
 
 def test_gitignore_covers_memory_files():

@@ -34,6 +34,28 @@ history_retention = 200     # conversation turns kept on disk
 # history unless this is true. Data lives in workspace/ either way.
 share_with_remote = false
 
+[web]
+# Read-only web research: search_web + fetch_webpage. No keys, no paid services.
+enabled = true
+# "wikipedia": official MediaWiki API (free, no key; Wikipedia content only)
+# "marginalia": Marginalia Search API with its shared "public" key (free, often
+#   rate-limited, non-commercial licence, favours small independent sites)
+provider = "wikipedia"
+wikipedia_language = "en"
+# Wikimedia's User-Agent policy requires contact details (your email or a URL) to
+# turn Wikipedia search on; it is sent to Wikipedia with each search. Prefer the
+# PERSONAL_AGENT_WEB_CONTACT environment variable (it overrides this field and
+# keeps your contact out of this committed file).
+contact = ""
+max_results = 5                 # search results returned (1-10)
+max_searches_per_request = 2    # per chat request (1-5)
+max_fetches_per_request = 3     # pages read per chat request (1-5)
+timeout_s = 10                  # per connection/read
+max_page_bytes = 2000000        # pages larger than this are refused
+max_text_chars = 6000           # readable text given to the model per page
+min_seconds_between_requests = 1.0   # politeness delay per website
+respect_robots_txt = true
+
 [providers.groq]
 kind = "groq"                      # LiteLLM prefix -> "groq/<model>"
 model = "openai/gpt-oss-120b"      # Groq production model (checked 2026-10-21)

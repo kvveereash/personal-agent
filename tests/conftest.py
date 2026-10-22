@@ -3,7 +3,8 @@
 Every socket connect raises, so no test can reach Ollama, Groq, OpenRouter or
 anything else, even by accident. The one exception is socket.socketpair(),
 which asyncio uses on Windows to wake its own event loop (an in-process pipe,
-not a network request). Live tests (RUN_LIVE=1) are exempt.
+not a network request). Live tests (RUN_LIVE=1 for local Ollama,
+RUN_LIVE_WEB=1 for the public web) are exempt.
 """
 
 import os
@@ -21,9 +22,12 @@ class NetworkBlocked(OSError):
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    if os.environ.get("RUN_LIVE") == "1":
+    if os.environ.get("RUN_LIVE") == "1" or os.environ.get("RUN_LIVE_WEB") == "1":
         yield
         return
+
+    # Offline tests must not depend on the user's own settings (e.g. a contact set with setx).
+    monkeypatch.delenv("PERSONAL_AGENT_WEB_CONTACT", raising=False)
 
     real_connect = socket.socket.connect
     real_socketpair = socket.socketpair

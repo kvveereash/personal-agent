@@ -71,6 +71,35 @@ class MemorySettings:
     share_with_remote: bool = False
 
 
+@dataclass(frozen=True)
+class WebSettings:
+    enabled: bool = True
+    provider: str = "wikipedia"  # "wikipedia" (official MediaWiki API) or "marginalia" (shared "public" key)
+    wikipedia_language: str = "en"
+    # Wikimedia requires contact details (an email or URL) in the User-Agent. Empty: Wikipedia search is off.
+    # The PERSONAL_AGENT_WEB_CONTACT environment variable overrides [web] contact.
+    contact: str = ""
+    contact_source: str = ""  # "environment", "config" or "" -- never the value itself
+    max_results: int = 5
+    max_searches_per_request: int = 2
+    max_fetches_per_request: int = 3
+    timeout_s: float = 10.0
+    max_page_bytes: int = 2_000_000
+    max_text_chars: int = 6000
+    min_seconds_between_requests: float = 1.0
+    respect_robots_txt: bool = True
+
+
+WEB_PROVIDERS = {"wikipedia", "marginalia"}
+CONTACT_ENV = "PERSONAL_AGENT_WEB_CONTACT"
+
+
+def _valid_contact(value: str, where: str) -> str:
+    """Same rules for the config field and the environment variable. The value is never echoed."""
+    value = value.strip()
+    if len(value) > 200 or any(c in value for c in "()\r\n;"):
+        raise ConfigError(f"{where} must be a plain email address or URL (max 200 characters).")
+    return value
 MEMORY_ENGINES = {"crewai", "sqlite"}
 MAX_HISTORY_TURNS = 20
 MAX_FACTS_PER_REQUEST = 10
@@ -85,6 +114,7 @@ class Settings:
     providers: dict[str, ProviderConfig]
     allow_paid: bool
     memory: MemorySettings = MemorySettings()
+    web: WebSettings = WebSettings()
 
 
 def get_api_key(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -205,6 +235,56 @@ def _parse_memory(raw: dict, providers: dict[str, ProviderConfig], fallback: Pro
     )
 
 
+def _parse_web(raw: dict, env: Mapping[str, str]) -> WebSettings:
+    d = WebSettings()
+
+    def flag(field: str, default: bool) -> bool:
+        value = raw.get(field, default)
+        if not isinstance(value, bool):
+            raise ConfigError(f"[web] {field} must be true or false.")
+        return value
+
+    def number(field: str, default, lower, upper, kind=(int,)):
+        value = raw.get(field, default)
+        if isinstance(value, bool) or not isinstance(value, kind) or not lower <= value <= upper:
+            raise ConfigError(f"[web] {field} must be a number from {lower} to {upper}.")
+        return value
+
+    def text(field: str, default: str, allow_empty: bool = False) -> str:
+        value = raw.get(field, default)
+        if not isinstance(value, str) or (not allow_empty and not value.strip()) or len(value) > 200:
+            raise ConfigError(f"[web] {field} must be {'a' if allow_empty else 'a non-empty'} string (max 200 characters).")
+        return value.strip()
+
+    provider = text("provider", d.provider)
+    if provider not in WEB_PROVIDERS:
+        raise ConfigError(f"[web] provider must be one of {sorted(WEB_PROVIDERS)}.")
+    contact = raw.get("contact", d.contact)
+    if not isinstance(contact, str):
+        raise ConfigError("[web] contact must be a plain email address or URL (max 200 characters).")
+    contact = _valid_contact(contact, "[web] contact")  # validated even when the environment overrides it
+    source = "config" if contact else ""
+    from_env = (env.get(CONTACT_ENV) or "").strip()
+    if from_env:
+        contact, source = _valid_contact(from_env, f"[web] contact from {CONTACT_ENV}"), "environment"
+    return WebSettings(
+        enabled=flag("enabled", d.enabled),
+        provider=provider,
+        wikipedia_language=text("wikipedia_language", d.wikipedia_language),
+        contact=contact,
+        contact_source=source,
+        max_results=number("max_results", d.max_results, 1, 10),
+        max_searches_per_request=number("max_searches_per_request", d.max_searches_per_request, 1, 5),
+        max_fetches_per_request=number("max_fetches_per_request", d.max_fetches_per_request, 1, 5),
+        timeout_s=float(number("timeout_s", d.timeout_s, 1, 30, (int, float))),
+        max_page_bytes=number("max_page_bytes", d.max_page_bytes, 10_000, 10_000_000),
+        max_text_chars=number("max_text_chars", d.max_text_chars, 500, 20_000),
+        min_seconds_between_requests=float(number("min_seconds_between_requests", d.min_seconds_between_requests,
+                                                  0, 10, (int, float))),
+        respect_robots_txt=flag("respect_robots_txt", d.respect_robots_txt),
+    )
+
+
 def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None) -> Settings:
     """Read providers.toml; AGENT_PROVIDER in the environment overrides `active`."""
     path = path or DEFAULT_CONFIG_PATH
@@ -243,4 +323,5 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         providers=providers,
         allow_paid=allow_paid,
         memory=_parse_memory(data.get("memory", {}), providers, fallback),
+        web=_parse_web(data.get("web", {}), env),
     )
