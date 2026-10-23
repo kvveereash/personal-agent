@@ -29,8 +29,10 @@ from personal_agent.search import PROVIDERS, SearchError, SearchRateLimited
 from personal_agent.web import Page, WebClient, WebError, extract_page
 
 VERSION = "0.1"
-# Greedy; split_url() then trims trailing punctuation and unmatched closing brackets.
-URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'`]+")
+# Greedy; split_url() then trims trailing punctuation and unmatched closing brackets. "](" always ends
+# a URL: in a Markdown link "[label](target)" it separates the label from the target, so in
+# "[https://a.org/x](https://a.org/x)" the label and the target are checked as two separate links.
+URL_IN_TEXT = re.compile(r"https?://(?:(?!\]\()[^\s<>\"'`])+", re.IGNORECASE)  # HTTPS:// is a link too
 TRAILING_PUNCTUATION = ".,;:!?*"
 UNVERIFIED = "[unverified link]"
 MAX_RESEARCH_REQUEST_CHARS = 500
@@ -303,6 +305,10 @@ class RequestLog:
     fetches: int = 0
     request: str = ""  # the user's request: what page evidence is selected for
     queries: list[str] = field(default_factory=list)  # search queries actually sent
+    search_snippets: list[tuple[str, str]] = field(default_factory=list)  # (url, title + snippet) the model saw
+    # The user's own text the assistant saw besides the request (memories, notes it read): a quotation
+    # of these is not a web claim. Filled by the chat and by the note and memory tools.
+    user_texts: list[str] = field(default_factory=list)
 
     @property
     def used(self) -> bool:
@@ -364,6 +370,7 @@ class ResearchSession:
                  "and read a page with fetch_webpage before relying on it):"]
         for i, r in enumerate(results, 1):
             log.allow(r.url)
+            log.search_snippets.append((r.url, f"{r.title}\n{r.snippet}"))  # quotations are checked against it
             date = f" (updated {r.date})" if r.date else ""
             lines.append(f"[{i}] {_defang(r.title)}{date}\n    URL: {r.url}\n    Snippet: {_defang(r.snippet) or '(none)'}")
         return "\n".join(lines)
@@ -428,8 +435,201 @@ def _evidence_notes(ev: Evidence, log: RequestLog) -> list[str]:
     return notes
 
 
+# --- quotation check: text the answer puts in double quotes must appear in what was retrieved ---
+
+UNVERIFIED_QUOTE = "[unverified quote]"
+SNIPPET_QUOTE = "[quote only in a search snippet]"
+WRONG_PAGE_QUOTE = "[quote not on the cited page]"
+UNCHECKED_QUOTE = "[quote not checked]"
+# Double quotes only: straight, curly and guillemets. Single quotes are not used, because an apostrophe
+# ("Instagram's") cannot be told apart from a closing single quote. Typographic characters are written
+# as code points so they stay readable and unambiguous in the source.
+_CURLY = (chr(0x201C), chr(0x201D))  # left and right double quotation marks
+_GUILLEMETS = (chr(0x00AB), chr(0x00BB))
+_ELLIPSIS_CHAR = chr(0x2026)
+_ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.\.\.|%s)\s*\]|\.\.\.|%s)\s*" % (_ELLIPSIS_CHAR, _ELLIPSIS_CHAR))
+# Quotation marks and apostrophes (straight and typographic), then hyphens, dashes and the minus sign.
+_QUOTE_MARKS = dict.fromkeys(map(ord, "\"'`" + "".join(map(chr, (
+    0x00B4, 0x201C, 0x201D, 0x201E, 0x201F, 0x2018, 0x2019, 0x201A, 0x201B, 0x00AB, 0x00BB, 0x2039, 0x203A)))), None)
+_DASHES = dict.fromkeys((0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212), "-")
+_EDGE_PUNCTUATION = " .,;:!?-"
+# With an ellipsis, every part must have this many words: "Python ... 2005" would match almost any page.
+MIN_ELLIPSIS_PART_WORDS = 3
+
+
+def _quote_text(text: str) -> str:
+    """For comparing quotations only: quotation marks and apostrophes dropped, dashes made plain,
+    whitespace (line breaks too) collapsed, case folded. The wording itself is left alone."""
+    return " ".join(text.translate(_QUOTE_MARKS).translate(_DASHES).casefold().split())
+
+
+def _quote_parts(quote: str) -> list[str]:
+    """The quotation's text, split where an ellipsis marks words left out."""
+    parts = [_quote_text(p).strip(_EDGE_PUNCTUATION) for p in _ELLIPSIS.split(quote)]
+    return [p for p in parts if p]
+
+
+def _contains(source: str, parts: list[str]) -> bool:
+    """Every part appears, in order, in this normalised text."""
+    position = 0
+    for part in parts:
+        position = source.find(part, position)
+        if position < 0:
+            return False
+        position += len(part)
+    return True
+
+
+def _straight_quotes(answer: str) -> tuple[list[tuple[int, int]], bool]:
+    """Pair straight double quotes by what is around them, not by counting.
+
+    An opening mark follows the start, a space or punctuation and comes before text; a closing mark
+    follows text. A mark after a digit outside a quotation is an inch or seconds sign (27" screen) and
+    is skipped. Returns (start, end) spans of the quoted text, and whether some marks were left unpaired.
+    """
+    spans, opened, unpaired = [], None, False
+    for i, char in enumerate(answer):
+        if char == "\n" and answer[i:i + 2] == "\n\n" and opened is not None:
+            opened, unpaired = None, True  # a quotation never spans paragraphs
+        if char != '"':
+            continue
+        before = answer[i - 1] if i else " "
+        after = answer[i + 1] if i + 1 < len(answer) else " "
+        if opened is None:
+            if not before.isalnum() and not after.isspace():
+                opened = i
+            elif not before.isdigit():
+                unpaired = True  # neither an opening mark nor an inch sign
+        elif not before.isspace():
+            spans.append((opened + 1, i))
+            opened = None
+        else:  # a mark after a space cannot close: the earlier one was a stray, this one opens
+            opened, unpaired = i, True
+    return spans, unpaired or opened is not None
+
+
+def _paired_quotes(answer: str, left: str, right: str) -> tuple[list[tuple[int, int]], bool]:
+    """Spans between distinct opening and closing marks (curly quotes, guillemets)."""
+    spans, opened, unpaired = [], None, False
+    for i, char in enumerate(answer):
+        if char == left:
+            unpaired = unpaired or opened is not None
+            opened = i
+        elif char == right:
+            if opened is None or "\n\n" in answer[opened:i]:
+                unpaired = True
+            else:
+                spans.append((opened + 1, i))
+            opened = None
+    return spans, unpaired or opened is not None
+
+
+# What may stand between a quotation's closing mark and a link that directly cites it:
+# '" [URL]', '", [URL]', '" ([URL])', '" [label](URL)'.
+_ADJACENT_GAP = re.compile(r"[\s,;:.]*[(\[]{0,2}\s*(?:[^\[\]\n]{0,100}\]\()?\s*")
+
+
+def _attribution(answer: str, start: int, end: int) -> tuple[str | None, str]:
+    """Where a quotation (answer[start:end], closing mark at end) says it comes from: (url, how).
+
+    how is "adjacent" (a link directly follows the quotation), "paragraph" (the only link in its
+    paragraph), "ambiguous" (several links in the paragraph, none directly after it) or "none".
+    Nothing is guessed: with several links and none next to the quotation, the source is unknown.
+    """
+    paragraph_start = answer.rfind("\n\n", 0, start) + 1
+    paragraph_end = answer.find("\n\n", end)
+    paragraph_end = len(answer) if paragraph_end < 0 else paragraph_end
+    after = URL_IN_TEXT.search(answer, end + 1, paragraph_end)
+    if after and _ADJACENT_GAP.fullmatch(answer, end + 1, after.start()):
+        return normalise_url(split_url(after.group(0))[0]), "adjacent"
+    links = {normalise_url(split_url(m.group(0))[0]) for m in URL_IN_TEXT.finditer(answer, paragraph_start, paragraph_end)}
+    if len(links) == 1:
+        return links.pop(), "paragraph"
+    return None, "ambiguous" if links else "none"
+
+
+@dataclass
+class QuoteCheck:
+    text: str  # the answer with markers added after the quotations that failed
+    counts: dict[str, int] = field(default_factory=dict)  # marker -> how many
+    unpaired: bool = False  # some quotation marks could not be paired, so those were not checked
+
+
+def mark_quotes(answer: str, pages: list[tuple[str, str]], snippets: list[tuple[str, str]],
+                user_texts: list[str] = ()) -> QuoteCheck:
+    """Check every quotation against the text retrieved in this request.
+
+    pages: (url, text) of each fetched page (the evidence the model was given); snippets: (url, text) of
+    each search result; user_texts: the user's own words in this request (the request itself, notes and
+    memories the assistant read). Each page's text stays tied to its exact URL.
+
+    - Cited to a fetched page: it must be on that page.
+    - Cited to a page that was not fetched: never accepted (it can only be in that result's snippet).
+    - No link in its paragraph: it must be on some fetched page.
+    - Several links, none right after it: if it is on some page, which one is unknown -> not checked.
+    - Copied from the user's own words and not cited to a page right after it: accepted.
+    """
+    page_text: dict[str, list[str]] = {}
+    for url, text in pages:
+        page_text.setdefault(normalise_url(url), []).append(_quote_text(text))
+    snippet_text = [(normalise_url(url), _quote_text(text)) for url, text in snippets]
+    user_text = [_quote_text(t) for t in user_texts if t]
+    longest = max([len(t) for texts in page_text.values() for t in texts]
+                  + [len(t) for _, t in snippet_text] + [len(t) for t in user_text] + [0])
+
+    spans, unpaired = _straight_quotes(answer)
+    for left, right in (_CURLY, _GUILLEMETS):
+        more, broken = _paired_quotes(answer, left, right)
+        spans += more
+        unpaired = unpaired or broken
+    check = QuoteCheck(answer, unpaired=unpaired)
+    out, last = [], 0
+    for start, end in sorted(spans):
+        parts = _quote_parts(answer[start:end])
+        if not parts:
+            continue  # nothing but punctuation in the quotation marks
+        too_short = len(parts) > 1 and any(len(p.split()) < MIN_ELLIPSIS_PART_WORDS for p in parts)
+        on_pages = {url for url, texts in page_text.items() if any(_contains(t, parts) for t in texts)}
+        in_snippets = {url for url, text in snippet_text if _contains(text, parts)}
+        cited, how = _attribution(answer, start, end)
+        marker = None
+        if len(" ".join(parts)) > longest or too_short:
+            marker = UNCHECKED_QUOTE
+        elif how != "adjacent" and any(_contains(t, parts) for t in user_text):
+            pass  # the user's own words, not presented as a page's
+        elif how == "ambiguous":
+            marker = UNCHECKED_QUOTE if on_pages else (SNIPPET_QUOTE if in_snippets else UNVERIFIED_QUOTE)
+        elif how == "none":
+            marker = None if on_pages else (SNIPPET_QUOTE if in_snippets else UNVERIFIED_QUOTE)
+        elif cited in page_text:  # cited to a page that was fetched
+            if cited not in on_pages:
+                marker = (WRONG_PAGE_QUOTE if on_pages else
+                          SNIPPET_QUOTE if cited in in_snippets else UNVERIFIED_QUOTE)
+        else:  # cited to a page that was not fetched: never verified by another page
+            marker = (SNIPPET_QUOTE if cited in in_snippets else
+                      WRONG_PAGE_QUOTE if on_pages else UNVERIFIED_QUOTE)
+        if marker is None:
+            continue
+        check.counts[marker] = check.counts.get(marker, 0) + 1
+        out.append(answer[last:end + 1] + f" {marker}")  # end + 1: after the closing mark
+        last = end + 1
+    out.append(answer[last:])
+    check.text = "".join(out)
+    return check
+
+
+_QUOTE_NOTES = {
+    UNVERIFIED_QUOTE: "do not appear in the text retrieved in this request",
+    WRONG_PAGE_QUOTE: "are not on the page cited next to them (they appear on another fetched page)",
+    SNIPPET_QUOTE: "appear only in a search result snippet, not on a fetched page",
+    UNCHECKED_QUOTE: ("could not be checked: longer than the text retrieved, too fragmentary, or with several "
+                      "links nearby and no clear source"),
+}
+
+
 def finalize_answer(answer: str, log: RequestLog | None) -> str:
-    """Mark links the tools never returned, and list the pages that were actually read."""
+    """Mark links the tools never returned and quotations the retrieved text does not support,
+    and list the pages that were actually read."""
     if log is None:
         return answer
     marked = 0
@@ -441,9 +641,16 @@ def finalize_answer(answer: str, log: RequestLog | None) -> str:
         if normalise_url(url) in log.urls:
             return raw
         marked += 1
+        if match.string[max(match.start() - 2, 0):match.start()] == "](" and tail.startswith(")"):
+            return f"{url}) {UNVERIFIED}{tail[1:]}"  # after the whole Markdown link, not inside it
         return f"{url} {UNVERIFIED}{tail}"
 
-    out = URL_IN_TEXT.sub(check, answer)
+    # Quotations are checked only when web text was retrieved; otherwise there is nothing to check them against.
+    quotes = QuoteCheck(answer)
+    if log.pages or log.search_snippets:
+        pages = [(url, p.text) for p in log.pages for url in {p.url, p.canonical_url} if url]
+        quotes = mark_quotes(answer, pages, log.search_snippets, [log.request] + log.user_texts)
+    out = URL_IN_TEXT.sub(check, quotes.text)
     if log.pages:
         seen, lines = set(), []
         for page in log.pages:
@@ -458,4 +665,9 @@ def finalize_answer(answer: str, log: RequestLog | None) -> str:
     if marked:
         out += (f"\nNote: {marked} link(s) marked {UNVERIFIED} were not returned by the research tools "
                 "in this request; treat them with caution.")
+    for marker, meaning in _QUOTE_NOTES.items():
+        if quotes.counts.get(marker):
+            out += f"\nNote: {quotes.counts[marker]} quotation(s) marked {marker} {meaning}; treat them with caution."
+    if quotes.unpaired:
+        out += "\nNote: some quotation marks in this answer are unpaired, so not every quotation could be checked."
     return out

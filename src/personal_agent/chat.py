@@ -299,6 +299,8 @@ def run_chat(
             except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
                 write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
         current["log"] = research.new_request(request) if research is not None else None
+        if current["log"] is not None and context.memory_context != MemoryContext().memory_context:
+            current["log"].user_texts.append(context.memory_context)  # the user's saved facts, not web text
         try:
             answer = assistant.ask(
                 request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
