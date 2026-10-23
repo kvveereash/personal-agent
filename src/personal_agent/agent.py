@@ -38,7 +38,9 @@ Current user request:
 {request}
 
 If the answer is in the facts or earlier messages above, answer from them
-directly and do not say you lack access. Use the earlier messages to understand
+directly and do not say you lack access. If the user asks about themselves and
+the answer is not there, say you don't know it yet; never guess personal
+details. Use the earlier messages to understand
 follow-ups such as "the second option". Only call remember_fact when the user
 explicitly asks you to remember something.
 If the request is about the user's to-do list, notes or memories, use the
@@ -151,6 +153,16 @@ def build_research_crew(llm, tools: Sequence[BaseTool]) -> Crew:
     return Crew(agents=[agent], tasks=[task], process=Process.sequential, tracing=False, verbose=False)
 
 
+def _kickoff(crew: Crew, inputs: dict):
+    """Run a crew. CrewAI 1.15 reports an empty final answer as this ValueError; say what happened."""
+    try:
+        return crew.kickoff(inputs=inputs)
+    except ValueError as exc:
+        if "No valid task outputs" in str(exc):
+            raise EmptyResponse("The model returned an empty answer.") from exc
+        raise
+
+
 @contextmanager
 def output_limit(llm, max_tokens: int | None):
     """Cap generated tokens for one crew run on the same client (no second connection is configured).
@@ -186,14 +198,14 @@ class Assistant:
             "memory_context": safe_input(memory_context),
             "request": safe_input(request),
         }
-        result = build_crew(self.llm, tools=self.tools_factory(request)).kickoff(inputs=inputs)
+        result = _kickoff(build_crew(self.llm, tools=self.tools_factory(request)), inputs)
         return self._text(result)
 
     def research(self, request: str, tools: Sequence[BaseTool]) -> str:
         """Run the research agent: only the given web tools, no memory or conversation context."""
         limit = RESEARCH_MAX_OUTPUT_TOKENS if self.provider.is_local else None
         with output_limit(self.llm, limit):
-            result = build_research_crew(self.llm, tools).kickoff(inputs={"request": safe_input(request)})
+            result = _kickoff(build_research_crew(self.llm, tools), {"request": safe_input(request)})
         return self._text(result)
 
     @staticmethod

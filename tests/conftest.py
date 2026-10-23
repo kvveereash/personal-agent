@@ -1,17 +1,25 @@
-"""Suite-wide guard: the offline tests may not open any network connection.
+"""Suite-wide guards: the offline tests may not open any network connection, and no test
+may touch the user's real data.
 
 Every socket connect raises, so no test can reach Ollama, Groq, OpenRouter or
 anything else, even by accident. The one exception is socket.socketpair(),
 which asyncio uses on Windows to wake its own event loop (an in-process pipe,
 not a network request). Live tests (RUN_LIVE=1 for local Ollama,
-RUN_LIVE_WEB=1 for the public web) are exempt.
+RUN_LIVE_WEB=1 for the public web) are exempt from the network block only.
+
+The real .env is never loaded, and the real workspace/, .env and providers.toml
+are checked to be unchanged when the test session ends.
 """
 
+import hashlib
 import os
 import socket
 import threading
 
 import pytest
+
+import personal_agent.__main__ as entry
+from personal_agent.config import DEFAULT_CONFIG_PATH, PROJECT_ROOT, WORKSPACE_DIR
 
 # LiteLLM downloads its model price list from GitHub when first imported. The connection is
 # blocked below, but the DNS lookup would still go out: use the copy bundled with LiteLLM.
@@ -22,6 +30,32 @@ _inside_socketpair = threading.local()
 
 class NetworkBlocked(OSError):
     pass
+
+
+def _real_data_state():
+    """Size and modification time of every file of the user's real data (contents are not read)."""
+    state = {f"{WORKSPACE_DIR} exists": WORKSPACE_DIR.exists()}
+    for path in (WORKSPACE_DIR, PROJECT_ROOT / ".env", DEFAULT_CONFIG_PATH):
+        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        for f in files:
+            state[str(f)] = (f.stat().st_size, f.stat().st_mtime_ns) if f.exists() else None
+    state["providers.toml sha256"] = hashlib.sha256(DEFAULT_CONFIG_PATH.read_bytes()).hexdigest()
+    return state
+
+
+@pytest.fixture(autouse=True, scope="session")
+def real_data_untouched():
+    before = _real_data_state()
+    yield
+    after = _real_data_state()
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    assert not changed, f"the test session changed the user's real data: {changed}"
+
+
+@pytest.fixture(autouse=True)
+def no_real_dotenv(monkeypatch):
+    # main() loads PROJECT_ROOT/.env, which would put the user's real API keys into the test process.
+    monkeypatch.setattr(entry, "load_dotenv", lambda *args, **kwargs: False)
 
 
 @pytest.fixture(autouse=True)
