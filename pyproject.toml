@@ -2,7 +2,7 @@
 name = "personal-agent"
 version = "0.1.0"
 description = "A personal AI agent built on CrewAI with free and local models"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"  # tomllib needs 3.11; tested on 3.12
 dependencies = [
     "crewai[litellm]==1.15.28",
     "python-dotenv>=1.0",

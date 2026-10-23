@@ -1,41 +1,196 @@
 # Personal Agent
 
-A personal AI agent built on CrewAI, using free hosted models (Groq, OpenRouter `:free`) with a local Ollama fallback. Paid providers are blocked by default.
+A local-first personal assistant built on CrewAI. It keeps your to-dos, notes and memories on your own
+computer, and it can research public web pages read-only. By default it runs entirely on a local model
+through [Ollama](https://ollama.com); free hosted models (Groq, OpenRouter `:free`) are optional, and
+paid providers are blocked.
 
-## Setup (Windows PowerShell)
+## Requirements
+
+- Windows with PowerShell (the commands below are for Windows; tested on Windows 11).
+- Python 3.11 to 3.13 (tested on 3.12.10).
+- [Ollama](https://ollama.com/download), running on this computer.
+- Room for the model in RAM: `qwen3.5:2b` (the default) is about 2.5 GB and `qwen3.5:4b` about 3.1 GB,
+  plus `mxbai-embed-large` (about 0.6 GB) for memory search.
+
+## Setup
+
+1. Install Ollama from <https://ollama.com/download>, start it (the Ollama app, or `ollama serve`), then
+   download the models:
+
+   ```powershell
+   ollama pull qwen3.5:2b          # the default chat model
+   ollama pull mxbai-embed-large   # embeddings for semantic memory search
+   ollama pull qwen3.5:4b          # optional: the model web research was tested with (see below)
+   ```
+
+   `ollama list` shows what is pulled. Models are never downloaded automatically.
+
+2. Create a virtual environment and install the exact tested versions:
+
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[dev]"
+   .\.venv\Scripts\crewai.exe traces disable   # once per machine: decline CrewAI's first-run trace upload
+   ```
+
+   `constraints.txt` pins every package to the version the test suite passed with.
+
+3. Optional settings go in `.env` (copy `.env.example`; `.env` is git-ignored and never committed):
+   - `PERSONAL_AGENT_WEB_CONTACT`: an email or URL, required for web search (Wikipedia asks every client
+     for contact details). You can also set it for your Windows user instead of in `.env`:
+     `setx PERSONAL_AGENT_WEB_CONTACT "you@example.com"`, then open a new terminal.
+   - `GROQ_API_KEY`, `OPENROUTER_API_KEY`: only for the optional free hosted models.
+   - `AGENT_PROVIDER`: use a different provider from `config/providers.toml` by default.
+
+   The local model needs no keys. Keys and the contact are never printed or logged.
+
+4. Check the setup (no remote model is called):
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m personal_agent doctor
+   ```
+
+## Usage
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-Copy-Item .env.example .env   # then put your free Groq key in .env
-.\.venv\Scripts\crewai.exe traces disable   # once per machine: decline CrewAI's first-run trace upload
-```
-
-## Commands
-
-```powershell
-.\.venv\Scripts\python.exe -m personal_agent                               # chat (local model by default)
+.\.venv\Scripts\python.exe -m personal_agent                               # chat with the local model
 .\.venv\Scripts\python.exe -m personal_agent chat --provider groq          # chat on Groq (uses free quota)
-.\.venv\Scripts\python.exe -m personal_agent doctor                        # free: config + local check
-.\.venv\Scripts\python.exe -m personal_agent ping --provider ollama-local  # free: local model
-.\.venv\Scripts\python.exe -m personal_agent ping                          # 1 request of free quota
-.\.venv\Scripts\python.exe -m pytest                                       # offline tests
-$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live            # also calls local Ollama
+.\.venv\Scripts\python.exe -m personal_agent ping --provider ollama-local  # one tiny request to the local model
+.\.venv\Scripts\python.exe -m personal_agent ping                          # one request to the active provider
 ```
 
-## Switching models
+In the chat, type a request and press Enter. Type `help` for examples and commands, `exit` or `quit` to leave.
 
-Edit `config/providers.toml` (`active = ...`) or set `AGENT_PROVIDER=ollama-local` in `.env`.
-Model IDs change often; check the provider's current list before editing.
+### To-dos and notes
+
+- `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
+- `save a note called ideas: ...`, `read note ideas`, and listing your notes. Notes are Markdown files;
+  an existing note is never overwritten.
+- Deleting asks you first: only typing `yes` (or `y`) deletes. The model can never confirm for you.
+
+### Memory
+
+- `remember that I prefer tea` saves a fact directly (no model call).
+- Simple questions about yourself (`what do I prefer to drink?`, `what do you remember about me?`) are
+  answered from your saved facts, with nothing added. If nothing relevant is saved, the model is told not to guess.
+- `forget memory #2` and changing a memory ask you to type `yes` first.
+- Recent conversation is kept so follow-up questions work.
+- Remote models (Groq, OpenRouter) get no saved memories or earlier conversations unless you set
+  `share_with_remote = true` under `[memory]` in `config/providers.toml`.
+
+Chat commands, handled by code and never sent to a model:
+
+| Command | What it does |
+|---|---|
+| `memory status` | where memory is stored and whether semantic search is on |
+| `memory backup` | save a copy of `memory_backup.db` in `workspace/backups` |
+| `memory backups` | list saved copies |
+| `memory restore NAME` | restore a saved copy (asks first; forgotten facts stay forgotten) |
+| `memory reindex` | rebuild the semantic index from the backup |
+| `clear history` | delete saved conversation history (asks first) |
+
+### Web research
+
+Requests that start with `research ...`, `search the web ...`, `web search ...`, `look ... up online`,
+`find online ...` or `browse the web ...` (one line, and not about your own notes, to-dos or memories)
+go to a small research agent that only has two tools: a search (Wikipedia by default) and a page
+reader. It gets no memories or conversation history. Other requests can also use these two tools.
+
+- Read-only: only GET requests to public addresses; `robots.txt` is respected; page text is treated
+  as untrusted data, never as instructions.
+- Search needs `PERSONAL_AGENT_WEB_CONTACT` (or `contact` under `[web]` in `config/providers.toml`).
+- On the local model a research request sees 3 search results, reads 1 page, and its answer is limited
+  to 250 tokens. The page reader gives the model the page's introduction plus the passages most relevant
+  to your request (up to 3,000 characters).
+- Answers end with "Sources checked". Links the tools never returned are marked `[unverified link]`.
+  Quotations are compared with the retrieved text and marked when they fail: `[unverified quote]`,
+  `[quote not on the cited page]`, `[quote only in a search snippet]` or `[quote not checked]`.
+
+## Configuration
+
+`config/providers.toml` holds every setting, with comments: the providers and models (`active`,
+`fallback`, `allow_paid = false`), `[memory]` and `[web]`. To use `qwen3.5:4b` for chat, change `model`
+under `[providers.ollama-local]`. Each model call has a 120-second limit (`timeout_s`) and is never retried
+on the local model (`max_retries = 0`).
+
+## Your data
+
+Everything is stored locally in `workspace/` (git-ignored):
+
+| Path | Contents |
+|---|---|
+| `workspace/todos.db` | to-dos (SQLite) |
+| `workspace/notes/` | notes (Markdown files) |
+| `workspace/memory_backup.db` | saved facts and conversation history; the source of truth for memory |
+| `workspace/crewai_memory/` | semantic search index, rebuilt from the backup by `memory reindex` |
+| `workspace/backups/` | copies made by `memory backup` |
+
+`memory backup` covers memory only. To back up everything, copy the whole `workspace/` folder while the
+chat is closed.
+
+## Troubleshooting
+
+| Message | What to do |
+|---|---|
+| `Ollama is not reachable at http://localhost:11434. Start it with: ollama serve` | Start the Ollama app or run `ollama serve`. |
+| `Model '...' is not pulled. Run: ollama pull ...` | Run the `ollama pull` command it shows. |
+| `Memory: on - semantic search OFF: ...` | Usually the embedding model is missing: `ollama pull mxbai-embed-large`. Memory still works, with keyword search. |
+| `warning> Memory disabled: ...` | `workspace/memory_backup.db` could not be opened; the chat works without memory (and without the memory commands). With the chat closed, keep the damaged file aside and copy one from `workspace/backups/` in its place. |
+| `Web research: fetch_webpage on; search_web (wikipedia) OFF - ...` | Set `PERSONAL_AGENT_WEB_CONTACT` (see Setup). |
+| `error> ollama-local: no answer within 120s ...` | The model was too slow; see Known limitations. |
+| `Config error: ...` | `config/providers.toml` has an invalid value; the message names it. |
+| `Unknown provider '...'` | Use a provider name from `config/providers.toml`. |
+
+`python -m personal_agent doctor` shows the active provider, whether paid providers are blocked, and
+whether each provider's key is set or its local model is pulled.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest      # offline suite
+```
+
+The offline suite never touches the network (every connection is blocked), never loads your real `.env`,
+and checks that your real `workspace/`, `.env` and `config/providers.toml` are unchanged afterwards.
+
+Live tests are opt-in:
+
+```powershell
+$env:RUN_LIVE="1"; .\.venv\Scripts\python.exe -m pytest -m live          # calls the local Ollama models
+$env:RUN_LIVE_WEB="1"; $env:PERSONAL_AGENT_WEB_CONTACT="you@example.com"
+.\.venv\Scripts\python.exe -m pytest tests/test_web_live.py -v            # a few real read-only web requests
+```
+
+## Known limitations
+
+- Web research on a CPU is slow: a research request takes about three minutes with `qwen3.5:4b`, and the
+  answer call can come close to the 120-second limit. Research was tested live with `qwen3.5:4b`, not with
+  the default `qwen3.5:2b`.
+- A small local model can still choose a weak search query or page, or put words in quotation marks that
+  are not on the page; the quotation markers flag those, but claims written without quotation marks are
+  not checked word for word.
+- The quotation check does not check single-quoted text, and can flag a quotation of a page title, of
+  your own words when a link directly follows it, or of text the assistant did not read in that request.
+  Links written as `www.example.org` (without `https://`) are not checked.
+- To-dos and notes cannot be edited in place, and notes cannot be deleted from the chat.
+- The setup commands are for Windows PowerShell only.
 
 ## Layout
 
 ```
-config/providers.toml        which providers/models exist and which is active
-src/personal_agent/config.py load + validate config, safety rules (paid block, :free check, retry cap)
-src/personal_agent/llm.py    the only place that builds model clients
-src/personal_agent/agent.py  the CrewAI Agent, Task and Crew (no tools yet)
-src/personal_agent/chat.py   interactive loop, pre-request checks, safe error messages
-src/personal_agent/doctor.py offline health report
-tests/                       safety and config tests
+config/providers.toml          providers, models, [memory] and [web] settings
+constraints.txt                exact package versions of the tested environment
+src/personal_agent/
+  __main__.py                  command line: chat, doctor, ping
+  config.py                    loads and validates the config (paid block, limits)
+  llm.py                       the only place that builds model clients
+  agent.py                     the assistant and the research agent (CrewAI)
+  chat.py                      chat loop, routing, confirmations, memory commands
+  tools.py                     the allowlisted tools
+  todos.py, notes.py           to-do database and notes folder
+  memory.py, memory_service.py, semantic.py, memory_answers.py   memory
+  web.py, search.py, research.py   read-only web client, search, evidence selection, citation checks
+  doctor.py                    the setup report
+tests/                         offline tests (and opt-in live tests)
 ```
