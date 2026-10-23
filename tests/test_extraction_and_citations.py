@@ -166,3 +166,91 @@ def test_marked_boilerplate_is_dropped(attrs):
 def test_similar_names_are_not_mistaken_for_boilerplate(attrs):
     text = extract(f"<html><body><div {attrs}>KEEP THIS TEXT</div></body></html>").text
     assert "KEEP THIS TEXT" in text
+
+
+# --- live run 2026-10-23 (Phase C.4): the real page gave 0 characters, because Wikipedia's
+# page-wide settings classes on <html> and <body> contain "menu" and "toc" ---
+
+# Modelled on Wikipedia's current (Vector 2022) skin.
+VECTOR_HTML_CLASSES = ("client-js vector-feature-language-in-header-enabled vector-feature-page-tools-pinned-disabled "
+                       "vector-feature-toc-pinned-clientpref-1 vector-feature-main-menu-pinned-disabled "
+                       "vector-feature-limited-width-clientpref-1 skin-theme-clientpref-day vector-sticky-header-enabled "
+                       "vector-toc-available")
+VECTOR_BODY_CLASSES = ("skin--responsive skin-vector skin-vector-search-vue mediawiki ltr sitedir-ltr mw-hide-empty-elt "
+                       "ns-0 ns-subject mw-editable page-Python_programming_language skin-vector-2022 action-view "
+                       "vector-main-menu-pinned-disabled")
+
+
+def vector_2022_page():
+    return f"""<!DOCTYPE html><html class="{VECTOR_HTML_CLASSES}" lang="en" dir="ltr">
+<head><title>Python (programming language) - Wikipedia</title></head>
+<body class="{VECTOR_BODY_CLASSES}">
+<a class="mw-jump-link" href="#bodyContent">Jump to content</a>
+<div class="vector-header-container"><header class="vector-header mw-header">
+  <div id="vector-main-menu-dropdown" class="vector-dropdown vector-main-menu-dropdown">
+    <div id="vector-main-menu" class="vector-main-menu vector-pinnable-element">MAIN MENU Contents Current events</div>
+  </div>
+  <div id="p-search" role="search" class="vector-search-box">Search Wikipedia</div>
+</header></div>
+<div class="mw-page-container"><div class="mw-page-container-inner">
+<div class="vector-sidebar-container"><div id="mw-navigation">SIDEBAR Help Learn to edit</div></div>
+<div class="mw-content-container">
+<main id="content" class="mw-body">
+  <div class="vector-column-start"><nav id="mw-panel-toc" class="vector-toc-landmark">TOC History Design</nav></div>
+  <header class="mw-body-header vector-page-titlebar"><h1 id="firstHeading">Python (programming language)</h1>
+    {language_list()}
+  </header>
+  <div id="bodyContent" class="vector-body">
+    <div id="mw-content-text" class="mw-body-content"><div class="mw-content-ltr mw-parser-output" lang="en" dir="ltr">
+      <div role="note" class="hatnote navigation-not-searchable">For other uses, see Python.</div>
+      <table class="infobox vevent"><tr><th>Designed by</th><td>Guido van Rossum</td></tr></table>
+      <p>{LEAD}</p>
+      <div class="mw-heading mw-heading2"><h2 id="Uses">Uses</h2></div>
+      <p>Python is used for web development with frameworks such as Django and Flask.</p>
+      <div role="navigation" class="navbox">NAVBOX Python implementations</div>
+    </div></div>
+  </div>
+</main>
+</div></div></div>
+<footer id="footer" class="mw-footer">FOOTER Privacy policy</footer>
+</body></html>"""
+
+
+def test_wikipedia_page_wide_classes_do_not_hide_the_article():
+    page = extract(vector_2022_page())
+    assert LEAD in page.text and "Django and Flask" in page.text and "Guido van Rossum" in page.text
+    assert "For other uses, see Python." in page.text  # a hatnote is content, not navigation
+    assert page.title == "Python (programming language) - Wikipedia"
+
+
+def test_wikipedia_furniture_is_still_dropped():
+    text = extract(vector_2022_page()).text
+    for furniture in ("Jump to content", "MAIN MENU", "Search Wikipedia", "SIDEBAR", "TOC History", "Afrikaans",
+                      "Edit links", "NAVBOX", "FOOTER"):
+        assert furniture not in text, furniture
+
+
+def test_wikipedia_lead_fits_a_small_budget():
+    page = extract(vector_2022_page(), max_chars=600)
+    assert LEAD in page.text
+
+
+@pytest.mark.parametrize("tag", ["html", "body", "main", "article"])
+@pytest.mark.parametrize("attrs", ['class="site-menu toc sidebar"', 'id="toc"', 'role="navigation"',
+                                  'class="cookie-consent-pending"'])
+def test_page_level_elements_are_never_treated_as_boilerplate(tag, attrs):
+    inner = "<p>KEEP THIS TEXT</p>"
+    if tag == "html":
+        html = f"<html {attrs}><body>{inner}</body></html>"
+    elif tag == "body":
+        html = f"<html><body {attrs}>{inner}</body></html>"
+    else:
+        html = f"<html><body><{tag} {attrs}>{inner}</{tag}></body></html>"
+    assert "KEEP THIS TEXT" in extract(html).text
+
+
+def test_boilerplate_inside_main_or_article_is_still_dropped():
+    html = ("<html><body><main class='menu'><article class='toc'><div class='sidebar'>SIDEBAR TEXT</div>"
+            "<p>Body text.</p></article></main></body></html>")
+    text = extract(html).text
+    assert "Body text." in text and "SIDEBAR TEXT" not in text

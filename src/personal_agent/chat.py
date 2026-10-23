@@ -298,7 +298,7 @@ def run_chat(
                 context = fit_context(turns, found, mem.max_context_chars)
             except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
                 write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
-        current["log"] = research.new_request() if research is not None else None
+        current["log"] = research.new_request(request) if research is not None else None
         try:
             answer = assistant.ask(
                 request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
@@ -313,7 +313,7 @@ def run_chat(
     def research_answer(request: str) -> str:
         """Obvious research request: the 2-tool research agent only. No memory search, no
         conversation history in the prompt, no fallback to the full agent or another provider."""
-        log = research.new_request()
+        log = research.new_request(request)
         answer = assistant.research(request, build_research_tools(research, log))
         answer = finalize_answer(answer, log)
         _save_exchange(service, session_id, request, answer, secrets, write)  # history still kept

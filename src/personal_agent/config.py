@@ -89,7 +89,7 @@ class WebSettings:
     max_fetches_per_request: int = 3
     timeout_s: float = 10.0
     max_page_bytes: int = 2_000_000
-    max_text_chars: int = 6000
+    max_text_chars: int = 3000  # evidence per page read (introduction + passages relevant to the request)
     min_seconds_between_requests: float = 1.0
     respect_robots_txt: bool = True
 

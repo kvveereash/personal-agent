@@ -55,7 +55,7 @@ max_searches_per_request = 2    # per chat request (1-5)
 max_fetches_per_request = 3     # pages read per chat request (1-5)
 timeout_s = 10                  # per connection/read
 max_page_bytes = 2000000        # pages larger than this are refused
-max_text_chars = 6000           # readable text given to the model per page
+max_text_chars = 3000           # page evidence given to the model per page read: introduction + most relevant passages
 min_seconds_between_requests = 1.0   # politeness delay per website
 respect_robots_txt = true
 

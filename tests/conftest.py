@@ -13,6 +13,10 @@ import threading
 
 import pytest
 
+# LiteLLM downloads its model price list from GitHub when first imported. The connection is
+# blocked below, but the DNS lookup would still go out: use the copy bundled with LiteLLM.
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+
 _inside_socketpair = threading.local()
 
 

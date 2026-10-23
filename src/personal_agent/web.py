@@ -294,17 +294,30 @@ _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-siz
 # whose parts (split on - and _) name a menu, sidebar, language list and so on.
 BOILERPLATE_ROLES = {"navigation", "banner", "contentinfo", "search", "menu", "menubar", "complementary"}
 BOILERPLATE_NAME_PARTS = {"menu", "navbox", "navbar", "sidebar", "breadcrumb", "breadcrumbs", "interlanguage",
-                          "portlet", "jump", "noprint", "toc", "cookie"}
+                          "portlet", "jump", "noprint", "toc", "cookie", "editsection"}
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+CELL_TAGS = {"th", "td"}
+_EDIT_LABEL = re.compile(r"\[\s*edit\s*\]", re.IGNORECASE)  # a line that is only a wiki "[edit]" link
 # A list this long whose text is (almost) all link text is a menu or link directory.
 LINK_LIST_MIN_ITEMS = 8
 LINK_LIST_MIN_RATIO = 0.8
+# Never boilerplate: they wrap the whole page or its content. Wikipedia puts page-wide
+# settings classes such as "vector-feature-main-menu-pinned-disabled" on <html> and <body>.
+PAGE_LEVEL_TAGS = {"html", "body", "main", "article"}
 
 
-def _is_boilerplate(attrs: dict) -> bool:
+def _is_boilerplate(tag: str, attrs: dict) -> bool:
+    if tag in PAGE_LEVEL_TAGS:
+        return False
     if attrs.get("role", "").lower() in BOILERPLATE_ROLES:
         return True
     names = f"{attrs.get('class', '')} {attrs.get('id', '')}".lower()
     return any(part in BOILERPLATE_NAME_PARTS for token in names.split() for part in re.split(r"[-_]", token))
+
+
+def _is_reference_marker(tag: str, attrs: dict) -> bool:
+    """Wikipedia-style footnote markers such as [38] or [a]: <sup class="reference">."""
+    return tag == "sup" and "reference" in attrs.get("class", "").lower().split()
 
 
 @dataclass
@@ -316,6 +329,9 @@ class Page:
     published: str = ""
     text: str = ""
     truncated: bool = False
+    # The lines of `text` that came from real <h1>-<h6> tags ("## Uses"), so a code comment
+    # or a Markdown line that merely starts with "#" is never mistaken for a section heading.
+    headings: tuple[str, ...] = ()
 
 
 class _Extractor(HTMLParser):
@@ -323,6 +339,8 @@ class _Extractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.skip_stack: list[str] = []
         self.parts: list[str] = []
+        self.headings: list[str] = []
+        self.heading_start: int | None = None  # index in self.parts where the open heading began
         self.title = ""
         self.in_title = False
         self.canonical = ""
@@ -351,7 +369,7 @@ class _Extractor(HTMLParser):
                 self.parts.append("\n")
             return
         hidden = "hidden" in a or a.get("aria-hidden", "").lower() == "true" or _HIDDEN_STYLE.search(a.get("style", ""))
-        if self.skip_stack or tag in SKIP_TAGS or hidden or _is_boilerplate(a):
+        if self.skip_stack or tag in SKIP_TAGS or hidden or _is_boilerplate(tag, a) or _is_reference_marker(tag, a):
             self.skip_stack.append(tag)
             return
         if tag in ("ul", "ol"):
@@ -362,6 +380,9 @@ class _Extractor(HTMLParser):
             self.link_depth += 1
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
+        if tag in HEADING_TAGS:  # "## Uses": lets research.select_evidence() find sections
+            self.heading_start = len(self.parts)
+            self.parts.append("#" * int(tag[1]) + " ")
 
     def handle_endtag(self, tag):
         if tag == "title":
@@ -375,8 +396,15 @@ class _Extractor(HTMLParser):
             self.link_depth = max(0, self.link_depth - 1)
         elif tag in ("ul", "ol") and self.lists:
             self._close_list(self.lists.pop())
+        if tag in HEADING_TAGS and self.heading_start is not None:
+            line = " ".join("".join(self.parts[self.heading_start:]).split())  # as _tidy() will write it
+            if line.strip("#"):
+                self.headings.append(line)
+            self.heading_start = None
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
+        elif tag in CELL_TAGS:  # "Designed by Guido", not "Designed byGuido"
+            self.parts.append(" ")
 
     def _close_list(self, frame: dict) -> None:
         """Drop a long list that is nearly all links (a menu), and take its text out of outer lists."""
@@ -402,9 +430,10 @@ class _Extractor(HTMLParser):
 
 def _tidy(text: str) -> str:
     lines = [" ".join(line.split()) for line in text.splitlines()]
+    lines = ["" if _EDIT_LABEL.fullmatch(line) else line for line in lines]
     out, blank = [], False
     for line in lines:
-        if line:
+        if line.strip("#"):  # a heading with no text leaves only "#"s
             out.append(line)
             blank = False
         elif not blank and out:
@@ -437,4 +466,5 @@ def extract_page(resp: Response, max_chars: int = 6000) -> Page:
         published=parser.published.strip()[:40],
         text=text[:max_chars],
         truncated=len(text) > max_chars,
+        headings=tuple(parser.headings),
     )
