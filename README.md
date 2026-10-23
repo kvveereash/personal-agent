@@ -201,3 +201,7 @@ src/personal_agent/
   doctor.py                    the setup report
 tests/                         offline tests (and opt-in live tests)
 ```
+
+## License
+
+Personal Agent is licensed under the MIT License. See [LICENSE](LICENSE).

@@ -63,6 +63,9 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
 - README with setup, usage, configuration, data and backup, troubleshooting and limitations;
   `constraints.txt` with the exact tested package versions; Python 3.11 or later.
 
+**License**
+- MIT License (`LICENSE`).
+
 ### Model choice
 
 - `qwen3.5:2b` stays the default chat model.
@@ -84,4 +87,3 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
 - `memory backup` covers memory only; to-dos and notes are backed up by copying `workspace/`.
 - Setup instructions cover Windows PowerShell only; the pinned versions were tested on Windows 11 with
   Python 3.12.10. The build tool (`setuptools`) is not pinned.
-- No licence has been chosen yet.
