@@ -64,7 +64,7 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
   `constraints.txt` with the exact tested package versions; Python 3.11 or later.
 
 **License**
-- MIT License (`LICENSE`).
+- MIT License (`LICENSE`), also declared in the package metadata (`license = "MIT"` in `pyproject.toml`).
 
 ### Model choice
 
@@ -86,4 +86,4 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
 - To-dos and notes cannot be edited in place; notes cannot be deleted from the chat.
 - `memory backup` covers memory only; to-dos and notes are backed up by copying `workspace/`.
 - Setup instructions cover Windows PowerShell only; the pinned versions were tested on Windows 11 with
-  Python 3.12.10. The build tool (`setuptools`) is not pinned.
+  Python 3.12.10. The build tool (`setuptools`, version 77 or later) is not pinned.

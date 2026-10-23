@@ -2,6 +2,8 @@
 name = "personal-agent"
 version = "0.1.0"
 description = "A personal AI agent built on CrewAI with free and local models"
+license = "MIT"  # SPDX expression (PEP 639); the full text is in LICENSE
+license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.14"  # tomllib needs 3.11; tested on 3.12
 dependencies = [
     "crewai[litellm]==1.15.28",
@@ -12,7 +14,7 @@ dependencies = [
 dev = ["pytest>=8"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # 77 is the first version that reads license = "MIT" (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
