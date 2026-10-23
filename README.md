@@ -110,8 +110,10 @@ reader. It gets no memories or conversation history. Other requests can also use
 ## Configuration
 
 `config/providers.toml` holds every setting, with comments: the providers and models (`active`,
-`fallback`, `allow_paid = false`), `[memory]` and `[web]`. To use `qwen3.5:4b` for chat, change `model`
-under `[providers.ollama-local]`. Each model call has a 120-second limit (`timeout_s`) and is never retried
+`fallback`, `allow_paid = false`), `[memory]` and `[web]`. The default chat model is `qwen3.5:2b`.
+`qwen3.5:4b` is an optional alternative for research quality (web research was validated live only with
+it); it needs more memory and answers more slowly. To use it, change `model` under
+`[providers.ollama-local]`. Each model call has a 120-second limit (`timeout_s`) and is never retried
 on the local model (`max_retries = 0`).
 
 ## Your data
