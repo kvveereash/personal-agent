@@ -146,9 +146,11 @@ chat is closed.
 
 `python -m personal_agent doctor` shows the active provider, whether paid providers are blocked and
 whether each provider's key is set (never the key itself). It then checks, in three parts: the local
-assistant (required: Ollama reachable, chat model pulled), memory search (the embedding model; without it
-memory still works with keyword search) and web research (optional: the contact Wikipedia search needs,
-reported as set or missing, never shown).
+assistant (required: Ollama reachable, chat model pulled), memory search (required: the embedding model;
+until it is pulled, memory falls back to keyword search) and web research (optional: the contact Wikipedia
+search needs, reported as set or missing, never shown). It ends with a result line and exits with code 0
+when everything required is ready (a missing web contact is only a warning), 1 when something required is
+missing, and 2 when `config/providers.toml` is invalid.
 
 ## Tests
 

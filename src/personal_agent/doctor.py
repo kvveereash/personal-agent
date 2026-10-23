@@ -12,6 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from importlib import metadata
 
 from personal_agent.config import CONTACT_ENV, ProviderConfig, Settings, WebSettings, key_status
@@ -51,38 +52,42 @@ def _provider_line(provider: ProviderConfig, env: Mapping[str, str] | None, mode
     return f"  {provider.label()}  [{status}]"
 
 
-def _local_section(chat: ProviderConfig | None, models_at: Models) -> list[str]:
+def _local_section(chat: ProviderConfig | None, models_at: Models, problems: list[str]) -> list[str]:
     lines = ["Local assistant (required):"]
     if chat is None or not chat.is_local:
+        problems.append("no local chat model is configured")
         return lines + ["  No local chat model is configured (set fallback in config/providers.toml)."]
     models = models_at(chat.base_url)
     if models is None:
+        problems.append(f"Ollama is not reachable at {chat.base_url}")
         return lines + [f"  Ollama at {chat.base_url}: NOT REACHABLE - start the Ollama app or run: ollama serve",
                         "  -> NOT ready: the local assistant cannot answer until Ollama is running."]
     lines.append(f"  Ollama at {chat.base_url}: reachable")
     if not model_is_installed(chat.model, models):
+        problems.append(f"chat model {chat.model} is not pulled")
         return lines + [f"  Chat model {chat.model}: not pulled - run: ollama pull {chat.model}",
                         "  -> NOT ready: the local assistant needs this model."]
     return lines + [f"  Chat model {chat.model}: ready",
-                    "  -> ready: chat, to-dos, notes and memory work."]
+                    "  -> ready: chat, to-dos and notes work."]
 
 
-def _memory_section(settings: Settings, models_at: Models) -> list[str]:
+def _memory_section(settings: Settings, models_at: Models, problems: list[str]) -> list[str]:
     mem = settings.memory
-    lines = ["Memory search (recommended):"]
+    lines = ["Memory search (required):"]
     if mem.engine != "crewai":
         return lines + [f'  Semantic search not used ([memory] engine = "{mem.engine}"): keyword search only.']
     local = settings.providers.get(mem.local_provider)
     models = models_at(local.base_url) if local is not None else None
-    if models is None:
+    if models is None:  # already reported as a problem above
         return lines + [f"  Embedding model {mem.embedding_model}: unknown (Ollama not reachable)."]
     if model_is_installed(mem.embedding_model, models):
         return lines + [f"  Embedding model {mem.embedding_model}: ready (semantic search on)"]
+    problems.append(f"embedding model {mem.embedding_model} is not pulled")
     return lines + [f"  Embedding model {mem.embedding_model}: not pulled - run: ollama pull {mem.embedding_model}",
-                    "  Memory still works without it, using keyword search only."]
+                    "  Until then memory works with keyword search only."]
 
 
-def _web_section(web: WebSettings) -> list[str]:
+def _web_section(web: WebSettings, warnings: list[str]) -> list[str]:
     lines = ["Web research (optional):"]
     if not web.enabled:
         return lines + ["  Off ([web] enabled = false). Nothing else is affected."]
@@ -91,6 +96,7 @@ def _web_section(web: WebSettings) -> list[str]:
     if web.contact:  # the value itself is never shown
         where = {"environment": f"from {CONTACT_ENV}", "config": "from [web] contact in providers.toml"}
         return lines + [f"  Search (wikipedia): ready - contact set ({where.get(web.contact_source, 'set')})"]
+    warnings.append(f"web search is off until {CONTACT_ENV} is set")
     return lines + [
         f"  Search (wikipedia): OFF - contact details missing. Set {CONTACT_ENV} to an email or URL",
         "  (in .env, or for your Windows user with setx), or contact under [web] in config/providers.toml.",
@@ -99,7 +105,19 @@ def _web_section(web: WebSettings) -> list[str]:
     ]
 
 
-def report(settings: Settings, env: Mapping[str, str] | None = None) -> str:
+@dataclass
+class Diagnosis:
+    text: str
+    problems: list[str] = field(default_factory=list)  # required local components that are not ready
+    warnings: list[str] = field(default_factory=list)  # optional features that are off
+
+    @property
+    def exit_code(self) -> int:
+        """0: the local assistant is ready (warnings allowed). 1: something required is missing."""
+        return 1 if self.problems else 0
+
+
+def diagnose(settings: Settings, env: Mapping[str, str] | None = None) -> Diagnosis:
     cache: dict[str, list[str] | None] = {}
 
     def models_at(base_url: str) -> list[str] | None:  # one request per Ollama server
@@ -108,6 +126,8 @@ def report(settings: Settings, env: Mapping[str, str] | None = None) -> str:
         return cache[base_url]
 
     chat = settings.active if settings.active.is_local else settings.fallback
+    problems: list[str] = []
+    warnings: list[str] = []
     lines = [
         f"Python   {sys.version.split()[0]}",
         f"crewai   {_package_version('crewai')}",
@@ -120,6 +140,18 @@ def report(settings: Settings, env: Mapping[str, str] | None = None) -> str:
         "Providers:",
     ]
     lines += [_provider_line(p, env, models_at) for p in settings.providers.values()]
-    for section in (_local_section(chat, models_at), _memory_section(settings, models_at), _web_section(settings.web)):
+    for section in (_local_section(chat, models_at, problems), _memory_section(settings, models_at, problems),
+                    _web_section(settings.web, warnings)):
         lines += [""] + section
-    return "\n".join(lines)
+    if problems:
+        result = f"Result: NOT ready (exit code 1): {'; '.join(problems)}."
+    else:
+        result = "Result: ready (exit code 0)."
+    if warnings:
+        result += f" Warning: {'; '.join(warnings)}."
+    lines += ["", result]
+    return Diagnosis("\n".join(lines), problems, warnings)
+
+
+def report(settings: Settings, env: Mapping[str, str] | None = None) -> str:
+    return diagnose(settings, env).text

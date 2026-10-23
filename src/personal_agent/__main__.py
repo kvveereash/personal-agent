@@ -9,7 +9,7 @@ import sys
 from dotenv import load_dotenv
 
 from personal_agent.config import PROJECT_ROOT, ConfigError, ProviderConfig, Settings, load_settings
-from personal_agent.doctor import report
+from personal_agent.doctor import diagnose
 from personal_agent.llm import ProviderUnavailable, connection_kwargs, ping
 
 
@@ -61,9 +61,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Config error: {exc}", file=sys.stderr)
         return 2
 
-    if command == "doctor":
-        print(report(settings))
-        return 0
+    if command == "doctor":  # exit code 0: ready; 1: a required local component is missing; 2: config error
+        diagnosis = diagnose(settings)
+        print(diagnosis.text)
+        return diagnosis.exit_code
 
     provider = _pick_provider(settings, getattr(args, "provider", None))
     if provider is None:

@@ -49,7 +49,9 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
 **Diagnostics**
 - `python -m personal_agent doctor` reports the providers (keys only as set or missing), the local assistant
   (Ollama reachable, chat model pulled), memory search (embedding model) and web research (contact set or
-  missing). Keys and the contact are never printed.
+  missing). Keys and the contact are never printed. Exit code 0 when everything required is ready (a missing
+  web contact is a warning), 1 when Ollama, the chat model or the embedding model is missing, 2 for an
+  invalid configuration.
 
 **Testing**
 - An offline test suite (914 tests at commit `042dc96`) that blocks every network connection, never loads the real `.env`, and
@@ -80,7 +82,6 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
 - Links written as `www.example.org` or `//example.org` are not checked.
 - To-dos and notes cannot be edited in place; notes cannot be deleted from the chat.
 - `memory backup` covers memory only; to-dos and notes are backed up by copying `workspace/`.
-- `doctor` always exits with code 0, even when the local assistant is not ready.
 - Setup instructions cover Windows PowerShell only; the pinned versions were tested on Windows 11 with
   Python 3.12.10. The build tool (`setuptools`) is not pinned.
 - No licence has been chosen yet.
