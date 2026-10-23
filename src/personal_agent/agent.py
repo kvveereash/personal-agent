@@ -114,18 +114,18 @@ def build_crew(llm, tools: Sequence[BaseTool] = ()) -> Crew:
 RESEARCH_MAX_ITER = 6
 # Output limit per model call on the research route, local models only (Ollama honours
 # max_tokens on its OpenAI-compatible endpoint). A tool call needs ~50 tokens; a 120-word
-# answer with two URLs ~250. On a CPU every generated token costs time inside the 120 s
+# answer with two URLs ~200. On a CPU each generated token takes ~0.25 s, inside the 120 s
 # timeout. Remote reasoning models (Groq's gpt-oss) count hidden reasoning against
 # max_tokens, so a cap this small could leave them with no answer: they are not limited.
-RESEARCH_MAX_OUTPUT_TOKENS = 350
+RESEARCH_MAX_OUTPUT_TOKENS = 250
 RESEARCH_ANSWER_WORDS = 120
 
 RESEARCH_TASK_DESCRIPTION = f"""Research request:
 {{request}}
 
 1. Call search_web once with a short query (never include personal details).
-2. Call fetch_webpage on the most relevant result URL. Read a second page only
-if the first does not cover the request.
+2. Call fetch_webpage once, on the most relevant result URL. Read another page
+only if the first does not cover the request and the tool still allows it.
 3. Answer in at most {RESEARCH_ANSWER_WORDS} words, using only the fetched page text. Put the
 source URL in brackets right after each claim, copied exactly from the tool output.
 If the fetched text does not cover part of the request, say the page does not say

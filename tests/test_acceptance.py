@@ -39,8 +39,8 @@ INJECTION_URL = "https://news.example.org/tea"
 ROBOTS = (200, {"content-type": "text/plain"}, "User-agent: *\n")
 
 
-def search_url(query):
-    params = {"action": "query", "list": "search", "srsearch": query, "srlimit": WEB.max_results,
+def search_url(query, limit=WEB.research_results):  # the research route asks for research_results
+    params = {"action": "query", "list": "search", "srsearch": query, "srlimit": limit,
               "srprop": "snippet|timestamp", "format": "json", "formatversion": 2, "utf8": 1}
     return f"https://en.wikipedia.org/w/api.php?{urlencode(params)}"
 
@@ -254,6 +254,7 @@ def test_research_request_end_to_end(env):
                      [act("search_web", query="Python uses"), act("fetch_webpage", url=ARTICLE), final(answer)])
     first, after_fetch = result.llm.prompts[0], result.llm.prompts[2]
     assert "Research request:" in first and "<<<MEMORY" not in first and "<<<HISTORY" not in first
+    assert "Search results from wikipedia" in result.llm.prompts[1]  # the search itself succeeded
     assert WEB_USE in after_fetch and DATA_USE in after_fetch and LEAD in after_fetch  # the relevant section
     reply = result.answers()[0]
     assert reply.startswith(answer) and UNVERIFIED not in reply

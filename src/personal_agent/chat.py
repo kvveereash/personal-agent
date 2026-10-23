@@ -314,7 +314,12 @@ def run_chat(
         """Obvious research request: the 2-tool research agent only. No memory search, no
         conversation history in the prompt, no fallback to the full agent or another provider."""
         log = research.new_request(request)
-        answer = assistant.research(request, build_research_tools(research, log))
+        web = research.settings
+        # Every result and page stays in the prompt: fewer results, and on a local model (4,096-token
+        # context, 120 s per call) fewer page reads. Remote models keep max_fetches_per_request.
+        fetches = web.local_research_fetches if provider.is_local else None
+        tools = build_research_tools(research, log, max_fetches=fetches, max_results=web.research_results)
+        answer = assistant.research(request, tools)
         answer = finalize_answer(answer, log)
         _save_exchange(service, session_id, request, answer, secrets, write)  # history still kept
         return answer

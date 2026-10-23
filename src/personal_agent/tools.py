@@ -320,9 +320,10 @@ class SearchWebTool(_Tool):
     args_schema: type[BaseModel] = SearchWebArgs
     session: Any  # research.ResearchSession
     log: Any  # research.RequestLog for this chat request
+    max_results: int | None = None  # None: [web] max_results
 
     def _run(self, query: str) -> str:
-        return self.session.search(query, self.log)
+        return self.session.search(query, self.log, self.max_results)
 
 
 class FetchWebpageTool(_Tool):
@@ -337,12 +338,16 @@ class FetchWebpageTool(_Tool):
         return self.session.fetch(url, self.log)
 
 
-def build_research_tools(research, research_log) -> list[BaseTool]:
-    """Exactly the two read-only web tools, for the research agent. Same caps as everywhere."""
+def build_research_tools(research, research_log, max_fetches: int | None = None,
+                         max_results: int | None = None) -> list[BaseTool]:
+    """Exactly the two read-only web tools. Without arguments: the caps used everywhere. The research
+    route passes smaller ones; they can only lower the [web] limits, never raise them."""
     web = research.settings
+    fetches = min(max_fetches or web.max_fetches_per_request, web.max_fetches_per_request)
     return [
-        SearchWebTool(session=research, log=research_log, max_usage_count=web.max_searches_per_request),
-        FetchWebpageTool(session=research, log=research_log, max_usage_count=web.max_fetches_per_request),
+        SearchWebTool(session=research, log=research_log, max_usage_count=web.max_searches_per_request,
+                      max_results=max_results),
+        FetchWebpageTool(session=research, log=research_log, max_usage_count=fetches),
     ]
 
 

@@ -87,6 +87,10 @@ class WebSettings:
     max_results: int = 5
     max_searches_per_request: int = 2
     max_fetches_per_request: int = 3
+    # The research route (Assistant.research). Every result and page read stays in the prompt for the
+    # rest of the request, and a local model has a 4,096-token context and a 120 s timeout per call.
+    research_results: int = 3  # search results shown to the research agent (never more than max_results)
+    local_research_fetches: int = 1  # page reads per research request on a local model (1-2)
     timeout_s: float = 10.0
     max_page_bytes: int = 2_000_000
     max_text_chars: int = 3000  # evidence per page read (introduction + passages relevant to the request)
@@ -291,6 +295,8 @@ def _parse_web(raw: dict, env: Mapping[str, str]) -> WebSettings:
         max_results=number("max_results", d.max_results, 1, 10),
         max_searches_per_request=number("max_searches_per_request", d.max_searches_per_request, 1, 5),
         max_fetches_per_request=number("max_fetches_per_request", d.max_fetches_per_request, 1, 5),
+        research_results=number("research_results", d.research_results, 1, 10),
+        local_research_fetches=number("local_research_fetches", d.local_research_fetches, 1, 2),
         timeout_s=float(number("timeout_s", d.timeout_s, 1, 30, (int, float))),
         max_page_bytes=number("max_page_bytes", d.max_page_bytes, 10_000, 10_000_000),
         max_text_chars=number("max_text_chars", d.max_text_chars, 500, 20_000),

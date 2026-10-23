@@ -337,7 +337,8 @@ class ResearchSession:
     def new_request(self, request: str = "") -> RequestLog:
         return RequestLog(request=request)
 
-    def search(self, query: str, log: RequestLog) -> str:
+    def search(self, query: str, log: RequestLog, max_results: int | None = None) -> str:
+        """max_results can only lower [web] max_results (the research route asks for fewer)."""
         query = " ".join((query or "").split())
         if not 2 <= len(query) <= 200:
             return "Error: the search query must be 2 to 200 characters."
@@ -349,7 +350,8 @@ class ResearchSession:
         log.searches += 1
         log.queries.append(query)
         try:
-            results = self.provider.search(query, self.settings.max_results)
+            results = self.provider.search(query, min(max_results or self.settings.max_results,
+                                                      self.settings.max_results))
         except SearchRateLimited:
             return (f"Search unavailable: {self.provider.name} is rate-limiting requests right now, so no results "
                     "were retrieved. Try again later.")
