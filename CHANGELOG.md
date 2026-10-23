@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.1.0 (planned, not yet released)
+## 0.1.0 (2026-10-23)
 
-The first version of Personal Agent: a local-first assistant built on CrewAI, developed between
-2026-10-21 and 2026-10-23. This entry describes the code as committed; no release has been published.
+The first release of Personal Agent: a local-first assistant built on CrewAI, developed between
+2026-10-21 and 2026-10-23. This entry describes the code tagged `v0.1.0`.
 
 ### Implemented
 
@@ -54,14 +54,20 @@ The first version of Personal Agent: a local-first assistant built on CrewAI, de
   invalid configuration.
 
 **Testing**
-- An offline test suite (914 tests at commit `042dc96`) that blocks every network connection, never loads the real `.env`, and
-  checks that the real `workspace/`, `.env` and `config/providers.toml` are unchanged; end-to-end acceptance
-  tests run the real chat, CrewAI crew, tools and stores with a scripted model.
+- An offline test suite (925 passed, 15 opt-in live tests skipped, at commit `d538bbc`) that blocks every
+  network connection, never loads the real `.env`, and checks that the real `workspace/`, `.env` and
+  `config/providers.toml` are unchanged; end-to-end acceptance tests run the real chat, CrewAI crew, tools and
+  stores with a scripted model.
 - Opt-in live tests: `RUN_LIVE=1` (local Ollama) and `RUN_LIVE_WEB=1` (real read-only web requests).
+- Fresh install verified at commit `d538bbc`: a new Python 3.12.10 environment, the documented
+  `pip install -c constraints.txt -e ".[dev]"` with no cached packages, all 149 pinned packages installed
+  without conflicts; `--help`, `doctor` and the offline suite passed in it. Ollama and the models were not part
+  of that check: the CLI ran with the network blocked, so `doctor` reported Ollama as unreachable (exit code 1),
+  as documented.
 
 **Setup**
 - README with setup, usage, configuration, data and backup, troubleshooting and limitations;
-  `constraints.txt` with the exact tested package versions; Python 3.11 or later.
+  `constraints.txt` with the exact tested package versions; Python 3.11 to 3.13 (tested on 3.12.10).
 
 **License**
 - MIT License (`LICENSE`), also declared in the package metadata (`license = "MIT"` in `pyproject.toml`).
