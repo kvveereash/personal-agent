@@ -55,13 +55,19 @@ def require_local_url(url: str) -> str:
 class OllamaEmbedder:
     """CrewAI embedder callable: list[str] -> list[list[float]], via Ollama's local /api/embed."""
 
-    def __init__(self, base_url: str, model: str, timeout_s: float = EMBED_TIMEOUT_S):
+    def __init__(self, base_url: str, model: str, timeout_s: float = EMBED_TIMEOUT_S, keep_alive: str = ""):
         self.base_url = require_local_url(base_url)
         self.model = model
         self.timeout_s = timeout_s
+        # Ollama's keep_alive: how long the model stays in RAM after this request ("0" = unload now).
+        self.keep_alive = keep_alive
 
     def __call__(self, texts: list[str]) -> list[list[float]]:
-        body = json.dumps({"model": self.model, "input": list(texts)}).encode("utf-8")
+        payload: dict = {"model": self.model, "input": list(texts)}
+        if self.keep_alive:
+            ka = self.keep_alive
+            payload["keep_alive"] = int(ka) if ka.lstrip("-").isdigit() else ka
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(f"{self.base_url}/api/embed", data=body, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
@@ -152,13 +158,14 @@ class SemanticIndex:
         check_model: bool = True,
         allow_analysis: bool = False,
         min_score: float = 0.5,
+        keep_alive: str = "",
     ):
         self.workspace = Path(workspace).resolve()
         self.path = self.workspace / INDEX_DIRNAME
         self.base_url = require_local_url(base_url)
         self.embedding_model = embedding_model
         self._llm_factory = llm_factory
-        self._embedder = embedder or OllamaEmbedder(self.base_url, embedding_model)
+        self._embedder = embedder or OllamaEmbedder(self.base_url, embedding_model, keep_alive=keep_alive)
         self._check_model = check_model
         self.allow_analysis = allow_analysis
         # Vector search always returns the nearest records, relevant or not. With purely

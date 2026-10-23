@@ -15,6 +15,7 @@ from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, 
 from personal_agent.memory_answers import answer_from_memory
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import NoteStore
+from personal_agent.research import ResearchSession, finalize_answer, is_research_request
 from personal_agent.semantic import SemanticUnavailable
 from personal_agent.todos import TodoStore
 
@@ -202,6 +203,7 @@ def default_index_factory(workspace: Path, local_provider: ProviderConfig, memor
         llm_factory=lambda: build_crewai_llm(local_provider),
         allow_analysis=memory.allow_analysis,
         min_score=memory.min_relevance,
+        keep_alive=memory.embedding_keep_alive,
     )
 
 
@@ -243,7 +245,7 @@ def run_chat(
 
     if assistant_factory is None:
         from personal_agent.agent import Assistant as assistant_factory
-    from personal_agent.tools import build_tools
+    from personal_agent.tools import build_research_tools, build_tools
 
     todos = TodoStore(workspace / "todos.db")
     notes = NoteStore(workspace / "notes")
@@ -258,8 +260,6 @@ def run_chat(
 
     research = None
     if settings.web.enabled:
-        from personal_agent.research import ResearchSession
-
         research = (research_factory or ResearchSession)(settings.web)
         _announce_research(research, write)
     current = {"log": None}  # this request's RequestLog, read by the web tools
@@ -280,6 +280,8 @@ def run_chat(
             answer = service.remember(fact, "general", source="user typed 'remember that'").message
             _save_exchange(service, session_id, request, answer, secrets, write)
             return answer
+        if research is not None and is_research_request(request):
+            return research_answer(request)
         if service is not None:  # simple question about saved facts: answered from them, no model call
             try:
                 direct = answer_from_memory(request, service)
@@ -304,10 +306,17 @@ def run_chat(
         finally:
             log, current["log"] = current["log"], None
         if research is not None:
-            from personal_agent.research import finalize_answer
-
             answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
         _save_exchange(service, session_id, request, answer, secrets, write)
+        return answer
+
+    def research_answer(request: str) -> str:
+        """Obvious research request: the 2-tool research agent only. No memory search, no
+        conversation history in the prompt, no fallback to the full agent or another provider."""
+        log = research.new_request()
+        answer = assistant.research(request, build_research_tools(research, log))
+        answer = finalize_answer(answer, log)
+        _save_exchange(service, session_id, request, answer, secrets, write)  # history still kept
         return answer
 
     commands = _memory_commands(service, confirm) if service is not None else {}

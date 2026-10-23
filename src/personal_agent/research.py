@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from personal_agent.config import CONTACT_ENV, WebSettings
 from personal_agent.memory import looks_like_secret
@@ -23,8 +23,33 @@ from personal_agent.search import PROVIDERS, SearchError, SearchRateLimited
 from personal_agent.web import Page, WebClient, WebError, extract_page
 
 VERSION = "0.1"
-URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'\])]+")
+# Greedy; split_url() then trims trailing punctuation and unmatched closing brackets.
+URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'`]+")
+TRAILING_PUNCTUATION = ".,;:!?*"
 UNVERIFIED = "[unverified link]"
+MAX_RESEARCH_REQUEST_CHARS = 500
+
+# Obvious research requests go straight to the 2-tool research agent instead of the
+# full assistant. The phrase must START the request; anything else uses the normal path.
+_RESEARCH_START = re.compile(
+    r"(?:please\s+)?(?:research\b|search\s+(?:the\s+)?(?:web|internet|online)\b|web\s+search\b|"
+    r"look\s+(?:\S+\s+){0,3}?up\s+online\b|look\s+up\s+(?:\S+\s+){0,6}?online\b|find\s+online\b|"
+    r"browse\s+(?:the\s+)?web\b)",
+    re.IGNORECASE,
+)
+# A request that asks for the user's own stored information is not plain web research.
+_PERSONAL = re.compile(
+    r"\b(?:my|our)\s+(?:notes?|to-?dos?|tasks?|memor(?:y|ies)|history|conversations?)\b|"
+    r"\bremember\b|\bwhat\s+i\s+(?:told|said)\b|\bmemories\b",
+    re.IGNORECASE,
+)
+
+
+def is_research_request(text: str) -> bool:
+    text = (text or "").replace("\ufeff", "").strip()
+    if not text or len(text) > MAX_RESEARCH_REQUEST_CHARS or "\n" in text:
+        return False
+    return bool(_RESEARCH_START.match(text)) and not _PERSONAL.search(text)
 
 
 def user_agent(contact: str) -> str:
@@ -32,11 +57,32 @@ def user_agent(contact: str) -> str:
     return f"personal-agent/{VERSION} ({who}) Python-stdlib"
 
 
+def split_url(raw: str) -> tuple[str, str]:
+    """Separate a URL found in text from punctuation that follows it.
+
+    "…/Python_(programming_language)]." -> ("…/Python_(programming_language)", "].")
+    A closing bracket is kept only when the URL itself opened it, so Wikipedia-style
+    titles survive while "(see https://x.org/a)" or "[https://x.org/a]" lose the bracket.
+    """
+    url = raw
+    while url:
+        last = url[-1]
+        if last in TRAILING_PUNCTUATION:
+            url = url[:-1]
+        elif last == ")" and url.count("(") < url.count(")"):
+            url = url[:-1]
+        elif last == "]" and url.count("[") < url.count("]"):
+            url = url[:-1]
+        else:
+            break
+    return url, raw[len(url):]
+
+
 def normalise_url(url: str) -> str:
-    """For comparing links: lower-case scheme and host, no fragment, no trailing slash."""
-    url = url.rstrip(".,;:!?")
+    """For comparing links: lower-case scheme and host, decoded path, no fragment or trailing slash."""
+    url = split_url(url)[0]
     parts = urlsplit(url)
-    path = parts.path.rstrip("/")
+    path = unquote(parts.path).rstrip("/")
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
 
 
@@ -157,8 +203,7 @@ def finalize_answer(answer: str, log: RequestLog | None) -> str:
     def check(match: re.Match) -> str:
         nonlocal marked
         raw = match.group(0)
-        url = raw.rstrip(".,;:!?")
-        tail = raw[len(url):]
+        url, tail = split_url(raw)
         if normalise_url(url) in log.urls:
             return raw
         marked += 1

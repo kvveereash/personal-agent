@@ -7,6 +7,7 @@ provider details itself, so switching providers is a config change only.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -58,6 +59,9 @@ class MemorySettings:
     engine: str = "crewai"  # "crewai": CrewAI Memory + SQLite backup; "sqlite": keyword search on the backup only
     local_provider: str = "ollama-local"  # local model CrewAI Memory may use for analysis (must be local)
     embedding_model: str = "mxbai-embed-large"  # local Ollama embedding model; never downloaded automatically
+    # How long Ollama keeps the embedding model in memory after each embedding ("" = Ollama's default,
+    # 5m). "0" frees its RAM right away, at the cost of reloading it for the next memory lookup.
+    embedding_keep_alive: str = ""
     # Let CrewAI use the local model to analyse/merge similar memories. Off: facts are never
     # merged or deleted by a model; similar facts are simply stored side by side.
     allow_analysis: bool = False
@@ -174,6 +178,16 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
     return provider
 
 
+def _keep_alive(value: object) -> str:
+    """Ollama keep_alive: a duration such as "30s"/"5m"/"1h", seconds, "0" (unload) or -1 (stay)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ConfigError('[memory] embedding_keep_alive must be "" or a duration such as "0", "30s" or "5m".')
+    value = str(value).strip()
+    if value and not re.fullmatch(r"-?\d{1,6}(?:s|m|h)?", value):
+        raise ConfigError('[memory] embedding_keep_alive must be "" or a duration such as "0", "30s" or "5m".')
+    return value
+
+
 def _fraction(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
         raise ConfigError("[memory] min_relevance must be a number from 0 to 1.")
@@ -225,6 +239,7 @@ def _parse_memory(raw: dict, providers: dict[str, ProviderConfig], fallback: Pro
         engine=engine,
         local_provider=local_provider,
         embedding_model=text("embedding_model", defaults.embedding_model),
+        embedding_keep_alive=_keep_alive(raw.get("embedding_keep_alive", defaults.embedding_keep_alive)),
         allow_analysis=flag("allow_analysis", defaults.allow_analysis),
         min_relevance=_fraction(raw.get("min_relevance", defaults.min_relevance)),
         history_turns=bounded_int("history_turns", defaults.history_turns, 0, MAX_HISTORY_TURNS),

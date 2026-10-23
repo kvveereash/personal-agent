@@ -337,6 +337,15 @@ class FetchWebpageTool(_Tool):
         return self.session.fetch(url, self.log)
 
 
+def build_research_tools(research, research_log) -> list[BaseTool]:
+    """Exactly the two read-only web tools, for the research agent. Same caps as everywhere."""
+    web = research.settings
+    return [
+        SearchWebTool(session=research, log=research_log, max_usage_count=web.max_searches_per_request),
+        FetchWebpageTool(session=research, log=research_log, max_usage_count=web.max_fetches_per_request),
+    ]
+
+
 TOOL_NAMES = {
     "add_todo", "list_todos", "complete_todo", "delete_todo",
     "create_note", "read_note", "list_notes",
@@ -378,9 +387,5 @@ def build_tools(
             ForgetMemoryTool(store=facts, confirm=confirm),
         ]
     if research is not None and research_log is not None:
-        web = research.settings
-        tools += [
-            SearchWebTool(session=research, log=research_log, max_usage_count=web.max_searches_per_request),
-            FetchWebpageTool(session=research, log=research_log, max_usage_count=web.max_fetches_per_request),
-        ]
+        tools += build_research_tools(research, research_log)
     return tools

@@ -290,6 +290,21 @@ BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", 
               "section", "article", "main", "pre", "blockquote", "dd", "dt", "figcaption", "hr"}
 VOID_TAGS = {"br", "hr", "img", "input", "meta", "link", "area", "base", "col", "source", "wbr", "track", "param"}
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0", re.IGNORECASE)
+# Page furniture that is not marked up as <nav>: ARIA landmarks, and class/id names
+# whose parts (split on - and _) name a menu, sidebar, language list and so on.
+BOILERPLATE_ROLES = {"navigation", "banner", "contentinfo", "search", "menu", "menubar", "complementary"}
+BOILERPLATE_NAME_PARTS = {"menu", "navbox", "navbar", "sidebar", "breadcrumb", "breadcrumbs", "interlanguage",
+                          "portlet", "jump", "noprint", "toc", "cookie"}
+# A list this long whose text is (almost) all link text is a menu or link directory.
+LINK_LIST_MIN_ITEMS = 8
+LINK_LIST_MIN_RATIO = 0.8
+
+
+def _is_boilerplate(attrs: dict) -> bool:
+    if attrs.get("role", "").lower() in BOILERPLATE_ROLES:
+        return True
+    names = f"{attrs.get('class', '')} {attrs.get('id', '')}".lower()
+    return any(part in BOILERPLATE_NAME_PARTS for token in names.split() for part in re.split(r"[-_]", token))
 
 
 @dataclass
@@ -313,6 +328,9 @@ class _Extractor(HTMLParser):
         self.canonical = ""
         self.description = ""
         self.published = ""
+        self.link_depth = 0
+        # One frame per open <ul>/<ol>: where its text starts in self.parts, and its counts.
+        self.lists: list[dict] = []
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
@@ -333,9 +351,15 @@ class _Extractor(HTMLParser):
                 self.parts.append("\n")
             return
         hidden = "hidden" in a or a.get("aria-hidden", "").lower() == "true" or _HIDDEN_STYLE.search(a.get("style", ""))
-        if self.skip_stack or tag in SKIP_TAGS or hidden:
+        if self.skip_stack or tag in SKIP_TAGS or hidden or _is_boilerplate(a):
             self.skip_stack.append(tag)
             return
+        if tag in ("ul", "ol"):
+            self.lists.append({"start": len(self.parts), "items": 0, "text": 0, "link": 0})
+        elif tag == "li" and self.lists:
+            self.lists[-1]["items"] += 1
+        elif tag == "a":
+            self.link_depth += 1
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
 
@@ -347,8 +371,21 @@ class _Extractor(HTMLParser):
                 while self.skip_stack and self.skip_stack.pop() != tag:
                     pass
             return
+        if tag == "a":
+            self.link_depth = max(0, self.link_depth - 1)
+        elif tag in ("ul", "ol") and self.lists:
+            self._close_list(self.lists.pop())
         if tag in BLOCK_TAGS:
             self.parts.append("\n")
+
+    def _close_list(self, frame: dict) -> None:
+        """Drop a long list that is nearly all links (a menu), and take its text out of outer lists."""
+        if (frame["items"] >= LINK_LIST_MIN_ITEMS and frame["text"]
+                and frame["link"] / frame["text"] >= LINK_LIST_MIN_RATIO):
+            del self.parts[frame["start"]:]
+            for outer in self.lists:
+                outer["text"] -= frame["text"]
+                outer["link"] -= frame["link"]
 
     def handle_data(self, data):
         if self.in_title:
@@ -356,6 +393,11 @@ class _Extractor(HTMLParser):
             return
         if not self.skip_stack:
             self.parts.append(data)
+            size = len(data.strip())
+            for frame in self.lists:
+                frame["text"] += size
+                if self.link_depth:
+                    frame["link"] += size
 
 
 def _tidy(text: str) -> str:

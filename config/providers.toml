@@ -22,6 +22,9 @@ allow_paid = false
 engine = "crewai"
 local_provider = "ollama-local"        # local model CrewAI Memory may use for analysis; must be local
 embedding_model = "mxbai-embed-large"  # never downloaded automatically: ollama pull mxbai-embed-large
+# How long Ollama keeps the embedding model in RAM after each memory lookup.
+# "" = Ollama's default (5m). "0" frees it immediately (it reloads for the next lookup).
+embedding_keep_alive = ""
 # false: CrewAI never asks a model to merge/update/delete similar memories (they are stored side by side)
 # true: CrewAI may use local_provider for that analysis (still local, but a 2B model may merge facts)
 allow_analysis = false
