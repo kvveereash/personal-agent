@@ -142,8 +142,11 @@ chat is closed.
 | `Config error: ...` | `config/providers.toml` has an invalid value; the message names it. |
 | `Unknown provider '...'` | Use a provider name from `config/providers.toml`. |
 
-`python -m personal_agent doctor` shows the active provider, whether paid providers are blocked, and
-whether each provider's key is set or its local model is pulled.
+`python -m personal_agent doctor` shows the active provider, whether paid providers are blocked and
+whether each provider's key is set (never the key itself). It then checks, in three parts: the local
+assistant (required: Ollama reachable, chat model pulled), memory search (the embedding model; without it
+memory still works with keyword search) and web research (optional: the contact Wikipedia search needs,
+reported as set or missing, never shown).
 
 ## Tests
 
