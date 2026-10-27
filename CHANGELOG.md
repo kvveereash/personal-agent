@@ -4,6 +4,26 @@
 
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
+### Added
+- An optional local web UI (Streamlit 1.66.1, the new `ui` extra): `python -m personal_agent ui`, then
+  <http://127.0.0.1:8501>; Ctrl+C in that terminal stops it. A chat screen with the conversation, progress
+  while a request runs (elapsed time and the current research step), readable error messages, the
+  "Sources checked" list with a summary of verification markers, Yes/No confirmations in the page (no
+  answer within 5 minutes counts as No), and the `doctor` readiness check in the sidebar. It listens on
+  127.0.0.1 only, refuses to run on a network address, and turns Streamlit's usage statistics off. Each
+  browser tab is its own chat session. Install with `python -m pip install -c constraints.txt -e ".[dev,ui]"`;
+  the command-line chat is unchanged and does not need Streamlit.
+
+### Changed
+- Python 3.12 or 3.13 is now required (`requires-python = ">=3.12,<3.14"`). 0.1.0 declared 3.11 to 3.13,
+  but its pinned numpy 2.5.4 needs Python 3.12, so `constraints.txt` could not be installed on 3.11.
+  Tested on Python 3.12.10; Python 3.13 has only passed dependency resolution, not a full runtime test.
+- `chat.py`: what `run_chat` built and the way it handled a request moved into `ChatSession` (`reply`
+  answers one message), used by both the command-line chat and the web UI. The command-line behaviour
+  and output are unchanged.
+- `constraints.txt`: seven new pins for the UI (streamlit 1.66.1, altair 6.3.0, itsdangerous 2.2.0,
+  narwhals 2.27.1, pandas 3.1.0, pydeck 0.9.3, watchdog 6.0.0); the 149 existing pins are unchanged.
+
 ### Fixed
 - LiteLLM no longer tries to download its model price list from GitHub (`raw.githubusercontent.com`).
   It did this when first imported, which happened on every `ping` (for any provider, including the local
@@ -16,6 +36,14 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   without the variable, with every name lookup and connection refused and recorded: importing the app and
   then LiteLLM (as `ping` does), and building a Groq client with a fake key. Both failed before the fix.
 - Offline suite at `ccfa064`: 927 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
+- `tests/test_ui.py` (23 tests): `ChatSession.reply` routes messages through the existing pipeline and turns
+  failures into secret-free error replies; the chat thread reports progress, waits for a person's Yes/No
+  and treats no answer as No; the launcher binds 127.0.0.1 with usage statistics off; the page (Streamlit
+  AppTest, in-process, fake model) shows answers, errors without secrets, verification markers and doctor
+  problems, keeps two browser sessions' conversations apart, and refuses a network address. The 8 page
+  tests are skipped without the `ui` extra. `tests/conftest.py` now also stops the UI from loading the
+  real `.env`.
+- Offline suite with the UI: 950 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
 
 ## 0.1.0 (2026-10-23)
 

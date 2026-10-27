@@ -16,6 +16,7 @@ import os
 import socket
 import threading
 
+import dotenv
 import pytest
 
 import personal_agent.__main__ as entry
@@ -54,8 +55,10 @@ def real_data_untouched():
 
 @pytest.fixture(autouse=True)
 def no_real_dotenv(monkeypatch):
-    # main() loads PROJECT_ROOT/.env, which would put the user's real API keys into the test process.
+    # main() and the web UI load PROJECT_ROOT/.env, which would put the user's real API keys into the
+    # test process. The UI page imports load_dotenv itself, so the dotenv module is patched too.
     monkeypatch.setattr(entry, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
 
 
 @pytest.fixture(autouse=True)

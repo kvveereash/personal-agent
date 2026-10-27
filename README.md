@@ -8,7 +8,8 @@ paid providers are blocked.
 ## Requirements
 
 - Windows with PowerShell (the commands below are for Windows; tested on Windows 11).
-- Python 3.11 to 3.13 (tested on 3.12.10).
+- Python 3.12 or 3.13. Tested on Python 3.12.10; Python 3.13 has only passed dependency resolution, not a
+  full runtime test. (Python 3.11 cannot install the pinned versions: numpy 2.5.4 needs 3.12.)
 - [Ollama](https://ollama.com/download), running on this computer.
 - Room for the model in RAM: `qwen3.5:2b` (the default) is about 2.5 GB and `qwen3.5:4b` about 3.1 GB,
   plus `mxbai-embed-large` (about 0.6 GB) for memory search.
@@ -34,7 +35,16 @@ paid providers are blocked.
    .\.venv\Scripts\crewai.exe traces disable   # once per machine: decline CrewAI's first-run trace upload
    ```
 
-   `constraints.txt` pins every package to the version the test suite passed with.
+   `constraints.txt` pins every package to the version the test suite passed with. For the optional web UI,
+   install the `ui` extra as well (with the virtual environment's Python, as above):
+
+   ```powershell
+   python -m pip install -c constraints.txt -e ".[dev,ui]"
+   ```
+
+   Always run Personal Agent with the virtual environment's Python (`.\.venv\Scripts\python.exe`). A plain
+   `python` may be another Python installation without Personal Agent, which fails with
+   `No module named personal_agent`.
 
 3. Optional settings go in `.env` (copy `.env.example`; `.env` is git-ignored and never committed):
    - `PERSONAL_AGENT_WEB_CONTACT`: an email or URL, required for web search (Wikipedia asks every client
@@ -107,6 +117,32 @@ reader. It gets no memories or conversation history. Other requests can also use
   Quotations are compared with the retrieved text and marked when they fail: `[unverified quote]`,
   `[quote not on the cited page]`, `[quote only in a search snippet]` or `[quote not checked]`.
 
+### Web UI (optional)
+
+A local web page for the same chat. It needs the `ui` extra (see Setup); then:
+
+```powershell
+.\.venv\Scripts\python.exe -m personal_agent ui              # or: ui --port 8600
+```
+
+Open <http://127.0.0.1:8501> in your browser. **To stop it, press Ctrl+C in that terminal**; closing the
+browser tab does not stop it.
+
+- Every message goes through the same code as the command-line chat: commands such as `help` and
+  `memory status`, to-dos, notes, memory, and web research with its "Sources checked" list. Verification
+  markers are summarised under the answer.
+- While a request runs, the page shows how long it has taken and what it is doing (for example the web
+  search it ran); the input is disabled until the answer arrives. Each model call keeps its 120-second limit.
+- Deleting, forgetting, restoring and clearing history ask you in the page (Yes / No). Nothing changes unless
+  you click Yes; no answer within 5 minutes counts as No. The model can never confirm.
+- The sidebar shows whether the local model is ready (the `doctor` checks, without keys or your contact).
+- The page listens on 127.0.0.1 only, so it is not reachable from other computers, and refuses to run if
+  Streamlit was started on a network address. Streamlit's usage statistics are turned off.
+- Each browser tab is its own chat: the conversation on screen is not shared between tabs. Saved memories
+  and conversation history are shared, as they are between command-line sessions.
+- Use either the web UI or the command-line chat at a time: the same `workspace/` used by both at once is
+  not tested.
+
 ## Configuration
 
 `config/providers.toml` holds every setting, with comments: the providers and models (`active`,
@@ -143,6 +179,8 @@ chat is closed.
 | `error> ollama-local: no answer within 120s ...` | The model was too slow; see Known limitations. |
 | `Config error: ...` | `config/providers.toml` has an invalid value; the message names it. |
 | `Unknown provider '...'` | Use a provider name from `config/providers.toml`. |
+| `No module named personal_agent` | Use the virtual environment's Python: `.\.venv\Scripts\python.exe -m personal_agent`. |
+| `The web UI needs Streamlit` | Install the `ui` extra: `python -m pip install -c constraints.txt -e ".[dev,ui]"`. |
 
 `python -m personal_agent doctor` shows the active provider, whether paid providers are blocked and
 whether each provider's key is set (never the key itself). It then checks, in three parts: the local
@@ -159,7 +197,8 @@ missing, and 2 when `config/providers.toml` is invalid.
 ```
 
 The offline suite never touches the network (every connection is blocked), never loads your real `.env`,
-and checks that your real `workspace/`, `.env` and `config/providers.toml` are unchanged afterwards.
+and checks that your real `workspace/`, `.env` and `config/providers.toml` are unchanged afterwards. The web
+UI's page tests run in-process (no server) and need the `ui` extra; without it they are skipped.
 
 Live tests are opt-in:
 
@@ -189,16 +228,17 @@ $env:RUN_LIVE_WEB="1"; $env:PERSONAL_AGENT_WEB_CONTACT="you@example.com"
 config/providers.toml          providers, models, [memory] and [web] settings
 constraints.txt                exact package versions of the tested environment
 src/personal_agent/
-  __main__.py                  command line: chat, doctor, ping
+  __main__.py                  command line: chat, doctor, ping, ui
   config.py                    loads and validates the config (paid block, limits)
   llm.py                       the only place that builds model clients
   agent.py                     the assistant and the research agent (CrewAI)
-  chat.py                      chat loop, routing, confirmations, memory commands
+  chat.py                      ChatSession (one chat), chat loop, routing, confirmations, memory commands
   tools.py                     the allowlisted tools
   todos.py, notes.py           to-do database and notes folder
   memory.py, memory_service.py, semantic.py, memory_answers.py   memory
   web.py, search.py, research.py   read-only web client, search, evidence selection, citation checks
   doctor.py                    the setup report
+  ui/                          optional web UI: app.py (Streamlit page), worker.py (chat thread), launch.py
 tests/                         offline tests (and opt-in live tests)
 ```
 

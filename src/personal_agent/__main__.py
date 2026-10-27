@@ -49,8 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     chat_cmd = sub.add_parser("chat", help="interactive chat with the agent (default)")
     sub.add_parser("doctor", help="check setup without calling any remote model")
     ping_cmd = sub.add_parser("ping", help="send one tiny request to a model")
+    ui_cmd = sub.add_parser("ui", help="open the local web UI at http://127.0.0.1:8501 (needs the ui extra)")
     for cmd in (chat_cmd, ping_cmd):
         cmd.add_argument("--provider", help="provider name from config/providers.toml (default: active)")
+    ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
+                        help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
     command = args.command or "chat"
 
@@ -65,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         diagnosis = diagnose(settings)
         print(diagnosis.text)
         return diagnosis.exit_code
+
+    if command == "ui":  # the page loads the settings and starts the chat itself
+        from personal_agent.ui.launch import run_ui
+
+        return run_ui(args.port)
 
     provider = _pick_provider(settings, getattr(args, "provider", None))
     if provider is None:

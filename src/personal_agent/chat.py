@@ -6,6 +6,7 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings, get_api_key
@@ -146,27 +147,45 @@ def chat_loop(
         if command in EXIT_WORDS:
             write("Goodbye.")
             return 0
-        if command == "help":
-            write(HELP)
-            continue
-        handler = _match_command(command, request, commands)
-        if handler is not None:  # handled by code, never sent to the model
-            write(handler())
-            continue
-        if len(request) > MAX_REQUEST_CHARS:
-            write(f"error> Request is too long ({len(request)} characters, limit {MAX_REQUEST_CHARS}).")
-            continue
+        write(reply(request, ask, provider, secrets, commands,
+                    before_model=lambda: write("agent> (thinking...)")).line())
 
-        write("agent> (thinking...)")
-        try:
-            answer = ask(request)
-        except KeyboardInterrupt:
-            write("error> Cancelled.")
-            continue
-        except Exception as exc:  # one failed request must not end the session
-            write(f"error> {describe_error(exc, provider, secrets)}")
-            continue
-        write(f"agent> {answer}")
+
+@dataclass(frozen=True)
+class Reply:
+    kind: str  # "help", "command" (handled by code), "answer" (from the agent) or "error"
+    text: str
+
+    def line(self) -> str:
+        """As the CLI prints it."""
+        return {"answer": "agent> ", "error": "error> "}.get(self.kind, "") + self.text
+
+
+def reply(
+    request: str,
+    ask: Callable[[str], str],
+    provider: ProviderConfig,
+    secrets: Iterable[str | None] = (),
+    commands: Mapping[str, Command] | None = None,
+    before_model: Callable[[], None] = lambda: None,
+) -> Reply:
+    """One request: help, a command handled by code, the length limit, or the agent. Never raises
+    for a failed request: a failed request must not end the session (CLI) or the page (web UI)."""
+    command = " ".join(request.lower().split())
+    if command == "help":
+        return Reply("help", HELP)
+    handler = _match_command(command, request, commands or {})
+    if handler is not None:  # handled by code, never sent to the model
+        return Reply("command", handler())
+    if len(request) > MAX_REQUEST_CHARS:
+        return Reply("error", f"Request is too long ({len(request)} characters, limit {MAX_REQUEST_CHARS}).")
+    before_model()
+    try:
+        return Reply("answer", ask(request))
+    except KeyboardInterrupt:
+        return Reply("error", "Cancelled.")
+    except Exception as exc:
+        return Reply("error", describe_error(exc, provider, secrets))
 
 
 def _match_command(command: str, request: str, commands: Mapping[str, Command]):
@@ -225,6 +244,135 @@ def build_memory_service(settings: Settings, workspace: Path, write, index_facto
     return MemoryService(backup, index, backups_dir)
 
 
+class ChatUnavailable(Exception):
+    """The chosen provider cannot be used (preflight failed); nothing was built."""
+
+
+class ChatSession:
+    """One chat, built once: the stores, memory, web research and the assistant.
+
+    `ask` answers one request; `reply` adds the CLI's help, code-handled commands and
+    error handling. The CLI loop (run_chat) and the web UI both use this, so neither
+    duplicates any routing, memory, research or confirmation logic. `confirm` asks the
+    human, never the model.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        provider: ProviderConfig,
+        confirm: Callable[[str], bool],
+        write=print,
+        assistant_factory=None,
+        workspace: Path = WORKSPACE_DIR,
+        index_factory=None,
+        research_factory=None,
+    ):
+        problem = preflight(provider)
+        if problem:
+            raise ChatUnavailable(problem)
+
+        if assistant_factory is None:
+            from personal_agent.agent import Assistant as assistant_factory
+        from personal_agent.tools import build_tools
+
+        self.provider = provider
+        self.write = write
+        todos = TodoStore(workspace / "todos.db")
+        notes = NoteStore(workspace / "notes")
+        self.mem = settings.memory
+        # Saved facts and earlier sessions go to the model only if it runs locally,
+        # or the user explicitly turned on sharing with remote models.
+        self.persistent = provider.is_local or self.mem.share_with_remote
+        self.service = build_memory_service(settings, workspace, write, index_factory)
+        self.session_id = uuid.uuid4().hex
+        _announce_memory(provider, self.persistent, self.service, write)
+
+        self.research = None
+        if settings.web.enabled:
+            self.research = (research_factory or ResearchSession)(settings.web)
+            _announce_research(self.research, write)
+        self.active_log = None  # this request's RequestLog: read by the web tools (and shown as progress)
+
+        shared = self.service if self.persistent else None
+        self.assistant = assistant_factory(
+            provider,
+            tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
+                                                      research=self.research, research_log=self.active_log),
+        )
+        self.secrets = [get_api_key(p) for p in settings.providers.values()]
+        self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
+
+    def reply(self, request: str, before_model: Callable[[], None] = lambda: None) -> Reply:
+        return reply(request, self.ask, self.provider, self.secrets, self.commands, before_model)
+
+    def ask(self, request: str) -> str:
+        service, research, write = self.service, self.research, self.write
+        fact = parse_remember_that(request)
+        if fact is not None:  # explicit save: handled by code, no model call
+            if service is None:
+                return "Not saved: memory is unavailable (see the warning when the chat started)."
+            answer = service.remember(fact, "general", source="user typed 'remember that'").message
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
+        if research is not None and is_research_request(request):
+            return self._research_answer(request)
+        if service is not None:  # simple question about saved facts: answered from them, no model call
+            try:
+                direct = answer_from_memory(request, service)
+            except (sqlite3.Error, MemoryStoreError):
+                direct = None  # fall through to the agent
+            if direct is not None:
+                _save_exchange(service, self.session_id, request, direct, self.secrets, write)
+                return direct
+        context = MemoryContext()
+        if service is not None:
+            try:
+                turns = service.recent_turns(self.mem.history_turns,
+                                             session_id=None if self.persistent else self.session_id)
+                found = service.search(request, self.mem.max_facts) if self.persistent else []
+                context = fit_context(turns, found, self.mem.max_context_chars)
+            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
+                write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+        self.active_log = research.new_request(request) if research is not None else None
+        if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
+            self.active_log.user_texts.append(context.memory_context)  # the user's saved facts, not web text
+        try:
+            answer = self.assistant.ask(
+                request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
+            )
+        finally:
+            log, self.active_log = self.active_log, None
+        if research is not None:
+            answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
+        _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+        return answer
+
+    def _research_answer(self, request: str) -> str:
+        """Obvious research request: the 2-tool research agent only. No memory search, no
+        conversation history in the prompt, no fallback to the full agent or another provider."""
+        from personal_agent.tools import build_research_tools
+
+        log = self.research.new_request(request)
+        web = self.research.settings
+        # Every result and page stays in the prompt: fewer results, and on a local model (4,096-token
+        # context, 120 s per call) fewer page reads. Remote models keep max_fetches_per_request.
+        fetches = web.local_research_fetches if self.provider.is_local else None
+        tools = build_research_tools(self.research, log, max_fetches=fetches, max_results=web.research_results)
+        self.active_log = log
+        try:
+            answer = self.assistant.research(request, tools)
+        finally:
+            self.active_log = None
+        answer = finalize_answer(answer, log)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)  # history kept
+        return answer
+
+    def close(self) -> None:
+        if self.service is not None:
+            self.service.close()
+
+
 def run_chat(
     settings: Settings,
     provider: ProviderConfig,
@@ -235,103 +383,20 @@ def run_chat(
     index_factory=None,
     research_factory=None,
 ) -> int:
-    problem = preflight(provider)
-    if problem:
-        write(f"Cannot start chat with {provider.name}: {problem}")
+    try:
+        session = ChatSession(settings, provider, make_confirm(read, write), write, assistant_factory,
+                              workspace, index_factory, research_factory)
+    except ChatUnavailable as exc:
+        write(f"Cannot start chat with {provider.name}: {exc}")
         fallback = settings.fallback
         if fallback and not provider.is_local:  # suggest local for remote failures, never the reverse
             write(f"To use the local model instead: python -m personal_agent chat --provider {fallback.name}")
         return 1
-
-    if assistant_factory is None:
-        from personal_agent.agent import Assistant as assistant_factory
-    from personal_agent.tools import build_research_tools, build_tools
-
-    todos = TodoStore(workspace / "todos.db")
-    notes = NoteStore(workspace / "notes")
-    confirm = make_confirm(read, write)
-    mem = settings.memory
-    # Saved facts and earlier sessions go to the model only if it runs locally,
-    # or the user explicitly turned on sharing with remote models.
-    persistent = provider.is_local or mem.share_with_remote
-    service = build_memory_service(settings, workspace, write, index_factory)
-    session_id = uuid.uuid4().hex
-    _announce_memory(provider, persistent, service, write)
-
-    research = None
-    if settings.web.enabled:
-        research = (research_factory or ResearchSession)(settings.web)
-        _announce_research(research, write)
-    current = {"log": None}  # this request's RequestLog, read by the web tools
-
-    shared = service if persistent else None
-    assistant = assistant_factory(
-        provider,
-        tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
-                                                  research=research, research_log=current["log"]),
-    )
-    secrets = [get_api_key(p) for p in settings.providers.values()]
-
-    def ask(request: str) -> str:
-        fact = parse_remember_that(request)
-        if fact is not None:  # explicit save: handled by code, no model call
-            if service is None:
-                return "Not saved: memory is unavailable (see the warning when the chat started)."
-            answer = service.remember(fact, "general", source="user typed 'remember that'").message
-            _save_exchange(service, session_id, request, answer, secrets, write)
-            return answer
-        if research is not None and is_research_request(request):
-            return research_answer(request)
-        if service is not None:  # simple question about saved facts: answered from them, no model call
-            try:
-                direct = answer_from_memory(request, service)
-            except (sqlite3.Error, MemoryStoreError):
-                direct = None  # fall through to the agent
-            if direct is not None:
-                _save_exchange(service, session_id, request, direct, secrets, write)
-                return direct
-        context = MemoryContext()
-        if service is not None:
-            try:
-                turns = service.recent_turns(mem.history_turns, session_id=None if persistent else session_id)
-                found = service.search(request, mem.max_facts) if persistent else []
-                context = fit_context(turns, found, mem.max_context_chars)
-            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
-                write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
-        current["log"] = research.new_request(request) if research is not None else None
-        if current["log"] is not None and context.memory_context != MemoryContext().memory_context:
-            current["log"].user_texts.append(context.memory_context)  # the user's saved facts, not web text
-        try:
-            answer = assistant.ask(
-                request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
-            )
-        finally:
-            log, current["log"] = current["log"], None
-        if research is not None:
-            answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
-        _save_exchange(service, session_id, request, answer, secrets, write)
-        return answer
-
-    def research_answer(request: str) -> str:
-        """Obvious research request: the 2-tool research agent only. No memory search, no
-        conversation history in the prompt, no fallback to the full agent or another provider."""
-        log = research.new_request(request)
-        web = research.settings
-        # Every result and page stays in the prompt: fewer results, and on a local model (4,096-token
-        # context, 120 s per call) fewer page reads. Remote models keep max_fetches_per_request.
-        fetches = web.local_research_fetches if provider.is_local else None
-        tools = build_research_tools(research, log, max_fetches=fetches, max_results=web.research_results)
-        answer = assistant.research(request, tools)
-        answer = finalize_answer(answer, log)
-        _save_exchange(service, session_id, request, answer, secrets, write)  # history still kept
-        return answer
-
-    commands = _memory_commands(service, confirm) if service is not None else {}
     try:
-        return chat_loop(ask, provider, read=read, write=write, secrets=secrets, commands=commands)
+        return chat_loop(session.ask, provider, read=read, write=write, secrets=session.secrets,
+                         commands=session.commands)
     finally:
-        if service is not None:
-            service.close()
+        session.close()
 
 
 def _announce_research(research, write) -> None:

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A personal AI agent built on CrewAI with free and local models"
 license = "MIT"  # SPDX expression (PEP 639); the full text is in LICENSE
 license-files = ["LICENSE"]
-requires-python = ">=3.11,<3.14"  # tomllib needs 3.11; tested on 3.12
+requires-python = ">=3.12,<3.14"  # the pinned numpy 2.5.4 needs 3.12; tested on 3.12.10
 dependencies = [
     "crewai[litellm]==1.15.28",
     "python-dotenv>=1.0",
@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ui = ["streamlit==1.66.1"]  # optional local web UI: python -m personal_agent ui
 
 [build-system]
 requires = ["setuptools>=77"]  # 77 is the first version that reads license = "MIT" (PEP 639)
