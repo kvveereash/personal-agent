@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from personal_agent.ui import theme
+
 APP = Path(__file__).with_name("app.py")
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
@@ -23,6 +25,7 @@ def streamlit_command(port: int = DEFAULT_PORT) -> list[str]:
         "--server.headless", "true",  # no first-run e-mail prompt, no automatic browser launch
         "--browser.gatherUsageStats", "false",  # Streamlit sends usage statistics unless told not to
         "--server.fileWatcherType", "none",  # no reloading while a request runs
+        *theme.flags(),
     ]
 
 

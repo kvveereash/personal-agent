@@ -38,6 +38,8 @@ class Progress:
     request: str
     seconds: float
     stage: str
+    text: str = ""  # the reply so far, while the fast chat route streams it
+    model: bool = False  # a model is answering (help, commands and the fixed answers need none)
 
 
 class ChatWorker:
@@ -48,6 +50,7 @@ class ChatWorker:
         self._lock = threading.Lock()
         self._session: ChatSession | None = None
         self._job: tuple[str, float] | None = None
+        self._partial = ""
         self._pending: tuple[str, threading.Event] | None = None
         self._answer = False
         self._notes: list[str] = []
@@ -61,6 +64,11 @@ class ChatWorker:
     @property
     def provider(self):
         return self._session.provider if self._session is not None else None
+
+    def has_command(self, name: str) -> bool:
+        """Whether `name` is a command handled by code in this chat (the memory commands need memory)."""
+        session = self._session
+        return session is not None and name in session.commands
 
     @property
     def busy(self) -> bool:
@@ -90,7 +98,12 @@ class ChatWorker:
         if job is None:
             return None
         request, started = job
-        return Progress(request, time.monotonic() - started, self._stage())
+        with self._lock:
+            partial = self._partial
+        session = self._session
+        model = session is not None and session.using_model
+        stage = "Writing the reply..." if partial else self._stage(model)
+        return Progress(request, time.monotonic() - started, stage, partial, model)
 
     def pending_confirmation(self) -> str | None:
         with self._lock:
@@ -120,14 +133,20 @@ class ChatWorker:
             self._pending = None
             return self._answer if answered else False
 
-    def _stage(self) -> str:
+    def _stream(self, text: str) -> None:
+        with self._lock:
+            self._partial = text
+
+    def _stage(self, model: bool) -> str:
         session = self._session
-        log = session.active_log if session is not None else None  # set while the web tools may be used
+        if session is None or not model:  # not started yet, or handled by code (help, commands, fixed answers)
+            return "Handling your request..."
+        log = session.active_log  # set while the web tools may be used
         if log is not None and log.pages:
             return f"Writing the answer from {len(log.pages)} page(s) read: {log.pages[-1].url}"
         if log is not None and log.queries:
             return f"Searched the web for: {log.queries[-1]}"
-        return "Thinking with the local model..." if session is None or session.provider.is_local else "Thinking..."
+        return "Thinking with the local model..." if session.provider.is_local else "Thinking..."
 
     def _run(self) -> None:
         try:
@@ -144,13 +163,13 @@ class ChatWorker:
             while (request := self._jobs.get()) is not None:
                 started = time.monotonic()
                 try:
-                    result = self._session.reply(request)
+                    result = self._session.reply(request, on_text=self._stream)
                 except Exception as exc:  # a command handler failed: report it, keep the session
                     result = Reply("error", describe_error(exc, self._session.provider, self._session.secrets))
                 with self._lock:  # the result is queued before the page can see the worker as idle
                     notes, self._notes = tuple(self._notes), []
                     self._results.put(Result(request, result, time.monotonic() - started, notes))
-                    self._job = None
+                    self._job, self._partial = None, ""
         finally:
             self._session.close()
 

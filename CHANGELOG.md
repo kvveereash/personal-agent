@@ -13,6 +13,26 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   127.0.0.1 only, refuses to run on a network address, and turns Streamlit's usage statistics off. Each
   browser tab is its own chat session. Install with `python -m pip install -c constraints.txt -e ".[dev,ui]"`;
   the command-line chat is unchanged and does not need Streamlit.
+- A fast chat route on the local model for small talk and general questions. In the web UI, "hi" took
+  50-58 s with `qwen3.5:2b` on a CPU: about 40 s of that was the model reading the full agent's ~2,800-token
+  prompt, 64% of which is the 14 tool definitions. The route sends a ~260-token prompt with no tools (~355
+  tokens with 3 short exchanges and 2 saved facts; at most ~560 with the 1,200-character context limit),
+  at most the last 3 exchanges, and at most 300 output
+  tokens, streamed from Ollama; the web UI shows the reply as it is written, the command line prints the
+  finished answer. A cautious rule (`routing.py`) sends anything that mentions to-dos, notes, memories, the
+  user, commands, links, or current or online information to the full agent; remote providers always use
+  the full agent. Links in a fast-route answer are still marked `[unverified link]`. Estimated from offline
+  measurements: a few seconds before the first words instead of ~40; not yet checked with a live model.
+- Fixed answers to "who are you?" and "what can you do?" / "what can you help me do?" / "what features do
+  you support?" (and close variants in any letter case, with trailing punctuation or "please", after a
+  greeting; `about.py`), with no model call. Only the whole question matches: "research what can you do",
+  "add a to-do: what can you do" or "who are you? also add milk" keep their usual routes. In the web UI, `qwen3.5:2b` had given a generic AI introduction
+  and claimed recipes and games. The answers name Personal Agent and the model that answers chat (the local
+  model, or the hosted provider), list only what the tools and
+  commands implement (chat; to-dos; notes; memory and its commands; read-only web research) with their
+  limits, say what is switched off right now (memory, web research, web search without a contact, memories
+  not shared with a remote model), and list what it cannot do (email, games, recipes, calendars, programs,
+  files). They are saved to conversation history like other answers.
 
 ### Changed
 - Python 3.12 or 3.13 is now required (`requires-python = ">=3.12,<3.14"`). 0.1.0 declared 3.11 to 3.13,
@@ -25,6 +45,16 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   narwhals 2.27.1, pandas 3.1.0, pydeck 0.9.3, watchdog 6.0.0); the 149 existing pins are unchanged.
 
 ### Fixed
+- Web UI: "Working on it" said "Thinking with the local model..." for every request, including `help`,
+  commands and the fixed answers, which never call a model. It now says "Handling your request..." until a
+  model is actually answering (`ChatSession.using_model`). Help and command replies were shown as code
+  blocks that wrapped mid-column in the chat bubble; they are now Markdown (bold labels, lists, `name`:
+  description), with nothing left out.
+- The main assistant's prompt now tells the model to write only its reply to the user, never its reasoning
+  or a description of the instructions, and to answer greetings and small talk briefly without tools; the
+  "say you don't know it yet" rule now applies only to questions about the user. In the web UI,
+  `qwen3.5:2b` had answered "hello" with its own reasoning about that rule. The prompt is about 500
+  characters longer. Not yet checked with a live model.
 - LiteLLM no longer tries to download its model price list from GitHub (`raw.githubusercontent.com`).
   It did this when first imported, which happened on every `ping` (for any provider, including the local
   one) and when a hosted provider's client was built; chat on the default local model did not load LiteLLM.
@@ -44,6 +74,22 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   tests are skipped without the `ui` extra. `tests/conftest.py` now also stops the UI from loading the
   real `.env`.
 - Offline suite with the UI: 950 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
+- Five prompt-text tests in `tests/test_agent.py` (reply only to the user, no reasoning, short replies to
+  small talk without tools, the narrowed "don't know" rule, rule order, the expected output). All five
+  fail on the previous prompt.
+- `tests/test_chat_route.py` (53 tests): the router on 38 example messages, the compact prompt and its
+  context labels, the streaming request (local Ollama, no tools, `max_tokens` 300, reasoning off, no
+  retries, the provider's time limit, never a remote provider), routing in `ChatSession` (fast route
+  streams and saves history, tools and remote providers use the full agent, only the last 3 exchanges,
+  invented links marked, safe errors, the command line prints only the final answer), and the UI worker
+  and page showing the reply while it streams. With the router switched off, 7 of them fail.
+- `tests/test_about.py` (109 tests): which questions get the fixed answers, including the four main questions
+  in 10 case and punctuation variants each, and requests that only contain them; the answers name Personal Agent,
+  make no model call, are saved to history, match the real tool set and commands, mention games, email,
+  recipes and calendars only as things it cannot do, never claim a search, and reflect what is switched off;
+  research, to-do, note and memory requests keep their routes; the compact prompt's capability contract; and
+  the page showing the answers. With the fixed answers switched off in `ChatSession`, 13 of them fail.
+- Offline suite with the fixed answers: 1121 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
 
 ## 0.1.0 (2026-10-23)
 

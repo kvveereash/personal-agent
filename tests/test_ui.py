@@ -5,6 +5,7 @@ Only the page tests need Streamlit (the `ui` extra); without it they are skipped
 """
 
 import os
+import re
 import threading
 import time
 
@@ -70,9 +71,9 @@ def wait(predicate, timeout=10):
 
 def test_a_message_reaches_the_existing_pipeline(tmp_path):
     s = session(tmp_path)
-    result = s.reply("what can you do?")
-    assert (result.kind, result.text) == ("answer", "fake answer: what can you do?")
-    assert FakeAssistant.asked == ["what can you do?"]
+    result = s.reply("summarise our plan")
+    assert (result.kind, result.text) == ("answer", "fake answer: summarise our plan")
+    assert FakeAssistant.asked == ["summarise our plan"]
     assert s.service.count_turns() == 2  # the question and the answer, saved like the CLI does
     s.close()
 
@@ -183,10 +184,56 @@ def test_research_progress_names_the_search_and_the_page(tmp_path):
     assert w.ready.wait(10)
     log = w._session.research.new_request("research python")
     w._session.active_log = log
-    assert w._stage().startswith("Thinking")  # nothing searched yet
+    assert w._stage(model=True).startswith("Thinking")  # nothing searched yet
     log.queries.append("python uses")
-    assert w._stage() == "Searched the web for: python uses"
+    assert w._stage(model=True) == "Searched the web for: python uses"
     w._session.active_log = None
+    w.stop()
+
+
+def test_the_model_flag_is_set_only_while_a_model_answers(tmp_path, monkeypatch):
+    s = session(tmp_path)
+    seen = {}
+
+    def record(name, result):
+        def call(*args, **kwargs):
+            seen[name] = s.using_model
+            return result
+        return call
+
+    s.assistant.ask = record("agent", "agent answer")
+    s.assistant.chat = record("chat", "chat answer")
+    s.assistant.research = record("research", "research answer")
+    s.commands["memory status"] = record("command", "status")
+    monkeypatch.setattr(chat, "about_reply", record("about", "I'm Personal Agent."))
+    requests = ["help", "memory status", "who are you?", "remember that I prefer tea", "hello", "summarise our plan"]
+    for request in requests + (["research python"] if s.research is not None else []):
+        s.reply(request)
+        assert s.using_model is False  # reset after every request
+    expected = {"command": False, "about": False, "chat": True, "agent": True}
+    assert seen == (expected | {"research": True} if s.research is not None else expected)
+    s.close()
+
+
+def test_progress_mentions_the_model_only_while_it_is_used(tmp_path):
+    w = backend.ChatWorker(factory(tmp_path))
+    assert w.ready.wait(10)
+    gate = threading.Event()
+    w._session.commands["memory status"] = lambda _arg: gate.wait(10) and "status"
+    w.submit("memory status")  # handled by code: no model
+    assert wait(lambda: w.progress() is not None)
+    progress = w.progress()
+    assert progress.stage == "Handling your request..." and not progress.model
+    gate.set()
+    assert wait(lambda: not w.busy)
+    w.results()
+    FakeAssistant.gate = threading.Event()
+    w.submit("summarise our plan")  # the full agent
+    assert wait(lambda: FakeAssistant.asked == ["summarise our plan"])
+    progress = w.progress()
+    assert progress.stage == "Thinking with the local model..." and progress.model
+    FakeAssistant.gate.set()
+    assert wait(lambda: not w.busy)
     w.stop()
 
 
@@ -284,7 +331,7 @@ def texts(at):
 
 def test_page_shows_the_conversation_and_readiness(page):
     at = page()
-    assert at.title[0].value == "Personal Agent"
+    assert at.title[0].value == "Welcome to Personal Agent"
     assert any("Local model ready" in s.value for s in at.sidebar.success)
     send(at, "hello there")
     users = [m for m in at.chat_message if m.name == "user"]
@@ -323,8 +370,56 @@ def test_page_reports_problems_from_doctor(page, monkeypatch):
 def test_exit_explains_how_to_stop_instead_of_asking_the_model(page):
     at = page()
     at.chat_input[0].set_value("exit").run()
-    assert any("Ctrl+C" in c.value for c in at.code)
+    bots = [m for m in at.chat_message if m.name == "assistant"]
+    assert "Ctrl+C" in bots[-1].markdown[0].value and "`python -m personal_agent ui`" in bots[-1].markdown[0].value
     assert FakeAssistant.asked == []
+
+
+def unescape(text):
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def test_page_shows_help_and_command_replies_as_readable_text(page):
+    at = page()
+    send(at, "help")
+    send(at, "memory status")
+    assert not at.code  # no monospace code blocks: they wrapped mid-column in the chat bubble
+    help_md, status_md = [m.markdown[0].value for m in at.chat_message if m.name == "assistant"]
+    assert "**Examples:**" in help_md and "**Commands:**" in help_md
+    assert '- `add "buy milk" to my to-dos`' in help_md and "- `complete #1`" in help_md
+    assert "- `memory restore NAME`: restore a saved copy \\(asks you first; " in help_md
+    for line in chat.HELP.splitlines():  # nothing in the help text is lost
+        for cell in re.split(r"\s+\|\s+|\s{2,}", line.strip()):
+            assert cell.removesuffix(":") in unescape(help_md), cell
+    assert status_md.startswith("**Backup:** ") and "**Semantic:** " in status_md and "**Backups:** " in status_md
+    assert str(at.session_state["worker"]._session.service.backup.db_path) in unescape(status_md)  # a Windows path survives
+
+
+def test_page_does_not_say_thinking_for_requests_handled_by_code(page):
+    at = page()
+    worker = at.session_state["worker"]
+    gate = threading.Event()
+    worker._session.commands["memory status"] = lambda _arg: gate.wait(10) and "status"
+    try:
+        at.chat_input[0].set_value("memory status").run()
+        assert wait(lambda: worker.progress() is not None)
+        at.run()
+        assert any("Handling your request..." in i.value for i in at.info)
+        assert not any("Thinking" in t or "120 s limit" in t for t in texts(at))
+    finally:
+        gate.set()
+    assert wait(lambda: not worker.busy)
+    at.run()
+    FakeAssistant.gate = threading.Event()
+    try:
+        at.chat_input[0].set_value("summarise our plan").run()
+        assert wait(lambda: FakeAssistant.asked == ["summarise our plan"])
+        at.run()
+        assert any("Thinking with the local model..." in i.value for i in at.info)
+        assert any("120 s limit" in c.value for c in at.caption)
+    finally:
+        FakeAssistant.gate.set()
+    assert wait(lambda: not worker.busy)
 
 
 def test_two_browser_sessions_do_not_share_history(page):
@@ -350,3 +445,55 @@ def test_page_never_loads_the_real_env_file(page):
     page()
     assert {k: v for k, v in os.environ.items() if k.endswith("_API_KEY")} == \
         {k: v for k, v in before.items() if k.endswith("_API_KEY")}
+
+
+# --- the page's layout: welcome cards, shortcuts, this chat's questions ---------------------------------
+
+def test_welcome_cards_fill_the_message_box_without_sending(page):
+    at = page()
+    assert [b.label for b in at.button if b.key.startswith("card_")] == [
+        "Add a to-do", "Research a topic", "Save a note", "Remember something"]
+    at.button(key="card_remember").click().run()
+    assert at.chat_input[0].value == "Remember that "  # put in the box for the person to finish
+    assert FakeAssistant.asked == [] and not [m for m in at.chat_message if m.name == "user"]
+    send(at, "remember that I prefer tea")
+    assert not at.title and not [b for b in at.button if b.key.startswith("card_")]  # the welcome is gone
+
+
+def test_shortcuts_run_commands_without_the_model(page):
+    at = page()
+    at.sidebar.button(key="nav_status").click().run()
+    worker = at.session_state["worker"]
+    assert wait(lambda: not worker.busy)
+    at.run()
+    at.button(key="help").click().run()
+    assert wait(lambda: not worker.busy)
+    at.run()
+    users = [m.markdown[0].value for m in at.chat_message if m.name == "user"]
+    bots = [m.markdown[0].value for m in at.chat_message if m.name == "assistant"]
+    assert users == ["memory status", "help"]
+    assert bots[0].startswith("**Backup:**") and "**Commands:**" in bots[1]
+    assert FakeAssistant.asked == []
+
+
+def test_memory_shortcuts_need_the_memory_commands(page, monkeypatch):
+    monkeypatch.setattr(backend.ChatWorker, "has_command", lambda self, name: False)
+    at = page()
+    keys = [b.key for b in at.sidebar.button]
+    assert "nav_help" in keys and "nav_status" not in keys and "nav_backups" not in keys
+
+
+def test_this_chat_lists_the_questions_newest_first(page):
+    at = page()
+    assert any("This chat (0)" in m.value for m in at.markdown)
+    send(at, "first question")
+    send(at, "second question")
+    assert any("This chat (2)" in m.value for m in at.markdown)
+    panel = [m.value for m in at.markdown if m.value in ("first question", "second question")]
+    assert panel[-2:] == ["second question", "first question"]  # after the conversation itself
+    assert any(c.value == "fake answer: second question" for c in at.caption)
+
+
+def test_the_message_box_names_the_model(page):
+    at = page()
+    assert any("Model: qwen3.5:2b (on this computer)" in c.value for c in at.caption)

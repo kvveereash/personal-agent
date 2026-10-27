@@ -6,9 +6,11 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings, get_api_key
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs
@@ -17,6 +19,7 @@ from personal_agent.memory_answers import answer_from_memory
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import NoteStore
 from personal_agent.research import ResearchSession, finalize_answer, is_research_request
+from personal_agent.routing import CHAT_MAX_CONTEXT_CHARS, CHAT_MAX_TURNS, is_chat_request
 from personal_agent.semantic import SemanticUnavailable
 from personal_agent.todos import TodoStore
 
@@ -293,6 +296,7 @@ class ChatSession:
             self.research = (research_factory or ResearchSession)(settings.web)
             _announce_research(self.research, write)
         self.active_log = None  # this request's RequestLog: read by the web tools (and shown as progress)
+        self.using_model = False  # True only while a model is answering (shown as progress in the web UI)
 
         shared = self.service if self.persistent else None
         self.assistant = assistant_factory(
@@ -303,10 +307,25 @@ class ChatSession:
         self.secrets = [get_api_key(p) for p in settings.providers.values()]
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
 
-    def reply(self, request: str, before_model: Callable[[], None] = lambda: None) -> Reply:
-        return reply(request, self.ask, self.provider, self.secrets, self.commands, before_model)
+    def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
+              on_text: Callable[[str], None] | None = None) -> Reply:
+        """One message. on_text receives the reply so far when the fast chat route streams it."""
+        return reply(request, lambda r: self.ask(r, on_text), self.provider, self.secrets, self.commands,
+                     before_model)
 
-    def ask(self, request: str) -> str:
+    def _context(self, request: str, turns: int, max_chars: int) -> MemoryContext:
+        """Recent history and related saved facts for the model, as labelled data."""
+        context = MemoryContext()
+        if self.service is not None:
+            try:
+                recent = self.service.recent_turns(turns, session_id=None if self.persistent else self.session_id)
+                found = self.service.search(request, self.mem.max_facts) if self.persistent else []
+                context = fit_context(recent, found, max_chars)
+            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
+                self.write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+        return context
+
+    def ask(self, request: str, on_text: Callable[[str], None] | None = None) -> str:
         service, research, write = self.service, self.research, self.write
         fact = parse_remember_that(request)
         if fact is not None:  # explicit save: handled by code, no model call
@@ -315,8 +334,14 @@ class ChatSession:
             answer = service.remember(fact, "general", source="user typed 'remember that'").message
             _save_exchange(service, self.session_id, request, answer, self.secrets, write)
             return answer
+        kind = about_kind(request)
+        if kind is not None:  # "who are you?" / "what can you do?": a fixed, accurate answer, no model call
+            answer = about_reply(kind, self._status())
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
         if research is not None and is_research_request(request):
-            return self._research_answer(request)
+            with self._model_call():
+                return self._research_answer(request)
         if service is not None:  # simple question about saved facts: answered from them, no model call
             try:
                 direct = answer_from_memory(request, service)
@@ -325,27 +350,54 @@ class ChatSession:
             if direct is not None:
                 _save_exchange(service, self.session_id, request, direct, self.secrets, write)
                 return direct
-        context = MemoryContext()
-        if service is not None:
-            try:
-                turns = service.recent_turns(self.mem.history_turns,
-                                             session_id=None if self.persistent else self.session_id)
-                found = service.search(request, self.mem.max_facts) if self.persistent else []
-                context = fit_context(turns, found, self.mem.max_context_chars)
-            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
-                write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+        chat = getattr(self.assistant, "chat", None)
+        if chat is not None and self.provider.is_local and is_chat_request(request):
+            with self._model_call():
+                return self._chat_answer(request, chat, on_text)
+        context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
         self.active_log = research.new_request(request) if research is not None else None
         if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
             self.active_log.user_texts.append(context.memory_context)  # the user's saved facts, not web text
         try:
-            answer = self.assistant.ask(
-                request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
-            )
+            with self._model_call():
+                answer = self.assistant.ask(
+                    request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
+                )
         finally:
             log, self.active_log = self.active_log, None
         if research is not None:
             answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
         _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+        return answer
+
+    @contextmanager
+    def _model_call(self):
+        self.using_model = True
+        try:
+            yield
+        finally:
+            self.using_model = False
+
+    def _status(self) -> Status:
+        """What this chat can do right now, for the fixed identity and capability answers."""
+        research = self.research
+        return Status(
+            model=self.provider.model, local=self.provider.is_local, provider_name=self.provider.name,
+            memory=self.service is not None, memory_in_chat=self.service is not None and self.persistent,
+            keyword_only=self.service is not None and self.service.index_reason() is not None,
+            research=research is not None, search_name=research.settings.provider if research else "",
+            search_off=research is not None and research.unavailable_reason() is not None,
+        )
+
+    def _chat_answer(self, request: str, chat, on_text) -> str:
+        """Small talk or a general question on the local model: the compact prompt with no tools,
+        a shorter context, and the reply streamed (routing.py decides which requests qualify)."""
+        context = self._context(request, CHAT_MAX_TURNS, min(CHAT_MAX_CONTEXT_CHARS, self.mem.max_context_chars))
+        answer = chat(request, recent_conversation=context.recent_conversation,
+                      memory_context=context.memory_context, on_text=on_text)
+        if self.research is not None:  # nothing was retrieved, so any link in the answer is marked unverified
+            answer = finalize_answer(answer, self.research.new_request(request))
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 
     def _research_answer(self, request: str) -> str:

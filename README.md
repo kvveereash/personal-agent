@@ -72,6 +72,16 @@ paid providers are blocked.
 
 In the chat, type a request and press Enter. Type `help` for examples and commands, `exit` or `quit` to leave.
 
+On the local model, small talk and general questions ("hi", "who are you?", "what is a black hole?") take a
+fast route: a short prompt without the tool definitions, so the model starts writing after a few seconds
+instead of reading for about 40. That route cannot use tools: anything that mentions your to-dos, notes,
+memories or yourself, or current or online information, goes to the full agent as before. The web UI shows
+the fast route's reply as it is written.
+
+"Who are you?" and "What can you do?" (and close variants) get a fixed answer, with no model call, that
+lists only what Personal Agent implements and says what is switched off (for example web search without a
+contact).
+
 ### To-dos and notes
 
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
@@ -233,6 +243,8 @@ src/personal_agent/
   llm.py                       the only place that builds model clients
   agent.py                     the assistant and the research agent (CrewAI)
   chat.py                      ChatSession (one chat), chat loop, routing, confirmations, memory commands
+  routing.py                   which requests may take the fast chat route (no tools)
+  about.py                     the fixed "who are you?" / "what can you do?" answers
   tools.py                     the allowlisted tools
   todos.py, notes.py           to-do database and notes folder
   memory.py, memory_service.py, semantic.py, memory_answers.py   memory

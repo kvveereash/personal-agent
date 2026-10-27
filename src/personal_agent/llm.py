@@ -1,13 +1,13 @@
 """Turn a ProviderConfig into a model client.
 
-This is the only module that talks to LiteLLM/CrewAI model classes, so a
-provider change never touches agent logic.
+This is the only module that builds model clients (CrewAI's, LiteLLM's, and the OpenAI client
+that streams the fast chat route from local Ollama), so a provider change never touches agent logic.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 
@@ -113,3 +113,35 @@ def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env
         prompt_tokens=getattr(usage, "prompt_tokens", None),
         completion_tokens=getattr(usage, "completion_tokens", None),
     )
+
+
+def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int,
+                 on_text: Callable[[str], None] | None = None, env: Mapping[str, str] | None = None) -> str:
+    """One streamed chat request to the local Ollama server, without tools, never retried.
+
+    Calls on_text with the text so far as it arrives and returns the whole text. Used by the
+    fast chat route; the provider's timeout_s bounds the whole request, not each chunk.
+    """
+    if not provider.is_local:
+        raise ConfigError(f"{provider.name}: the fast chat route only runs on the local model.")
+    import openai
+
+    client = openai.OpenAI(base_url=provider.base_url.rstrip("/") + "/v1", api_key="ollama",
+                           timeout=provider.timeout_s, max_retries=0)
+    extra = {"reasoning_effort": provider.reasoning_effort} if provider.reasoning_effort else {}
+    deadline = time.monotonic() + provider.timeout_s
+    parts: list[str] = []
+    stream = client.chat.completions.create(model=provider.model, messages=messages, max_tokens=max_tokens,
+                                            stream=True, **extra)
+    try:
+        for chunk in stream:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timed out)")
+            delta = chunk.choices[0].delta.content if chunk.choices else None
+            if delta:
+                parts.append(delta)
+                if on_text is not None:
+                    on_text("".join(parts))
+    finally:
+        stream.close()
+    return "".join(parts)

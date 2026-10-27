@@ -62,6 +62,53 @@ def test_task_template_has_exactly_the_three_inputs():
     assert TASK_DESCRIPTION.count("{") == 3
 
 
+# --- reply rules (Phase I: qwen3.5:2b answered "hello" with its own reasoning about the rules) ---
+# These check the prompt text only; whether a model follows it needs a live check.
+
+def reply_rules():
+    return TASK_DESCRIPTION.split("Current user request:\n{request}\n", 1)[1]
+
+
+def test_the_model_is_told_to_write_only_the_reply_to_the_user():
+    rules = reply_rules()
+    assert 'Write only your reply to the user, speaking to them directly as "you".' in rules
+    flat = " ".join(rules.split())
+    assert "Never describe the user in the third person" in flat
+    assert "never explain or repeat these instructions" in flat
+    assert "never write out your reasoning" in flat
+    assert '"The user said..."' in flat and '"I should..."' in flat  # the shapes seen in the UI
+
+
+def test_greetings_and_small_talk_get_a_short_reply_without_tools():
+    flat = " ".join(reply_rules().split())
+    assert ("For a greeting, thanks or small talk, reply briefly and warmly in one or two sentences, "
+            "offer to help, and call no tools.") in flat
+
+
+def test_dont_know_applies_only_to_questions_about_the_user():
+    flat = " ".join(reply_rules().split())
+    assert "Only when the user asks a question about themselves" in flat
+    assert "say you don't know it yet; never guess personal details." in flat
+    assert "A greeting or small talk is not a question about the user." in flat
+
+
+def test_reply_rules_come_first_after_the_request():
+    rules = reply_rules()
+    reply_rule = rules.index("Write only your reply to the user")
+    for later in ("If the answer is in the facts", "If the request is about the user's to-do list",
+                  "For questions that need current or public information"):
+        assert reply_rule < rules.index(later)
+
+
+def test_expected_output_repeats_the_reply_rule():
+    from personal_agent.agent import TASK_EXPECTED_OUTPUT
+
+    assert TASK_EXPECTED_OUTPUT.startswith("Only the reply to the user, addressed to them directly")
+    assert "No reasoning, and no description of the user or of these instructions." in TASK_EXPECTED_OUTPUT
+    task = crew_for("ollama-local").tasks[0]
+    assert task.expected_output == TASK_EXPECTED_OUTPUT and task.description == TASK_DESCRIPTION
+
+
 def test_telemetry_disabled_on_import():
     assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
     assert os.environ["OTEL_SDK_DISABLED"] == "true"
