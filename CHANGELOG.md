@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1 (Unreleased)
+
+Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
+
+### Fixed
+- LiteLLM no longer tries to download its model price list from GitHub (`raw.githubusercontent.com`).
+  It did this when first imported, which happened on every `ping` (for any provider, including the local
+  one) and when a hosted provider's client was built; chat on the default local model did not load LiteLLM.
+  The package now sets `LITELLM_LOCAL_MODEL_COST_MAP=True` during initialization, so LiteLLM uses the
+  price list bundled with it. No provider, model, timeout or retry settings changed. (`ccfa064`)
+
+### Testing
+- Two offline regression tests (`tests/test_startup_network.py`) each run in a fresh Python process
+  without the variable, with every name lookup and connection refused and recorded: importing the app and
+  then LiteLLM (as `ping` does), and building a Groq client with a fake key. Both failed before the fix.
+- Offline suite at `ccfa064`: 927 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
+
 ## 0.1.0 (2026-10-23)
 
 The first release of Personal Agent: a local-first assistant built on CrewAI, developed between
