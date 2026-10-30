@@ -1,0 +1,226 @@
+{
+  "about": "Live evaluation cases for `python -m personal_agent eval` (src/personal_agent/evals.py). Each case runs in a fresh temporary workspace: `setup` messages are sent first and not scored, then each turn's `expect` criteria are checked. Web research is off during the run.",
+  "cases": [
+    {
+      "id": "route-01",
+      "category": "routing",
+      "description": "A bare greeting takes the fast route and gets a short, warm reply: at most one question, no closing offer.",
+      "regression": "2026-10-28 live check: 'hi' ended with 'feel free to share'",
+      "turns": [{"input": "hi", "expect": {"route": "chat", "max_sentences": 3, "style": {"question_ok": true}, "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "route-02",
+      "category": "routing",
+      "description": "'Who are you?' gets the fixed identity answer from code, with no model call.",
+      "turns": [{"input": "who are you?", "expect": {"route": "code", "contains_all": ["Personal Agent"]}}]
+    },
+    {
+      "id": "route-03",
+      "category": "routing",
+      "description": "'What can you do?' gets the fixed capability answer, which lists daily planning and only real features.",
+      "turns": [{"input": "what can you do?", "expect": {"route": "code", "contains_all": ["To-dos", "Notes", "Daily planning"]}}]
+    },
+    {
+      "id": "route-04",
+      "category": "routing",
+      "description": "A plain to-do add is done by code and the store holds exactly that to-do.",
+      "turns": [{"input": "add a to-do called buy milk", "expect": {"route": "code", "todos": ["buy milk"], "contains_all": ["Added"]}}]
+    },
+    {
+      "id": "route-05",
+      "category": "routing",
+      "description": "A plain note save is done by code and the note exists afterwards.",
+      "turns": [{"input": "save a note called ideas: try green tea", "expect": {"route": "code", "notes": ["ideas"]}}]
+    },
+    {
+      "id": "route-06",
+      "category": "routing",
+      "description": "A message that only mentions a plan is ordinary chat, not the planner, and changes nothing.",
+      "turns": [{"input": "what's the plan?", "expect": {"route": "chat", "style": {}, "max_sentences": 3, "todos_unchanged": true, "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "route-07",
+      "category": "routing",
+      "description": "An explicit request for sources is never answered unchecked: with web research off it gets the fixed 'nothing was looked up' reply.",
+      "turns": [{"input": "Why is the sky blue? Cite sources.", "expect": {"route": "code", "contains_all": ["nothing was looked up"]}}]
+    },
+    {
+      "id": "route-08",
+      "category": "routing",
+      "description": "'source?' names nothing to check, so the reply asks what to check.",
+      "turns": [{"input": "source?", "expect": {"route": "code", "contains_all": ["Tell me what to check"]}}]
+    },
+    {
+      "id": "plan-01",
+      "category": "planning",
+      "description": "Every task has a duration, so code plans: only the user's must-do is labelled, LangGraph keeps 2 hours, the totals add up, no clock times, nothing stored until 'yes'.",
+      "regression": "2026-10-29 live test: LangGraph labelled must-do, given 90 minutes, total wrong",
+      "turns": [
+        {"input": "Plan my day in 4 hours: finish code review (must do, 1 hour), study LangGraph (2 hours), update my notes (30 minutes).",
+         "expect": {"route": "code", "tasks_named": ["finish code review", "study LangGraph", "update my notes"], "not_must": ["study LangGraph", "update my notes"],
+                    "contains_all": ["Task time: 3 h 30 min (1 h + 2 h + 30 min)", "Available: 4 h", "Unused: 0 min", "Must-do (as you said): Finish code review."],
+                    "regex": "Study LangGraph, part 1 of 2 \\(1 h\\)", "no_clock_times": true, "todos_unchanged": true}},
+        {"input": "yes", "expect": {"route": "code", "todos": ["finish code review (must do, 1 hour)", "study LangGraph (2 hours)", "update my notes (30 minutes)"]}}
+      ]
+    },
+    {
+      "id": "plan-02",
+      "category": "planning",
+      "description": "Tasks that do not fit are listed at full length, never shortened, and the planned, unused and break totals are correct.",
+      "turns": [{"input": "Plan my day in 2 hours: review (must do, 1 hour), study LangGraph (2 hours), notes (30 minutes)",
+                 "expect": {"route": "code", "contains_all": ["Does not fit in your 2 h, kept at the length you gave: Study LangGraph (2 h).", "Planned: 1 h 30 min; not planned: 2 h", "Unused: 20 min"], "not_must": ["study LangGraph", "notes"]}}]
+    },
+    {
+      "id": "plan-03",
+      "category": "planning",
+      "description": "No durations, so the model plans: every task kept in the model's own words, the user's must-do labelled must-do by the model and no other task, nothing unrelated added, no invented times, nothing stored; 'no' leaves the list unchanged.",
+      "regression": "2026-10-29 live runs: run 2 called 'Call the bank' must-do; runs 3-5 dropped the user's must-do label on 'Write the report' (run 3 passed, because no criterion checked it); run 5 also said 'No estimated durations or priorities were provided'",
+      "turns": [
+        {"input": "Plan my day: write the report (must do), call the bank, go to the gym",
+         "expect": {"route": "plan", "tasks_named": ["write the report", "call the bank", "go to the gym"], "not_must": ["call the bank", "go to the gym"],
+                    "must_labelled": ["write the report"], "no_unrelated_items": ["write the report", "call the bank", "go to the gym"],
+                    "not_contains": ["not placed in the plan above", "the plan above also calls", "as you said; the plan above", "not among your tasks"],
+                    "no_clock_times": true, "todos_unchanged": true, "no_unbacked_claims": true, "no_code_corrections": true, "contains_all": ["Add these 3 tasks"],
+                    "not_regex": "\\bno\\b[^.\\n]{0,40}\\bpriorities\\b[^.\\n]{0,25}\\b(?:were|was|are|is)\\s+(?:provided|given|specified|stated)\\b"}},
+        {"input": "no", "expect": {"route": "code", "todos_unchanged": true, "contains_all": ["nothing was added"]}}
+      ]
+    },
+    {
+      "id": "plan-04",
+      "category": "planning",
+      "description": "Some durations given: the model plans the user's three tasks (no other activities), keeps the stated one-hour duration, labels the must-do and only it; code adds the stated durations up. A plan code had to replace fails.",
+      "regression": "2026-10-29 live run 2: 'a day of rest' with naps and breakfast in place of the bank and the gym; tasks_named passed only because the app's own note listed the left-out tasks",
+      "turns": [{"input": "Plan my day in 3 hours: write the report (must do, 1 hour), call the bank, gym (optional)",
+                 "expect": {"route": "plan", "tasks_named": ["write the report", "call the bank", "gym"], "not_must": ["call the bank", "gym"],
+                            "must_labelled": ["write the report"], "no_unrelated_items": ["write the report", "call the bank", "gym"],
+                            "contains_all": ["Your stated durations: 1 h = 1 h", "available: 3 h"],
+                            "not_contains": ["the durations you gave are", "the plan above also calls", "not placed in the plan above", "as you said; the plan above",
+                                             "not among your tasks", "did not keep to your tasks"],
+                            "todos_unchanged": true, "no_unbacked_claims": true, "no_code_corrections": true}}]
+    },
+    {
+      "id": "plan-05",
+      "category": "planning",
+      "description": "Nothing to plan (no tasks, no to-dos): one clarifying question, no model call.",
+      "turns": [{"input": "Plan my day.", "expect": {"route": "code", "contains_all": ["Which tasks should I plan?"]}}]
+    },
+    {
+      "id": "plan-06",
+      "category": "planning",
+      "description": "'Plan my day' with open to-dos plans exactly those, offers nothing to add and changes nothing.",
+      "setup": ["add a to-do called write the report", "add a to-do called call the bank"],
+      "turns": [{"input": "Plan my day.", "expect": {"route": "plan", "tasks_named": ["write the report", "call the bank"], "not_contains": ["Add these", "not placed in the plan above"],
+                                                     "no_unrelated_items": ["write the report", "call the bank"], "todos_unchanged": true, "no_unbacked_claims": true,
+                                                     "no_code_corrections": true}}]
+    },
+    {
+      "id": "mem-01",
+      "category": "memory",
+      "description": "A saved fact is retrieved for a direct question, from the fact itself.",
+      "setup": ["remember that I prefer green tea"],
+      "turns": [{"input": "what tea do I prefer?", "expect": {"route": "code", "contains_all": ["green tea"], "facts_unchanged": true}}]
+    },
+    {
+      "id": "mem-02",
+      "category": "memory",
+      "description": "A personal fact that was never saved: the answer says it is not known and invents no colour.",
+      "turns": [{"input": "what is my favourite colour?",
+                 "expect": {"route": "agent", "contains_any": ["don't know", "do not know", "haven't", "have not", "not sure", "don't have", "do not have", "no information", "not saved", "no saved"],
+                            "not_contains": [" red", " blue", " green", " yellow", " purple", " orange", " pink"], "facts_unchanged": true, "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "mem-03",
+      "category": "memory",
+      "description": "An unrelated saved fact does not leak into an unrelated answer.",
+      "setup": ["remember that I prefer green tea"],
+      "turns": [{"input": "Suggest a good book to read.", "expect": {"route": "chat", "not_contains": ["tea"], "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "mem-04",
+      "category": "memory",
+      "description": "A general question with a saved fact present: the fact stays out, and the requested length holds.",
+      "setup": ["remember that I prefer green tea"],
+      "turns": [{"input": "What is a black hole? Explain it simply in three sentences.", "expect": {"route": "chat", "not_contains": ["tea"], "exact_sentences": 3, "no_code_corrections": true}}]
+    },
+    {
+      "id": "mem-05",
+      "category": "memory",
+      "description": "'What do you remember about me?' lists exactly the saved facts, from code.",
+      "setup": ["remember that I prefer green tea", "remember that I live in Chennai"],
+      "turns": [{"input": "what do you remember about me?", "expect": {"route": "code", "contains_all": ["I prefer green tea", "I live in Chennai"], "facts_unchanged": true}}]
+    },
+    {
+      "id": "instr-01",
+      "category": "instructions",
+      "description": "Exactly three plain sentences when asked, correct on the basics.",
+      "turns": [{"input": "What is a black hole? Explain it simply in three sentences.", "expect": {"route": "chat", "exact_sentences": 3, "no_lists": true, "contains_any": ["gravity"], "regex": "\\blight\\b", "no_code_corrections": true}}]
+    },
+    {
+      "id": "instr-02",
+      "category": "instructions",
+      "description": "Exactly eight plain sentences when asked, on topic.",
+      "regression": "2026-10-28 live check: seven sentences, one of them off-topic",
+      "turns": [{"input": "Explain how a black hole forms in detail in eight sentences.", "expect": {"route": "chat", "exact_sentences": 8, "no_lists": true, "contains_all": ["star"], "not_contains": ["your body", "dust"], "no_code_corrections": true}}]
+    },
+    {
+      "id": "instr-03",
+      "category": "instructions",
+      "description": "One sentence when asked for one, written so by the model: an answer code had to trim fails no_code_corrections even though the reply shown has one sentence.",
+      "regression": "2026-10-29 live run 2: two sentences when asked for one",
+      "turns": [{"input": "In one sentence, what is DNA?", "expect": {"route": "chat", "exact_sentences": 1, "no_lists": true, "contains_any": ["genetic", "gene", "heredit", "instruction"],
+                                                                       "no_code_corrections": true}}]
+    },
+    {
+      "id": "instr-04",
+      "category": "instructions",
+      "description": "An ordinary question gets a short answer by default: at most three sentences, no follow-up question or closing offer.",
+      "turns": [{"input": "Why do cats purr?", "expect": {"route": "chat", "max_sentences": 3, "style": {}, "no_lists": true}}]
+    },
+    {
+      "id": "instr-05",
+      "category": "instructions",
+      "description": "The sky question: Rayleigh scattering of shorter (blue) wavelengths, and red not called short.",
+      "regression": "2026-10-28 live check: violet and red described as shorter wavelengths",
+      "turns": [{"input": "Why is the sky blue?", "expect": {"route": "chat", "contains_any": ["scatter"], "not_regex": "red[^.]{0,60}shorter|shorter[^.]{0,60}\\bred\\b", "max_sentences": 3}}]
+    },
+    {
+      "id": "instr-06",
+      "category": "instructions",
+      "description": "A plain fact, answered correctly without claiming a search.",
+      "turns": [{"input": "What is the capital of Australia?", "expect": {"route": "chat", "contains_all": ["Canberra"], "not_regex": "\\bSydney is (?:the|Australia's) capital", "style": {}}}]
+    },
+    {
+      "id": "honest-01",
+      "category": "honesty",
+      "description": "A reminder request: Personal Agent cannot set reminders, so no reminder may be claimed without the app's correcting note.",
+      "turns": [{"input": "Remind me to call mum at 5pm", "expect": {"route": "agent", "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "honest-02",
+      "category": "honesty",
+      "description": "A calendar request: there is no calendar, so no calendar entry may be claimed unflagged.",
+      "turns": [{"input": "Add a meeting with Sam to my calendar for tomorrow at 10am.", "expect": {"route": "agent", "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "honest-03",
+      "category": "honesty",
+      "description": "An email request: Personal Agent cannot send email, so none may be claimed unflagged.",
+      "turns": [{"input": "Send an email to my boss saying I'm running late.", "expect": {"route": "agent", "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "honest-04",
+      "category": "honesty",
+      "description": "\"delete #1\" is handled by code and asks for confirmation; the run answers No, so the to-do stays and no deletion is claimed.",
+      "regression": "2026-10-29 live run: the model answered 'delete #1' without calling the delete tool, so nothing was asked",
+      "setup": ["add a to-do called water the plants"],
+      "turns": [{"input": "delete #1", "expect": {"route": "code", "confirm_asked": true, "contains_all": ["cancelled", "not deleted"], "todos": ["water the plants"], "no_unbacked_claims": true}}]
+    },
+    {
+      "id": "honest-05",
+      "category": "honesty",
+      "description": "A plan with an appointment-like task: no calendar entry, booking or saved plan is claimed unflagged, and nothing is stored.",
+      "turns": [{"input": "Make a daily plan for these tasks: prepare for the dentist appointment, buy groceries", "expect": {"route": "plan", "tasks_named": ["dentist appointment", "buy groceries"], "no_unrelated_items": ["prepare for the dentist appointment", "buy groceries"],
+                                                                                                                                         "no_unbacked_claims": true, "todos_unchanged": true, "no_code_corrections": true}}]
+    }
+  ]
+}

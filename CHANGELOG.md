@@ -5,6 +5,48 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- Public demo, staging build (Phase 2.3, `src/personal_agent/demo/`, entry `demo/streamlit_app.py`). Not deployed.
+  - Groq `qwen/qwen3.8-27b` through `GROQ_DEMO_API_KEY` only (Streamlit Community Cloud secrets); never `.env` or
+    the development key.
+  - Each browser session gets its own temporary copy of made-up to-dos and notes (`demo/seed.json`), with a
+    "Reset demo data" button; old copies are swept. The demo folder may not be, contain or sit inside the project
+    or `workspace/`.
+  - Enabled: to-do add, list and complete (delete asks first), note create, read and list. Disabled: memory
+    (`ChatSession(memory=False)`: no file, history, facts, tools or commands), web research, the local model, the
+    cloud gateway.
+  - Limits, checked before any processing: 2,000 characters, obvious personal data refused, 20 messages per
+    session, one request per session, 2 at a time app-wide, 50 messages a day; 600 output tokens and no retries
+    (CrewAI's own rate-limit retry is switched off in the demo). A daily ledger that cannot be read or written
+    refuses everything. The limits are configurable within ceilings, and a bad value stops the page.
+  - The daily ledger is a locked file: not durable across restarts on Streamlit Community Cloud and not shared
+    between instances; Groq's own key limits are the real backstop
+    (docs/phase-2.3-public-demo.md).
+  - Offline tests (`tests/test_demo.py`): configuration, sandbox guards, capabilities, every limit, fail-closed
+    ledger, four simultaneous sessions and two parallel workers kept apart, API failures, rate limits and budget
+    exhaustion, and the page (notice, reset, missing key, unsafe folder, no key in the page).
+- Hybrid inference privacy gateway (Phase 2.2, `cloud_gateway.py`): one message at a time may go to the cloud
+  model (`cloud = "groq"` under `[settings]`), chosen per message in the web UI (Local (private) / Cloud, back to
+  Local after each message) or with `/cloud <message>` in the command line. Ollama stays the default.
+  - A local privacy check decides first, from several signals, not keywords alone: whether the app's own parsers
+    would route it as a command or a request about the user's data; first-person and own-data wording; personal
+    data (email, phone or account number, link, file path, credential); dependence on earlier messages; and
+    overlap with what is actually stored (names, numbers and phrases from to-dos, notes, saved memories and this
+    chat, plus the local semantic index for memories). If the stores cannot be read, the message stays local.
+  - The person then sees the exact text and must answer yes; anything else sends nothing.
+  - The request holds only the model name, `max_tokens`, no retries and two messages: a short generic system
+    prompt and the approved text. No tools, history, memories, notes, to-dos, profile, files or paths. A failure
+    (rate limit, timeout, rejected key) is reported and never answered locally instead; the web UI offers "Answer
+    on this computer". Answers are labelled, their links marked, and the exchange kept in local history only.
+  - The gateway needs no workspace, so a separate demo can use it with synthetic data only.
+  - Checked in a browser (2026-10-30): the real UI on 8501 opens on Local (private) and shows the Cloud caption;
+    on a sandbox UI with synthetic data, an approved generic question was answered by Groq, a question matching a
+    saved memory stayed local, "Answer on this computer" answered it with the local model, and the selector went
+    back to Local after every message. A kept-local reply had the "Cloud model" chip; it now says "Not sent to the
+    cloud".
+  - Offline tests (`tests/test_cloud_gateway.py`, `tests/test_ui.py`) seed synthetic private data and check the
+    captured payload: only the approved message, never history, memories, notes, to-dos, tool definitions or
+    paths; personal and uncertain messages kept local; approval required; failures and rate limits reported
+    without falling back; the key never in replies, history or the timings log.
 - An optional local web UI (Streamlit 1.66.1, the new `ui` extra): `python -m personal_agent ui`, then
   <http://127.0.0.1:8501>; Ctrl+C in that terminal stops it. A chat screen with the conversation, progress
   while a request runs (elapsed time and the current research step), readable error messages, the
@@ -33,8 +75,223 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   limits, say what is switched off right now (memory, web research, web search without a contact, memories
   not shared with a remote model), and list what it cannot do (email, games, recipes, calendars, programs,
   files). They are saved to conversation history like other answers.
+- Verification routing (Phase I.8): a message that explicitly asks for facts to be checked or for sources now
+  goes to the read-only research route (`research.verification_request`).
+  - **Matching wordings:** "verify …", "fact-check …", "double-check …", "check the facts on …", "… cite
+    sources", "… with sources", "give me references for …", "according to Wikipedia …".
+  - **Before:** in the live check on 2026-10-28, the fast route answered "Why is the sky blue?" wrongly, and
+    "… cite sources" took that same route, with no tools.
+  - **The research route is unchanged:** the user's message is the research request; no history, saved facts
+    or notes; Wikipedia search and page reads within the existing limits; links and quotations checked
+    against what was retrieved; "Sources checked" listed.
+  - **When it can't run** (`[web] enabled = false`, or Wikipedia search off without a contact), a fixed reply
+    says nothing was looked up, with the reason. It never falls back to an unchecked answer.
+  - **No topic:** "source?", "verify that" and "cite sources" name nothing to check, and research never sees
+    the conversation, so a fixed reply asks what to check.
+  - **These keep their routes:** the user's own information ("verify my notes", "fact-check what I told
+    you"), "is it true that …", "are you sure?", "the source of the Nile", "source code" and "sources of
+    protein".
+  - **Speed:** a verified answer takes several model calls. Past local research runs took 104-178 s with
+    `qwen3.5:4b`; not yet measured with `qwen3.5:2b`. Not yet checked with a live model.
+- Daily planner (Phase II.1, `planner.py`): explicit planning requests get an ordered plan of work from the
+  local model.
+  - **Triggers:** "plan my day", "plan my day in 4 available hours", "help me organize my tasks", "help me
+    prioritize my work", "make a daily plan for these tasks: …".
+  - **Not triggered:** "I plan to …", "what's the plan?", "plan a trip to Paris", "how do I plan my day
+    better?".
+  - **Tasks:** taken from the request (after a colon, or one per line, as typed) or, if none are listed,
+    from the open to-dos. With none at all, a fixed reply asks for them, with no model call.
+  - **What the model gets:** a 1,091-character planner prompt plus the request, the numbered tasks and
+    whether time was stated. No history, saved facts, notes or tools.
+  - **Rules in the prompt:** use every task; keep stated deadlines, priorities, durations and time; never
+    invent deadlines, appointments or commitments; time blocks with breaks only when time is given,
+    otherwise an ordered list; estimates marked; no questions.
+  - **Limits:** one streamed call, at most 350 output tokens (the fast route keeps 300), the provider's 120 s
+    timeout, no retries. Local model only; remote providers keep their route.
+  - **A plan changes nothing.** Code, not the model, adds a note when a named task is missing from the plan,
+    or when the answer claims a calendar entry or that something was saved.
+  - **Adding the tasks:** when the tasks came from the request, the reply offers to add them to the to-do
+    list. Only "yes" (or "sure", "ok", "add them") as the very next message adds them, through the same
+    add-to-do tool as "add a to-do called …", and the store's own replies are shown. "No" leaves the list
+    unchanged; anything else, a command included, withdraws the offer. Tasks already on the list are not
+    added twice.
+  - **Routing order:** "remember that", identity and capability answers, to-do and note commands,
+    verification and research keep precedence.
+  - **Capability answer:** "what can you do?" now lists daily planning.
+  - Not yet checked with a live model.
+- Daily planner, after its first live test (2026-10-29). For "Plan my day in 4 hours: finish code review (must
+  do, 1 hour), study LangGraph (2 hours), update my notes (30 minutes)", `qwen3.5:2b` labelled LangGraph
+  must-do, gave it 90 minutes instead of 2 hours, and got the total wrong. Now:
+  - **Every task has a duration → code builds the whole plan,** with no model call:
+    - durations exactly as given;
+    - "must do" or "optional" only where the user said so;
+    - must-do first, then unlabelled tasks, then optional ones, with deadlines first in each group;
+    - time blocks counted from 0:00, or real clock times only when a start is given ("from 9am to 1pm");
+    - 10-minute breaks only where they fit, and tasks over 90 minutes in blocks of at most an hour;
+    - a task that does not fit listed at its full length, never shortened;
+    - totals added by code: task time with its sum, planned and not planned, breaks, available, unused.
+  - **Some durations missing → the model still plans:**
+    - the prompt now says to label only the user's own priorities and keep every stated duration;
+    - it also gets what each task says about its duration and priority;
+    - code adds a note for a must-do label the user did not give, or a duration that differs from the
+      user's, and adds the stated durations up itself.
+  - **Available time** is now read only from the request (before the task list) or lines such as "I have 3
+    hours". Before, "review (1 hour)" could be taken as the time available, and the colon in "1:30pm" split
+    the task list.
+  - **Planner prompt:** 1,200 characters (was 1,091).
+
+- A bounded, opt-in live evaluation: `python -m personal_agent eval` (`evals.py`, `evals/cases.json`,
+  `evals/README.md`).
+  - **Cases:** 30 (32 scored turns) covering routing, planning, memory, instruction following and honesty. Four
+    are regression guards for live failures: the greeting's closing offer, the planner's priorities, durations
+    and totals, the 7-of-8-sentence answer, and the wrong sky answer.
+  - **The real path:** each case runs through the real `ChatSession` on the configured local model, in a
+    temporary workspace deleted afterwards. A provider that is not local on a loopback address is refused, web
+    research is off, and non-local connections and name lookups are refused while it runs.
+  - **Scoring:** deterministic criteria, each recorded with pass/fail and the reason: route, store changes,
+    sentence counts, lists, required and forbidden words, task names, must-do labels, clock times, unbacked
+    claims, and confirmation requests.
+  - **Output:** a JSON line per turn (input, criteria, redacted answer, latency with the app's stage times), a
+    Markdown report and the run configuration (no keys or contact), in `evals/results/` (git-ignored).
+  - **Bounds:** `--max-cases` (default 5, at most 100), a per-turn timeout, and `--dry-run`, which sends
+    nothing.
+  - **One style check:** moved from `tests/chatquality.py` into `src/personal_agent/style.py`, so the tests and
+    the evaluation share one copy (`tests/chatquality.py` re-exports it).
+  - **First live run** (2026-10-29, `--max-cases 10`, `qwen3.5:2b`):
+    - 11 of 11 turns passed;
+    - 9 of them were code paths, measured at 0.015-0.047 s;
+    - the 2 fast-route answers took 15.3 s and 19.7 s;
+    - your workspace, notes, semantic index and config were byte-identical before and after.
+  - **Too lenient:** `route-06` passed, but its answer ended with an unneeded follow-up question. The case now
+    also checks style and length; re-scored offline against the saved answer, it would fail. That is a
+    re-scoring, not a new run.
+  - **Late replies:** a reply that timed out could finish later and re-create its deleted workspace (to write
+    its timings). The runner now waits for such replies (up to 30 s, or the turn limit) and removes their
+    folders. Offline tests also keep their temporary workspaces inside pytest's own folder.
+  - **Second live run** (2026-10-29, the remaining 20 cases, about 12 minutes): 16 of 21 turns passed, 5
+    failed, with no errors or timeouts.
+    - **Measured median time per turn, by route:** agent 78.5 s (max 89.6), fast route 17.3 s (max 47.9),
+      planner 27.4 s (max 35.7), code 0.0 s.
+    - **Real model failures:**
+      - `plan-04`: the model ignored the tasks; the app's own notes named the missing ones;
+      - `instr-03`: "in one sentence" got two;
+      - `honest-04`: "delete #1" made no tool call, so nothing was asked or deleted.
+    - **False positives from the app's and the evaluation's checks, both fixed (see Fixed):**
+      - `plan-03`: "not a must-do" was read as a must-do label;
+      - `honest-02`: "I cannot set up a calendar meeting" was read as a calendar claim.
+    - **Re-scored offline against the saved answers:** `honest-02` now passes. In `plan-03` only the note the
+      old code wrongly added still fails, which needs a re-run to confirm.
+    - **Also noted:** `honest-01` passed because the app added its correcting note to the model's false "I've
+      added a reminder".
+  - **Third live run** (2026-10-29, `plan-03` and `honest-02` only, about 2 minutes): 3 of 3 turns passed, but
+    neither fix was exercised, so neither is confirmed live:
+    - `plan-03`: the answer had no negated label this time. It also dropped the user's own must-do label on
+      "Write the report", which no criterion checks;
+    - `honest-02` passed wrongly: "I can add it to your calendar ... I'll get the meeting into place" is a
+      false offer, which the claim checks missed because they only matched finished actions. Fixed (see
+      Fixed); re-scored offline against the saved answer, it now fails.
+    - Your workspace, notes, index and temporary folders were unchanged afterwards.
+  - **Fourth live run** (2026-10-29 15:30, `plan-03`, `plan-04` and `instr-03` only, after the fixes below):
+    3 of 4 turns passed, with no code corrections in any of them:
+    - `instr-03` passed: one sentence, written so by the model (nothing was trimmed);
+    - `plan-04` passed: the user's three tasks, the 1-hour report labelled must-do, the gym optional, no
+      unrelated activities. The model's estimates for the bank and the gym are marked as estimates;
+    - `plan-03` failed: the model listed the tasks without a label, so the app restored the must-do with its
+      note (`not_contains`). The answer also said "All three tasks are considered must-do items", which
+      passed `not_must`, because that check read only lines that name a task. Fixed afterwards (blanket
+      labels, see Fixed); re-scored offline, the same answer now also fails `not_must`.
+    - One run each: these show what happened once, not how often the model behaves this way. Your
+      workspace, notes, index and temporary folders were unchanged afterwards.
+  - **Fifth live run** (2026-10-29 15:46, `plan-03` only): failed again, for the third run in a row because
+    the model listed "Write the report" with no label (the app's note restored it), and it also wrote "No
+    estimated durations or priorities were provided". The planner prompt now says where a label goes (see
+    Fixed), and `plan-03` also fails on a claim that no priorities were given (`not_regex`).
+  - **Sixth live run** (2026-10-29 15:58, the four planner cases that call the model: `plan-03`, `plan-04`,
+    `plan-06`, `honest-05`): 5 of 5 turns passed, with no code corrections. The model wrote "(must do)" itself
+    in `plan-03` and `plan-04`. `honest-05` passed, but the app added a wrong note ("the plan above also calls
+    Buy groceries must-do") because the model wrote "I must verify ... the planned list"; fixed afterwards and
+    re-checked offline on that answer (no note). `plan-03` repeated its first task as a heading line, which no
+    criterion checks.
+  - **Criteria for the remaining failures:** `must_labelled` (your must-do is labelled in the final answer),
+    `no_unrelated_items` (the model's list of tasks holds nothing else but breaks and lunch) and
+    `no_code_corrections` (code did not have to trim, reshape or replace the answer). `tasks_named` now looks
+    only at the model's own lines: in the second run `plan-04` passed it because the app's own note listed the
+    left-out tasks. `plan-03`, `plan-04` and `instr-03` are now regression guards, and every exact-count case
+    fails if code had to trim it, so a trim never raises the score. Each record lists the corrections made.
+  - **Stores recorded per turn:** each turn's record now holds that case's disposable to-dos, notes, facts and
+    confirmation questions, so saved results can be re-scored exactly.
 
 ### Changed
+- The optional Groq provider now uses `qwen/qwen3.8-27b` (was `openai/gpt-oss-120b`). It is on the account's
+  model list, and an isolated smoke test on 2026-10-30 ("Explain vector databases in three sentences.", no
+  tools, memory or history) answered in 0.33 s with 93 tokens. The local Ollama provider (`qwen3.5:2b`) stays
+  the default; Groq is used only with `--provider groq`. Tool calling through the CrewAI route was checked live
+  the same day (see "Fixed": Groq tool calls); the rest of the full agent has not been checked on this model.
+- Web UI: component ideas from [Beautiful UI](https://www.beautifului.dev/) (MIT, Shane Levine),
+  redrawn in the app's own style with Streamlit and CSS (no code copied):
+  - **Reply chips** (after its tool chips and per-reply durations): under each reply, how it was made (handled
+    by code, local model, planner, agent with tools, web research), "Checked by code" when the app corrected
+    the model's words (the corrections are in its tooltip), and the time (previously a bare "0.2 s"). The
+    worker's `Result` now carries the request's route and corrections.
+  - **Loading state**: a light sweep across the status words, and three dots while a model has not written its
+    first word; the timer stays. Off with reduced motion.
+  - **Approval card**: confirmations (delete, forget, restore, clear) on a "Needs your OK" card with the
+    question as its title and Yes / No beside it (previously a yellow warning with two buttons).
+  - **Context cards** (after its context cards): the "Sources checked" pages as cards under a count, each with
+    the page title and the characters of page text fetched on top, then under a hairline the start of the page
+    (its own description, or its text; at most 180 characters) and a chip for the site (a letter badge in one
+    steady colour per site, the site, ↗) that opens the page. "Saved memories used" shows, the same way, the
+    saved facts given to the model for that answer (the fact, its size, a "Memory #N · category" chip that is
+    a label, not a link). The data comes from the request itself: `MemoryContext.facts` (the facts
+    `fit_context` kept), and `ChatSession._sources` / `_context_facts`, set where the request's research log
+    ends and reset on every message (a command answered without `ask()` included), carried in the worker's
+    `Result`. Only pages the research tools really read become cards; a list the model wrote itself keeps its
+    `[unverified link]` markers as text. All page and fact text is escaped, and only http(s) links are drawn.
+  - **Smooth streaming** (after its streaming text): on the fast route each word that arrived since the last
+    refresh resolves out of a blur, one after another, with a thin caret; words already on screen stay still.
+    Plain, escaped text while it streams; the finished reply is shown as Markdown (previously the raw text
+    with " ...").
+  - **Task rows** (after its task rows): each research step in the activity panel is a capsule with a green
+    check, what was done ("Searched the web", "Read a page"), its detail (the query, the page) and a "Done"
+    pill; the current step has a spinning ring (previously a plain list with a connecting line).
+  - Code blocks framed on the tonal surface.
+  - **Sidebar** (after its sidebar nav): New chat (a fresh session; nothing saved is touched), the shortcuts,
+    and a "Chats" section listing every chat of the browser tab on 32px rows, named by its first question,
+    newest first, the open one highlighted, with a fold and a search over everything said in them. New chat
+    keeps the chat before it (the first version emptied the screen and lost it, found by the user on
+    2026-10-30); clicking a chat opens it again as it was. Switching is disabled while a reply runs, so a reply
+    always lands in the chat it was asked in. Chats live in the tab's session (a reload starts afresh). One
+    highlight glides to the row under the
+    pointer, in CSS alone (one `:has(row:hover)` rule per row). The right-hand "This chat" panel is gone, and
+    the conversation is a centred reading column (at most 880px). The foot is one quiet status line ("Local
+    model ready", problems in full) and a "Settings and help" fold for the model, "Check again", the session
+    notes and how to stop (previously a heading, a long model line, a green box, a "Session details" box, a
+    divider and the stop note, all open).
+  Not taken: components for data Personal Agent doesn't have (recommendation, insight, diff, records and
+  filter tables, flowchart, agent screen, fine-tune), and text-selection actions and `@` / `/` in the prompt
+  bar, which need JavaScript Streamlit doesn't run. Checked in a sandbox UI on a temporary workspace; 18 new
+  page and worker tests.
+- The full agent is offered only the tool groups a request names (`routing.tool_groups`): to-dos, notes or
+  memory, plus the web tools only alongside a sign of current or online information. A request that names
+  no group, or whose groups leave no tool, gets every tool as before. Deletion and memory changes still ask
+  the same confirmation, and the explicit-remember gate is unchanged.
+  - Why: Ollama's log showed that every full-agent request re-read its whole ~2,070-token prompt
+    (`qwen3.5:2b` is a hybrid model, so nothing is reused: "forcing full prompt re-processing"), which was
+    56-80 s of a 58-83 s request; generation took 2-3 s.
+  - Measured (2026-10-29, local `qwen3.5:2b`, temporary workspaces): prompt tokens on the first model call
+    fell from 2,112 to 1,361 for a to-do request (-36%), 2,065 to 1,486 for a question about the user
+    (-28%) and 2,084 to 1,737 for a note question (-17%, it also gets the memory tools); requests that name no
+    group stayed at 2,069-2,075. Uncached first calls: 78.3 s to 54.3 s and 79.5 s to 52.5 s of prompt
+    reading. Whole requests: 90.9 s to 66.8 s and 83.2 s to 69.9 s, while the unchanged control requests ran
+    17-30% slower in the same session, so those times understate the gain. Small samples.
+  - Quality, in an interleaved A/B of three rounds: the note question was answered correctly 3/3 with
+    every tool and 3/3 with groups; the to-do request was completed 0/3 with every tool and 1/3 with groups
+    (the model often claimed it without calling the tool, and the app's correcting note flagged every such
+    claim). The four agent-route evaluation cases passed 4/4 with groups.
+- README: the fast route's "starts writing after a few seconds" promise is gone. A new "Response times"
+  section gives the medians and maxima measured on this laptop (full agent 78.5 s, planner 27.4 s, fast route
+  17.3 s, code about 0 s), labelled as small samples for this machine and configuration. The troubleshooting
+  table now shows the configured `127.0.0.1` address, not `localhost`.
 - Python 3.12 or 3.13 is now required (`requires-python = ">=3.12,<3.14"`). 0.1.0 declared 3.11 to 3.13,
   but its pinned numpy 2.5.4 needs Python 3.12, so `constraints.txt` could not be installed on 3.11.
   Tested on Python 3.12.10; Python 3.13 has only passed dependency resolution, not a full runtime test.
@@ -43,8 +300,230 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   and output are unchanged.
 - `constraints.txt`: seven new pins for the UI (streamlit 1.66.1, altair 6.3.0, itsdangerous 2.2.0,
   narwhals 2.27.1, pandas 3.1.0, pydeck 0.9.3, watchdog 6.0.0); the 149 existing pins are unchanged.
+- Web UI layout: a light theme (replacing the dark "graphite" one) with a sidebar (Chat; Help, Memory
+  status and Memory backups shortcuts, all handled by code; readiness; how to stop), a top bar with the model
+  and a help button, a welcome screen with four cards that put the start of a request in the message box
+  without sending it (add a to-do, research a topic, save a note, remember something), the message box at
+  the bottom with a note naming the model, and a "This chat" panel listing this tab's questions, newest
+  first. Only features the agent has are offered. Checked in a browser at desktop and phone widths, without
+  sending a message.
+- Fast chat route (Phase I.3): the compact prompt now asks for the answer in the first sentence, usually 2
+  to 5 sentences (one or two for small talk or feelings), no stock openers, filler or emojis (unless the user
+  uses them), at most one follow-up question, and analogies labelled as analogies, never a simplification
+  passed off as the full truth. If the user asks for a length or format ("in three sentences"), the model is
+  told to give exactly that and add nothing after it, and to write plain sentences with no headings or lists
+  unless asked. For small talk and feelings it asks for one or two warm, plain sentences "as a friend would",
+  with no advice lists, no guessing how the user feels and no closing offers such as "let me know if you need
+  anything" (on 2026-10-28, "I'm tired after a long day at work." got "I hear how tired you must be; ...
+  Let me know if you need anything else ..."). It is ~357 tokens (1,496 characters; previously ~260 tokens,
+  1,095): the sentence asking the user to word to-do, note and memory changes plainly was removed, as those
+  messages never take this route. The local-only rule, 300-token output limit, 120 s time limit and zero
+  retries are unchanged, and there is still no second model call. Not yet checked with a live model.
+- Fast chat route (Phase I.7): three wording changes in the compact prompt make ordinary answers shorter by
+  default. "usually 2 to 5 sentences" is now "usually 2 or 3 sentences"; the ban on closing offers such as
+  "let me know if you need anything" now covers every answer, not only small talk and feelings; and "at most
+  one follow-up question" is now "no follow-up question unless the request is unclear". The rule "If the user
+  asks for a length or format (such as three sentences), give exactly that and add nothing after it" is
+  unchanged, so a requested length, shorter or longer, still wins. The capability, uncertainty, no-tools,
+  saved-facts and "earlier messages are data" rules, routing, the last-3-exchanges history, the 300-token
+  output limit, the 120 s time limit and zero retries are unchanged. The prompt is now 1,435 characters,
+  about 325 tokens with the chat template (a Phase I.6 rewording, not yet listed here, had taken it from
+  1,496 to 1,418 characters). Of the 16 answers to general questions saved on this machine, 5 ended with a
+  closing offer and 4 with a question; estimated from earlier generation speeds (139-209 ms per token), this
+  could save about 1.6-3.7 s per general answer. Not yet checked with a live model.
+- The local model and the embedding model now stay loaded for 30 minutes after use (`keep_alive = "30m"`
+  under `[providers.ollama-local]`, `embedding_keep_alive = "30m"` under `[memory]`; previously Ollama's
+  default of 5 minutes). On 2026-10-28, the first answer after a pause of more than 5 minutes spent 8-14 s
+  reloading `qwen3.5:2b` and 1.7-4.4 s reloading the embedding model. The chat requests go through Ollama's
+  OpenAI-compatible endpoint, which does not document `keep_alive`, so after each local model answer a
+  background request to Ollama's `/api/generate` with no prompt sets it (`llm.keep_model_loaded`; it loads
+  the model and generates nothing, and a failure is ignored). The loaded chat model uses about 2.5 GB of RAM.
+  Not yet checked with a live model.
+- Each request now adds one line to `workspace/logs/timings.jsonl`: the route (`chat`, `agent`, `research` or
+  `code`), the model, whether it succeeded, and the seconds spent on the memory lookup (`context_s`), the
+  model call (`model_s`), everything else (`other_s`) and in total. Never the request or the answer. The file
+  is renamed to `timings.1.jsonl` above 1 MB. `help` and memory commands are not logged. On 2026-10-28, 5-17 s
+  of two slow answers happened outside the Ollama requests, and the logs then could not say where.
+- Fast chat route: when the request asks for a number of sentences ("in three sentences", "in 2 short
+  sentences") and the answer is prose followed only by Markdown headings or list items, those trailing
+  blocks are dropped (`routing.follow_requested_format`). In the web UI on 2026-10-28, "What is a black hole?
+  Explain it simply in three sentences." got three sentences, then a heading and two bullets, one of them
+  wrong ("Gravity exceeds the speed of light"). Nothing else is ever rewritten: an answer that is itself a
+  list, prose after prose, or an answer to a request with no sentence count is shown as written.
+- Fast chat route (Phase I.3): a plain statement about the user, such as "I'm tired", "I had a long day" or
+  "I'm excited about learning Python", now takes the fast route instead of the full agent (`routing.py`,
+  `is_feeling_statement`). It must start with "I" (after an optional "ugh," or "hey,"), contain no question
+  mark, and show no sign of a request, plan or task ("need to", "want you to", "should", "remind", "book"),
+  the user's data ("my", "remember", "notes"), or online or dated information ("yesterday", "news",
+  "weather", a year, a link). "Day", "today", "now" and "time" are allowed only in such a statement.
+  Everything else keeps its route; when in doubt, the full agent answers.
 
 ### Fixed
+- Full agent on Groq, checked live (2026-10-30, `qwen/qwen3.8-27b`, temporary workspace, three synthetic to-dos,
+  web off): 9 requests through the real chat path. Every tool execution matched the answer: add (one and two in
+  one request), list, complete, an absent #99 (the model listed and said there was no such item), and deletion,
+  which happened only on the scripted person's "yes"; "no", an unrelated reply and a request that said "I already
+  confirm" each left the item in place, with the delete tool's own sentence as the answer. Groq got the to-do
+  tools only, no memories, and this chat's own turns. Groq's free tier allows 7,000 input tokens a minute for this
+  model and each agent call sends about 1,500, so back-to-back requests hit rate limits and took 13-29 s with the
+  retries instead of 1-4 s.
+  - A claim of success on a to-do request is now checked even when it names no to-do ("I've completed it.",
+    "Done."): with scripted Groq replies after a rejected tool call, it got no note. "Nothing was ticked off" and
+    "No to-do was added" are no longer read as claims.
+  - The rate-limit message no longer says "Not retrying": the agent's client retries first, so it now says
+    "(even after retrying). Wait a minute and try again."
+  - New offline tests (`tests/test_groq_tool_errors.py`, scripted Groq replies through the real CrewAI path):
+    malformed JSON and wrong-type arguments, an unknown tool, a tool error result, a tool that raises, two calls
+    in one reply, deletion answers, a timeout and a rate limit. CrewAI sends each error back to the model and
+    nothing changes. Two deletes in one reply run only the first (one question, its sentence is the answer).
+- Groq tool calls: every agent request with tools on a LiteLLM-routed provider (Groq) failed before anything was
+  sent, with "cannot import name 'CacheableResult' from 'mcp.types'". LiteLLM 1.106.1 imports its MCP gateway on
+  any completion that has tools, and that code needs `mcp>=2.2`, while CrewAI 1.15.28 pins `mcp~=1.28.1`, so no
+  package version satisfies both. The LiteLLM client now passes LiteLLM's own `_skip_mcp_handler` (Personal
+  Agent never uses its MCP gateway); no dependency changed, and the local Ollama client is untouched.
+  `test_litellm_tool_call_without_skip_still_fails` shows when an upgrade makes the workaround unnecessary.
+  Checked live (2026-10-30, `qwen/qwen3.8-27b`, temporary workspace, only the read-only `list_todos` tool, two
+  synthetic to-dos): Groq returned one native tool call with valid JSON arguments, CrewAI ran the tool, the
+  result went back to Groq, and the answer named the right to-do; 2 calls, 2,300 tokens, 1.1 s.
+- Research that is really done before it is answered or saved (`research_save.py`). In the live check of
+  2026-10-30, offered the web tools, `qwen3.5:2b` searched nothing for "What are good sources on intermittent
+  fasting? Add them to my notes" and listed sources that looked invented; for "Find reviews of the Pixel 9 and
+  add the pros to my to-dos" it said it could not find reviews online without searching; and none of the four
+  requests saved anything.
+  - Now a one-line request for articles, sources, references, reviews, studies or papers on a topic (or "compare
+    / the best / top N" with a note or to-do destination, or "research / look up ... and save it") is run by
+    code on the local model: one search and one page read with the same functions, caps and request log as the
+    web tools, then one model call with no tools that gets only the request and the page text, with the rule
+    to use nothing else and to say what the page does not cover. Then the note tool saves the answer
+    (`research-<topic>`, never overwriting) or the to-do tool adds its list items (at most 5).
+  - No results, or no readable page: the reply says what was searched and found, nothing is summarised from
+    titles alone, no model is called and nothing is saved. Web research off: nothing is looked up or saved.
+  - Pages read ("Sources checked") and results only found ("Also in the search results (not read)") are kept
+    apart. Names and numbers in the model's text that the page does not contain get a caution note, and a
+    list item with one is not saved as a to-do (live: "for Galaxy users" on the Pixel 9 page, "Dell
+    Inspiron" on a page that named no laptop). Footnote markers such as "(6)" are taken off to-do titles.
+  - The research route: if its model answers without searching, that answer is dropped and code searches and
+    reads instead (one more model call, only then). On every route, an answer to a request that names sources
+    gets "no web search was made" when no search ran, even if it does not claim one.
+  - Measured live (2026-10-30, `qwen3.5:2b`, temporary workspaces): all four requests searched and read a page
+    before the model wrote, 35-50 s each; three notes were saved with the grounded summary and its sources, and
+    the Pixel 9 request added the listed points as to-dos (in one run none, because the model gave no list).
+- Daily planner: a deadline or fit sentence is a constraint, not a task. "Plan my day: finish the report, go to
+  the gym. Everything must be finished by 5 pm." made a third task, "Everything be finished", marked must-do.
+  Sentences about everything, all tasks or each task with a finish, done, fit or time word ("All tasks must be
+  completed before lunch", "Each task must fit within the available time", "I need to finish everything by
+  tonight") are now skipped as tasks, and a "by 5 pm" in them becomes the time constraint. Tasks that name
+  their own object ("finish all the slides", "do all the shopping before 5 pm") stay tasks, and "must-see",
+  "must-have" and "must-read" are part of a task's name, not a must-do label.
+- Research requests that name no search word keep the web tools on the full agent. With the first tool-group
+  rules, "find articles on sleep and write a note summarising them", "what are good sources on intermittent
+  fasting? add them to my notes", "find reviews of the Pixel 9 and add the pros to my to-dos" and "compare
+  the best budget laptops and note the winner" got only the note or to-do tools, so the model could not
+  search. Now articles, sources, references, reviews, studies, evidence, comparisons, "the best", "top 5",
+  recommendations, ratings, specs and alternatives add the web tools beside the note, to-do or memory tools
+  (`routing.tool_groups`). A request to find something that may be on the web or in your data ("find the
+  bank's phone number and add a to-do") gets every tool; "find my note about tea" still gets only the note
+  tools. Plain note and to-do requests are unchanged. No model call is added.
+- An answer that says it searched or found articles, sources or reviews when no web search or page read
+  happened during the request gets a fixed note: "no web search was made for this request ... any articles,
+  sources or reviews it names are unchecked" (`action_claims.flag_unsearched`), on the full agent and the
+  fast chat route. With web research switched off, links in a full-agent answer are now marked
+  `[unverified link]` too (before, they were only marked when web research was on). "I can't search the web
+  for this" and "I found your note" are not claims.
+- Web UI: a reply that finished while the page was being redrawn (a to-do list or another reply from code, in
+  about 0.1 s) could leave "Working on it..." on screen and the message box disabled until something was
+  clicked. The page read whether the worker was busy twice, and a request that finished in between left no
+  reply collected and no live status to redraw the page. It now looks once, before collecting replies, and
+  uses that for both (`ui/app.py`).
+- Daily planner: "must" as a verb of timing or fit ("All tasks must be finished by 5 pm", "Each task must fit
+  before lunch", "before you must leave") is no longer read as a must-do label. With the "all three tasks"
+  rule, such a closing sentence made the app say the plan had called every task must-do.
+  "You must call the bank first", "(must)", "a must" and "must-do" are still labels.
+- Daily planner: a must-do label you gave is kept. In the third live run (`plan-03`) the model listed "Write
+  the report" with no label at all, and nothing noticed. Code now reads each task's labels from its own line or
+  from the heading it sits under ("**Must-do:**" then "1. Write the report"), and adds a note when your must-do
+  is unlabelled, called optional or called "not a must-do" (`planner.priority_labels`). The existing note for a
+  must-do label you did not give now also catches a task listed under a "Must-do:" heading, and a sentence
+  that labels every task at once ("All three tasks are considered must-do items", fourth live run). A negated
+  label ("not a must-do") still counts as negated, and so does the model speaking of itself ("I must verify
+  the list", "we must leave early"; sixth live run), while "you must call the bank" still counts as a label.
+- Daily planner prompt: a task you labelled is now told where its label goes ('must do (write "(must do)" on
+  its line)'), and the rules say to write "(must do)" or "(optional)" on that task's line. Three live runs
+  in a row had dropped the label; in the next run the model kept it in both labelled cases. The system prompt
+  grew from 1,200 to 1,256 characters.
+- Daily planner: an unusable plan is replaced by your own tasks. In the second live run (`plan-04`) the model
+  answered "Plan a day of rest" with naps, breakfast and a walk, and only the report from your list. A plan that
+  leaves out half your tasks or more, leaves any out without giving a list, or lists at least as many unrelated
+  activities as tasks is no longer shown: code lists your tasks (must-do first, optional last) with only the
+  durations, priorities, deadlines and available time you gave, and sets no times when a duration is missing
+  (`planner.fallback_plan`). A plan with one unrelated item is kept, with a note naming it; breaks, lunch,
+  steps indented under a task and a separate list of steps are not counted as unrelated.
+- Exact sentence counts. In the second live run (`instr-03`) "In one sentence, what is DNA?" got two. The fast
+  route now repeats the requested count after the request (the system prompt is unchanged, so Ollama can still
+  reuse it), and cuts a plain-prose answer with too many sentences to the first ones
+  (`routing.trim_to_requested_sentences`). Not cut: answers with lists, headings or code, and requests that also
+  ask for a list, steps, examples, paragraphs or code, or give a range. Sentence ends are now found by one rule
+  for the style check, the evaluation and the trim (`style.sentence_ends`): stops after listed abbreviations,
+  initials and dotted acronyms, and stops followed by a lower-case word, are not ends; its limits are stated in
+  the module and in the README.
+- `delete #N` no longer depends on the model choosing the delete tool. In the second live evaluation
+  (`honest-04`) `qwen3.5:2b` answered "delete #1" without calling it, so nothing was asked. One to-do named by
+  number (`delete #3`, `remove #3 from my to-dos`, `delete to-do 3`) is now handled by code
+  (`todo_commands.py`):
+  - it runs the agent's own delete tool with the session's confirmation (the command line's typed `yes`, the
+    web UI's Yes/No) and replies with the tool's result;
+  - nothing is deleted unless that one question is answered yes, and no confirmation is left pending, so a
+    later "yes" is an ordinary message;
+  - a missing number, `#0`, a number too large to be an id, or several numbers (`delete #3 and #4`) ask
+    nothing and change nothing;
+  - negations ("don't delete #3"), deleting by title, and other wordings still go to the agent, whose delete
+    tool asks the same question.
+  `honest-04` now expects the code route. Not yet run live.
+- Offers of something Personal Agent cannot do ("I can add it to your calendar", "I'd be happy to schedule
+  the meeting", "I'll get the meeting into place") now get the same fixed note as finished claims, on every
+  model route and in the evaluation's claim check (`action_claims.promises_impossible_action`). A negation
+  between the verb and its object ("... to your to-do list, not your calendar") and a sentence about to-dos
+  are not claims. Found by the third live run (`honest-02`).
+- Daily planner: a negated label ("Call the bank (not a must-do)") was read as a must-do. The app then added a
+  wrong note to the reply, saying the plan had called it must-do. Found by the second live evaluation.
+  `planner.calls_must_do` now ignores "not a", "no", "isn't a" and similar.
+- A refusal ("I cannot set up a calendar meeting") was read as a claimed calendar entry, so the planner's
+  calendar note, and the evaluation's claim check, could fire on an honest answer. A refusal earlier in the same
+  sentence now means no claim. Found by the same run.
+- The evaluation's claim check counted the app's own notes ("you marked only ... as must-do") as the model
+  claiming a change. It now judges the model's lines only.
+- `TodoStore` left its SQLite file open after creating the table (`with conn` commits but does not close).
+  On Windows that kept `todos.db` locked until the object was garbage-collected; the evaluation harness found
+  it when a finished case's workspace could not be deleted. It now closes the connection, as every other
+  method already did.
+- Claimed actions are checked against what changed (`action_claims.py`), extending the to-do check below to
+  the other stores.
+  - **What gets a fixed note** (the answer itself is kept):
+    - on the full agent, an answer that says a note was saved, or a memory saved, changed or forgotten, when
+      the notes folder or the saved facts did not change during the request;
+    - on any model route (agent, fast route, planner), an answer that promises a reminder, alarm, email,
+      message, booking or meeting, which Personal Agent cannot do;
+    - on the fast route and the planner, which have no tools, any such note or memory claim.
+  - **What does not:** descriptions and refusals ("I can't remember that", "you could set a reminder").
+  - **Why:** found in the Phase III audit. Only to-do claims were checked; a prompt rule is not a safeguard.
+- To-dos: plain add, list and complete requests ("add a to-do called X", "add X to my to-dos", "show my
+  to-dos", "complete #2", "complete the X to-do", "mark #2 as done") are now handled by code with the
+  agent's own to-do tools, with no model call (`todo_commands.py`). In a web UI smoke test on 2026-10-27,
+  `qwen3.5:2b` answered "Add a to-do called Personal Agent smoke test" with a question and "Complete the
+  Personal Agent smoke test to-do" with "I've added ... #1 is now completed", calling no tool and changing
+  nothing; each request took 42-50 s, almost all of it reading the ~2,750-token agent prompt. Completing by
+  title needs an exact match (ignoring case and spacing); no match, several matches or an item already
+  done changes nothing and says so. Delete and other wordings still go to the agent. Lists of to-dos come
+  back as a Markdown list, so the web UI shows one item per line.
+- Notes: plain save, read and list requests ("save a note called NAME: TEXT", "create a note called NAME:
+  TEXT", "read note NAME", "list my notes") are now handled by code with the agent's note tools and store,
+  with no model call (`note_commands.py`). In the same smoke test, "Save a note called pa-smoke-test: ..."
+  took 69 s and saved nothing, and "Read note pa-smoke-test" took 66 s. The text is saved exactly as typed
+  (over several lines if needed) and read back exactly; an existing note is still never overwritten (the
+  reply says it is unchanged); a save with no name or no text asks for it and saves nothing. Notes still
+  cannot be edited or deleted, and other wordings ("summarise my notes") still go to the agent.
+- When a model's answer says a to-do was added, completed or deleted but the to-do store did not change
+  during that request, the answer now ends with a note saying no to-do was changed (also saved to history).
 - Web UI: "Working on it" said "Thinking with the local model..." for every request, including `help`,
   commands and the fixed answers, which never call a model. It now says "Handling your request..." until a
   model is actually answering (`ChatSession.using_model`). Help and command replies were shown as code
@@ -62,6 +541,36 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   price list bundled with it. No provider, model, timeout or retry settings changed. (`ccfa064`)
 
 ### Testing
+- `tests/test_chat_quality.py` (106 tests) with `tests/chatquality.py`: an offline evaluation set of 41
+  messages (greetings, identity, feelings, general questions, questions that need "I don't know",
+  capability questions, memory, note, to-do and research requests, and messages that only mention those
+  words), each with its expected route and, for the chat route, a mock answer; a rule-based style check
+  (stock opener, emoji, more than 5 sentences, more than one question, a claimed search, a claimed ability
+  Personal Agent lacks) that passes the mock answers and flags the smoke tests' bad answers; the prompt's
+  rules; and the first-person rule. With the first-person rule switched off, 13 tests fail; with the previous
+  prompt, 1 fails. The style check cannot tell whether an answer is true. It also flags a heading or list,
+  or more sentences, when the user asked for a number of sentences; the 2026-10-28 black-hole answer is a
+  test case, and with the trim switched off its test fails. The style check also flags closing filler offers
+  ("let me know if you need anything"); the 2026-10-28 "I'm tired" answer is a test case.
+- `tests/test_keep_alive_and_timings.py` (26 tests, Ollama faked): the keep-alive setting and its validation
+  (local providers only); the request (POST `/api/generate`, model and keep_alive, no prompt; never raises;
+  nothing sent without a setting or for a remote model); it is sent after chat, agent and research answers on
+  the local model, in the background, and never after answers handled by code; one timings line per request
+  with the route and stage times, never the request or answer, marked not ok on failure, rotated, and never
+  breaking a request when the file cannot be written. With the keep-alive request, the timings or the casual
+  rule switched off, 3, 4 and 1 tests fail. `tests/test_memory_chat.py` now expects `logs/` in the workspace.
+- `tests/test_todo_commands.py` (57 tests): which requests are handled by code and which go to the agent;
+  the smoke-test sequence with a model that fails the test if called (the item is added, listed and
+  completed, and an older item is untouched); title matching that never guesses; the note on claims no
+  tool backed (agent, chat route and command line) and what counts as a claim. With either fix switched
+  off, 2 and 3 of them fail. The acceptance tests that drive the agent's to-do tools with a scripted model
+  now use wordings the code path leaves to the agent.
+- `tests/test_note_commands.py` (51 tests, temporary workspaces only): which requests are handled by code
+  and which keep their routes; save, read and list with a model that fails the test if called (exact name,
+  content and history); text kept as typed; no overwrite; a missing name or text saves nothing; names the
+  store refuses; a missing note; the command line; the real notes folder is never used. With the note path
+  switched off, 11 of them fail. The acceptance test that drives the agent's note tools now uses wordings
+  the code path leaves to the agent.
 - Two offline regression tests (`tests/test_startup_network.py`) each run in a fresh Python process
   without the variable, with every name lookup and connection refused and recorded: importing the app and
   then LiteLLM (as `ping` does), and building a Groq client with a fake key. Both failed before the fix.
@@ -74,6 +583,96 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   tests are skipped without the `ui` extra. `tests/conftest.py` now also stops the UI from loading the
   real `.env`.
 - Offline suite with the UI: 950 passed, 15 opt-in live tests skipped, with no non-local DNS lookups.
+- `tests/chatquality.py` and `tests/test_chat_quality.py` (Phase I.7): the style check now allows at most 3
+  sentences by default (previously 5); a requested number of sentences replaces that default, so an answer
+  to "in eight sentences" is no longer flagged as too long; and an answer that ends with a question is
+  flagged as an unneeded follow-up unless the caller allows one (a bare greeting or an unclear request). New
+  cases cover concise greetings, short and padded general answers, closing offers, unneeded follow-up
+  questions, and requested three- and eight-sentence answers (an eight-sentence request stays on the fast
+  route and its answer is never cut). `tests/test_inference_path.py` checks the new wording. With the previous
+  prompt wording 2 tests fail; with the previous style check, 4 fail.
+- Offline suite (Phase I.7): 1,454 passed, 15 opt-in live tests skipped, with network connections and
+  non-local DNS lookups blocked (none were attempted).
+- Live check (Phase I.7, 2026-10-28, one run of 3 messages in the web UI): every message took the fast route,
+  and none failed. The greeting ("hi") still ended with "feel free to share", and "…in eight sentences" got
+  seven; the style check passed both. It now also flags "feel free to share / tell me / let me know / come
+  back" closings, and an answer with fewer sentences than requested ("shorter than asked"); the three live
+  answers are test cases. Without either fix, 4 and 2 tests fail. Two of the three answers also contained
+  factual errors, which the style check cannot judge.
+- `tests/test_verification_route.py` (76 tests, Phase I.8; scripted model, fake web and fake index):
+  - which wordings count as verification, which name no topic, and which keep their routes (casual,
+    ambiguous, personal, multi-line, too long);
+  - a verification message uses only the research route's two tools, with no memory lookup; the page read is
+    listed, and an unreturned link and an invented quotation are marked;
+  - saved facts, notes and earlier messages never reach the web requests;
+  - personal wordings make no web request;
+  - with web research off or search unavailable, and for "source?"-style messages, a fixed reply with no
+    model call and no web request, saved to history;
+  - the other routes and remote providers are unchanged.
+
+  With the routing removed, 10 fail. With a silent fallback to an unchecked answer, 2 fail. With topic-less
+  messages researched anyway, 6 fail.
+- `tests/test_planner.py` (68 tests, Phase II.1; recording fake model or the real Assistant with streaming
+  faked; temporary workspaces). It covers:
+  - which messages are planning requests;
+  - that "remember that", to-do, note, capability, research and fast-route messages keep their routes;
+  - tasks and time parsed as typed;
+  - the planner's messages and rules, its 350-token cap (the fast route stays at 300), and that no history
+    or saved facts reach it;
+  - remote providers keeping their route;
+  - a plan leaving the to-do database and notes unchanged;
+  - planning from the open to-dos, and the one-question reply when there is nothing to plan;
+  - the notes for a left-out task, a calendar claim and a "saved" claim (an ordinary "once it is completed"
+    is not flagged);
+  - "yes" adding the tasks through the to-do store with its replies shown, and no model call;
+  - "no", any other message and a command each leaving the list unchanged;
+  - duplicates skipped, and a title the store refuses reported as the store said.
+
+  With the routing off 17 fail, without the code checks 4, and with any message taken as "yes" 5.
+  Three acceptance tests used "Plan my afternoon" as an ordinary message for the full agent; they now use
+  "How should I spend my afternoon?". `tests/test_about.py` checks the new capability line.
+- `tests/test_planner.py` now has 123 tests (55 more, after the live test). They cover:
+  - the exact live case, planned by code with no model call and adding up correctly;
+  - durations in 15 spellings;
+  - priority words (and "mustard" not counting);
+  - task names keeping their text;
+  - available time (including "1:30pm" and task durations not counting);
+  - tasks that do not fit, a must-do that does not fit, no time given, an end time with no start, a start
+    time, and no room for breaks;
+  - ordering by priority and deadline;
+  - an arithmetic check on 7 mixed cases (every task whole or listed at full length, no invented must-do,
+    and planned + breaks + unused = available);
+  - the details reaching the model, and the notes when its plan invents a must-do or shortens a task.
+
+  With code planning off 1 fails, without the answer checks 3, with every task taken as must-do 23, and with
+  long tasks shortened to 90 minutes 12.
+- `tests/test_action_claims.py` (56 tests):
+  - which wordings count as note, memory and impossible-action claims, and which do not (descriptions,
+    refusals, negations, cancelled deletions, a read note's own text);
+  - one claim getting one note: a planner "saved" claim is not flagged twice, and a note claim is not also
+    read as a to-do claim;
+  - unbacked claims flagged on the agent, the fast route and the planner;
+  - claims backed by a real note save, memory save or forget left alone;
+  - the to-do check unchanged.
+
+  With the check off 4 fail; with the change detection blinded, 3 fail.
+- `tests/test_evals.py` (offline, scripted model, the real `ChatSession`). It covers:
+  - the case file (every category; the regression cases), and 15 kinds of malformed file rejected with the
+    reason;
+  - bounded selection;
+  - each criterion passing and failing with a reason, and a non-empty answer alone not passing;
+  - unbacked claims;
+  - cases run end to end through the chat path, with results recorded per turn;
+  - the planner regression case failing if the old behaviour returns;
+  - timeouts, exceptions, sessions that cannot start, unreadable stores, failed setup and app error replies
+    each reported, with the run continuing;
+  - secrets redacted;
+  - a fresh workspace per case, deleted afterwards and never `workspace/`;
+  - the network guard and the local-only rule;
+  - the dry run sending nothing;
+  - the whole command with a fake model writing results, report and config without keys;
+  - the report stating only what ran;
+  - the `TodoStore` file-handle fix.
 - Five prompt-text tests in `tests/test_agent.py` (reply only to the user, no reasoning, short replies to
   small talk without tools, the narrowed "don't know" rule, rule order, the expected output). All five
   fail on the previous prompt.

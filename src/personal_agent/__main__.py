@@ -50,8 +50,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="check setup without calling any remote model")
     ping_cmd = sub.add_parser("ping", help="send one tiny request to a model")
     ui_cmd = sub.add_parser("ui", help="open the local web UI at http://127.0.0.1:8501 (needs the ui extra)")
-    for cmd in (chat_cmd, ping_cmd):
+    eval_cmd = sub.add_parser("eval", help="opt-in live evaluation on the local model (evals/cases.json)")
+    for cmd in (chat_cmd, ping_cmd, eval_cmd):
         cmd.add_argument("--provider", help="provider name from config/providers.toml (default: active)")
+    eval_cmd.add_argument("--max-cases", type=int, default=5, metavar="N", help="run at most N cases (default 5)")
+    eval_cmd.add_argument("--case", action="append", metavar="ID", help="run only this case (repeatable)")
+    eval_cmd.add_argument("--category", help="run only this category")
+    eval_cmd.add_argument("--timeout", type=float, metavar="SECONDS", help="per-turn limit (default: timeout_s + 30)")
+    eval_cmd.add_argument("--cases", metavar="PATH", help="case file (default: evals/cases.json)")
+    eval_cmd.add_argument("--out", metavar="DIR", help="results folder (default: evals/results/<time>)")
+    eval_cmd.add_argument("--dry-run", action="store_true", help="list the cases that would run; send nothing")
     ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
                         help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
@@ -81,6 +89,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if command == "ping":
         return _ping(settings, provider)
+
+    if command == "eval":  # bounded, local only; each case in a temporary workspace (see evals.py)
+        from pathlib import Path
+
+        from personal_agent import evals
+
+        logging.disable(logging.ERROR)
+        return evals.main(settings, provider, cases_path=Path(args.cases) if args.cases else evals.CASES_PATH,
+                          ids=args.case, category=args.category, max_cases=args.max_cases,
+                          turn_timeout_s=args.timeout, out_dir=Path(args.out) if args.out else None,
+                          dry_run=args.dry_run)
 
     from personal_agent.chat import run_chat
 

@@ -60,6 +60,56 @@ def is_research_request(text: str) -> bool:
     return bool(_RESEARCH_START.match(text)) and not _PERSONAL.search(text)
 
 
+# Phase I.8: a request that explicitly asks for facts to be checked or for sources also goes to the research
+# agent. The fast route has no tools and checks nothing; on 2026-10-28 it answered "Why is the sky blue?"
+# wrongly, and "... cite sources" took the same route. Only clear wordings count: "verify ...", "fact-check
+# ...", "double-check ...", "check the facts on ...", "cite sources", "with sources", "give me references",
+# "according to Wikipedia". "Is it true that ...?", "are you sure?", "the source of the Nile" or "source code"
+# keep their usual routes.
+VERIFY = "verify"
+VERIFY_NO_TOPIC = "no topic"  # "source?", "verify that": nothing to research (the research agent sees no history)
+
+_VERIFY_START = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
+    r"(?:verify|fact[\s-]?check|double[\s-]?check|check\s+the\s+facts?)\b",
+    re.IGNORECASE,
+)
+_ASKS_FOR_SOURCES = re.compile(
+    r"\b(?:cite|citing|with|give(?:\s+me)?|provide|list|include|add|any|what(?:'s|\s+(?:is|are))\s+your)\s+"
+    r"(?:(?:the|some|your|reliable|good)\s+)?(?:sources?|references?|citations?)\b"
+    r"(?![\s-]+(?:of|to|code)\b)"  # "sources of protein", "with reference to", "source code"
+    r"|\baccording\s+to\s+wikipedia\b",
+    re.IGNORECASE,
+)
+_BARE_SOURCE = re.compile(r"(?:any\s+)?(?:sources?|references?|citations?)(?:\s+please)?\s*[?.!]*", re.IGNORECASE)
+# The user's own information is never web research: "verify my notes", "fact-check what I said".
+_FIRST_PERSON = re.compile(r"\b(?:my|mine|myself|our|ours|i|i'm|i've|i'd|i'll)\b", re.IGNORECASE)
+# Words that ask for the check itself; whatever else is left is the topic.
+_NOT_A_TOPIC = {
+    "please", "can", "could", "would", "you", "verify", "fact", "check", "factcheck", "double", "doublecheck",
+    "the", "facts", "this", "that", "it", "its", "these", "those", "them", "your", "answer", "answers", "claim",
+    "claims", "statement", "last", "previous", "above", "reply", "source", "sources", "reference", "references",
+    "citation", "citations", "cite", "citing", "with", "give", "me", "provide", "list", "include", "add", "any",
+    "what", "s", "is", "are", "for", "of", "on", "about", "a", "an", "some", "reliable", "good", "according",
+    "to", "wikipedia", "and", "or", "again", "now",
+}
+
+
+def verification_request(text: str) -> str | None:
+    """VERIFY for an explicit request to check facts or give sources, VERIFY_NO_TOPIC when it names nothing
+    to check ("source?", "verify that"), None for everything else (including the user's own information)."""
+    text = (text or "").replace("\ufeff", "").strip()
+    if not text or len(text) > MAX_RESEARCH_REQUEST_CHARS or "\n" in text:
+        return None
+    flat = " ".join(text.replace("\u2019", "'").split())
+    if not (_VERIFY_START.match(flat) or _ASKS_FOR_SOURCES.search(flat) or _BARE_SOURCE.fullmatch(flat)):
+        return None
+    if _PERSONAL.search(flat) or _FIRST_PERSON.search(flat):
+        return None
+    topic = set(re.findall(r"[a-z0-9]+", flat.lower())) - _NOT_A_TOPIC
+    return VERIFY if topic else VERIFY_NO_TOPIC
+
+
 def user_agent(contact: str) -> str:
     who = f"personal research assistant; {contact}" if contact else "personal research assistant"
     return f"personal-agent/{VERSION} ({who}) Python-stdlib"

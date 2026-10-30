@@ -117,11 +117,18 @@ class MemoryService:
     def list(self, category: str | None = None, limit: int = 50) -> list[Fact]:
         return self.backup.list_facts(category, limit)
 
+    def _nothing_to_find(self) -> bool:
+        """True when the backup holds no active fact. Both searches only ever return active backup facts
+        (semantic hits are filtered through facts_by_uid, the keyword search reads the backup), so the
+        result could only be empty: skip the embedding call, ~0.1 s warm and 1.37 s when Windows had
+        paged the embedding model out (2026-10-28)."""
+        return self.backup.count_facts() == 0
+
     def search(self, query: str, limit: int = 5) -> list[Fact]:
         """Semantic matches first (only facts still active in the backup), then keyword
         matches to fill the remaining slots (covers facts not yet indexed)."""
         limit = max(0, min(int(limit), 50))
-        if limit == 0 or not isinstance(query, str) or not query.strip():
+        if limit == 0 or not isinstance(query, str) or not query.strip() or self._nothing_to_find():
             return []
         found: list[Fact] = []
         if self.index is not None and not self.index_reason():
@@ -146,7 +153,7 @@ class MemoryService:
         evidence). With it off: keyword matches sharing at least two meaningful words.
         """
         limit = max(0, min(int(limit), 10))
-        if limit == 0 or not isinstance(query, str) or not query.strip():
+        if limit == 0 or not isinstance(query, str) or not query.strip() or self._nothing_to_find():
             return []
         if self.index is not None and not self.index_reason():
             try:

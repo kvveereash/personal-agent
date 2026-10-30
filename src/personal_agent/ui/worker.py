@@ -31,6 +31,28 @@ class Result:
     reply: Reply
     seconds: float
     notes: tuple[str, ...]  # warnings the chat wrote while answering (e.g. history not saved)
+    route: str = ""  # how it was answered: "code", "chat", "plan", "agent" or "research" (ChatSession._route)
+    corrections: tuple[str, ...] = ()  # what code changed in the model's answer (ChatSession._corrections)
+    sources: tuple[dict, ...] = ()  # pages the research tools read: title, url, chars, excerpt (context cards)
+    facts: tuple[dict, ...] = ()  # saved facts given to the model: id, category, text (context cards)
+
+
+EXCERPT_CHARS = 180
+
+
+def source_cards(pages) -> tuple[dict, ...]:
+    """What a context card shows for each page read: its title and address, how much text was fetched, and the
+    start of the page's own description (or of its text). Web text: the page escapes it when drawing."""
+    cards = []
+    for page in pages:
+        text = " ".join((page.description or page.text or "").split())
+        excerpt = text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS].rsplit(" ", 1)[0] + " ..."
+        cards.append({"title": page.title or "", "url": page.url, "chars": len(page.text or ""), "excerpt": excerpt})
+    return tuple(cards)
+
+
+def fact_cards(facts) -> tuple[dict, ...]:
+    return tuple({"id": f.id, "category": f.category, "text": f.content} for f in facts)
 
 
 @dataclass(frozen=True)
@@ -40,12 +62,13 @@ class Progress:
     stage: str
     text: str = ""  # the reply so far, while the fast chat route streams it
     model: bool = False  # a model is answering (help, commands and the fixed answers need none)
+    done: tuple[str, ...] = ()  # what this request has finished so far: web searches, then pages read
 
 
 class ChatWorker:
     def __init__(self, session_factory: SessionFactory):
         self._factory = session_factory
-        self._jobs: queue.Queue[str | None] = queue.Queue()
+        self._jobs: queue.Queue[tuple[str, bool] | None] = queue.Queue()  # (request, cloud), or None to stop
         self._results: queue.Queue[Result] = queue.Queue()
         self._lock = threading.Lock()
         self._session: ChatSession | None = None
@@ -75,13 +98,14 @@ class ChatWorker:
         with self._lock:
             return self._job is not None or not self._jobs.empty()
 
-    def submit(self, request: str) -> bool:
-        """Queue one request. Refused (False) while another one runs or the chat is unavailable."""
+    def submit(self, request: str, cloud: bool = False) -> bool:
+        """Queue one request. Refused (False) while another one runs or the chat is unavailable. cloud: the person
+        chose the cloud for this message; it goes through the privacy gateway (cloud_gateway.py)."""
         if not self.ready.is_set() or self.unavailable or self.busy:
             return False
         with self._lock:
             self._job = (request, time.monotonic())
-        self._jobs.put(request)
+        self._jobs.put((request, cloud))
         return True
 
     def results(self) -> list[Result]:
@@ -103,7 +127,7 @@ class ChatWorker:
         session = self._session
         model = session is not None and session.using_model
         stage = "Writing the reply..." if partial else self._stage(model)
-        return Progress(request, time.monotonic() - started, stage, partial, model)
+        return Progress(request, time.monotonic() - started, stage, partial, model, self._done(model))
 
     def pending_confirmation(self) -> str | None:
         with self._lock:
@@ -141,12 +165,23 @@ class ChatWorker:
         session = self._session
         if session is None or not model:  # not started yet, or handled by code (help, commands, fixed answers)
             return "Handling your request..."
+        if getattr(session, "_route", "") == "cloud" and getattr(session, "cloud", None) is not None:
+            return f"Waiting for {session.cloud.name} in the cloud (only your approved message was sent)..."
         log = session.active_log  # set while the web tools may be used
         if log is not None and log.pages:
             return f"Writing the answer from {len(log.pages)} page(s) read: {log.pages[-1].url}"
         if log is not None and log.queries:
             return f"Searched the web for: {log.queries[-1]}"
         return "Thinking with the local model..." if session.provider.is_local else "Thinking..."
+
+    def _done(self, model: bool) -> tuple[str, ...]:
+        """The research steps finished so far, from the request's log of web searches and pages read."""
+        session = self._session
+        log = session.active_log if session is not None and model else None
+        if log is None:
+            return ()
+        return (tuple(f"Searched the web for: {query}" for query in log.queries)
+                + tuple(f"Read {page.url}" for page in log.pages))
 
     def _run(self) -> None:
         try:
@@ -160,15 +195,24 @@ class ChatWorker:
         if self._session is None:
             return
         try:
-            while (request := self._jobs.get()) is not None:
+            while (job := self._jobs.get()) is not None:
+                request, cloud = job
                 started = time.monotonic()
                 try:
-                    result = self._session.reply(request, on_text=self._stream)
+                    if cloud:  # only then: a session without cloud mode keeps its usual reply()
+                        result = self._session.reply(request, on_text=self._stream, cloud=True)
+                    else:
+                        result = self._session.reply(request, on_text=self._stream)
                 except Exception as exc:  # a command handler failed: report it, keep the session
                     result = Reply("error", describe_error(exc, self._session.provider, self._session.secrets))
                 with self._lock:  # the result is queued before the page can see the worker as idle
                     notes, self._notes = tuple(self._notes), []
-                    self._results.put(Result(request, result, time.monotonic() - started, notes))
+                    session = self._session
+                    self._results.put(Result(request, result, time.monotonic() - started, notes,
+                                             getattr(session, "_route", ""),
+                                             tuple(getattr(session, "_corrections", ()) or ()),
+                                             source_cards(getattr(session, "_sources", ()) or ()),
+                                             fact_cards(getattr(session, "_context_facts", ()) or ())))
                     self._job, self._partial = None, ""
         finally:
             self._session.close()

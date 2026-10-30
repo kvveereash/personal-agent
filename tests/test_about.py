@@ -139,6 +139,7 @@ def test_capabilities_describe_only_what_is_implemented(tmp_path, question):
     assert Recorder.calls == []
     assert text.startswith("I'm Personal Agent. Here is what I can do:")
     for line in ("- **Chat:**", "- **To-dos:** add, list, complete and delete", "- **Notes:** create, read and list",
+                 "- **Daily planning:** say \"plan my day: ...\"", "A plan changes nothing",
                  "- **Memory:** remember facts", "search, list, change and forget",
                  "- **Web research (read-only):** start a message with \"research ...\" and I search Wikipedia"):
         assert line in text
@@ -206,12 +207,17 @@ def test_remote_models_are_described_honestly(tmp_path, monkeypatch):
     ("research what Python is used for", "research"),
     ("research what can you do", "research"),
     ("search the web for llamas", "research"),
-    ("add a to-do: what can you do", "agent"),
-    ("add milk to my to-dos", "agent"),
-    ("show my to-dos", "agent"),
-    ("complete #1", "agent"),
-    ("save a note called ideas: try tea", "agent"),
-    ("read note ideas", "agent"),
+    ("add a to-do: what can you do", NO_MODEL),  # a plain to-do request, handled by code (todo_commands.py)
+    ("add milk to my to-dos", NO_MODEL),
+    ("show my to-dos", NO_MODEL),
+    ("complete #1", NO_MODEL),
+    ("put milk on my to-do list", "agent"),
+    ("delete #1", NO_MODEL),  # one to-do by number: code finds it, the human confirms (todo_commands.py)
+    ("delete the milk to-do", "agent"),
+    ("save a note called ideas: try tea", NO_MODEL),  # a plain note request, handled by code (note_commands.py)
+    ("jot down a note called ideas: try tea", "agent"),
+    ("read note ideas", NO_MODEL),
+    ("what does my ideas note say?", "agent"),
     ("forget memory #1", "agent"),
     ("what do you remember about tea?", "agent"),
     ("what is a black hole?", "chat"),
@@ -244,16 +250,16 @@ def test_compact_prompt_states_the_capability_contract():
 
 def test_compact_prompt_separates_general_knowledge_from_research():
     flat = " ".join(agent.CHAT_SYSTEM_PROMPT.split())
-    assert "you have no tools and did not search the web: answer from your general knowledge" in flat
+    assert "You have no tools here and did not search the web: answer from general knowledge" in flat
     assert "never say you looked something up" in flat
     assert "for facts that may be out of date suggest \"research ...\"" in flat
-    assert "If you do not know or are not sure, say so instead of guessing." in flat
+    assert "If you are not sure, say so instead of guessing." in flat
     assert "Be concise" in flat
 
 
 def test_compact_prompt_stays_compact():
     total = sum(len(m["content"]) for m in agent.chat_messages("hi"))
-    assert total < 1200  # ~260 tokens at 4.19 characters per token (calibrated on Ollama), vs ~2,300 for the agent
+    assert total < 1600  # ~357 tokens at 4.19 characters per token (calibrated on Ollama), vs ~2,750 for the agent
 
 
 # --- the UI shows the fixed answer and keeps it in the conversation --------------------------------

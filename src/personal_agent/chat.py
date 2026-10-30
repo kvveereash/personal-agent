@@ -2,25 +2,92 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+import threading
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
+from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
+from personal_agent.cloud_gateway import (
+    CLOUD_MAX_TOKENS,
+    NOT_APPROVED_REPLY,
+    OFF_REPLY,
+    PrivateContext,
+    Verdict,
+    answered_note,
+    approval_question,
+    check,
+    cloud_messages,
+    failed_reply,
+    kept_local_reply,
+    strip_prefix,
+)
 from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings, get_api_key
 from personal_agent.doctor import ollama_models
-from personal_agent.llm import ProviderUnavailable, connection_kwargs
+from personal_agent.llm import ProviderUnavailable, connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
 from personal_agent.memory_answers import answer_from_memory
 from personal_agent.memory_service import MemoryService
+from personal_agent.note_commands import parse_note_request, run_note_request
 from personal_agent.notes import NoteStore
-from personal_agent.research import ResearchSession, finalize_answer, is_research_request
-from personal_agent.routing import CHAT_MAX_CONTEXT_CHARS, CHAT_MAX_TURNS, is_chat_request
+from personal_agent.planner import (
+    DECLINED_REPLY,
+    NO_TASKS_REPLY,
+    PLAN_FALLBACK_INTRO,
+    add_offer,
+    available_time,
+    check_plan,
+    confirmation,
+    is_planning_request,
+    plan_tasks,
+    structured_plan,
+)
+from personal_agent.research import (
+    VERIFY_NO_TOPIC,
+    RequestLog,
+    ResearchSession,
+    finalize_answer,
+    is_research_request,
+    verification_request,
+)
+from personal_agent.research_save import (
+    MAX_TODO_CHARS,
+    NOTE,
+    TODOS,
+    UNSUPPORTED_NOTE,
+    ResearchTask,
+    asks_for_sources,
+    note_name,
+    nothing_found_reply,
+    off_reply,
+    parse_research_task,
+    research_query,
+    todo_items,
+    unread_reply,
+    unread_results,
+    unsupported_terms,
+)
+from personal_agent.routing import (
+    CHAT_MAX_CONTEXT_CHARS,
+    CHAT_MAX_TURNS,
+    follow_requested_format,
+    is_bare_greeting,
+    is_chat_request,
+    requested_sentences,
+    tool_groups,
+    trim_to_requested_sentences,
+)
+from personal_agent.style import sentence_count
 from personal_agent.semantic import SemanticUnavailable
+from personal_agent.todo_commands import TodoRequest, flag_unbacked_claim, parse_todo_request, run_todo_request
 from personal_agent.todos import TodoStore
 
 HELP = """Type a question or a request and press Enter.
@@ -34,9 +101,26 @@ Commands:  help                  show this message
            memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
            memory reindex        rebuild the semantic index from the backup
            clear history         delete saved conversation history (asks you first)
+           /cloud MESSAGE        send one general, non-personal message to the cloud model (checked, and
+                                 asks you first; only that message is sent)
            exit                  quit (also: quit, Ctrl+C)"""
 
 CONFIRM_WORDS = {"y", "yes"}
+
+# Fixed replies for an explicit request to check facts or give sources that cannot go to web research
+# (see ChatSession._verify_answer). Nothing was checked, and they say so.
+VERIFY_NO_TOPIC_REPLY = (
+    'Tell me what to check, for example "verify why the sky is blue". I can\'t check an earlier answer on its '
+    "own: web research only sees the message you send, never the conversation.")
+VERIFY_OFF_REPLY = (
+    "I can't verify that: web research is switched off (enabled = false under [web] in "
+    "config/providers.toml), so nothing was looked up.")
+
+# One JSON line per request with how long each stage took, so slow answers can be explained from data:
+# the route, the memory lookup ("context_s"), the model call ("model_s"), everything else ("other_s") and
+# the total. Never the request or the answer. The file is renamed to timings.1.jsonl when it gets large.
+TIMINGS_FILE = Path("logs") / "timings.jsonl"
+MAX_TIMINGS_BYTES = 1_000_000
 
 EXIT_WORDS = {"exit", "quit"}
 MAX_REQUEST_CHARS = 4000
@@ -107,7 +191,9 @@ def describe_error(exc: BaseException, provider: ProviderConfig, secrets: Iterab
     if "EmptyResponse" in names:
         message = "The model returned an empty answer. Try rephrasing, or check reasoning_effort in config/providers.toml."
     elif "RateLimitError" in names:
-        message = f"{provider.name}: rate limit or free quota reached. Not retrying; wait and try again."
+        # The agent's client retries max_retries times first (a Groq check on 2026-10-30 saw 3 calls before this)
+        retried = "even after retrying" if provider.max_retries else "not retried"
+        message = f"{provider.name}: rate limit or free quota reached ({retried}). Wait a minute and try again."
     elif names & {"APITimeoutError", "Timeout", "TimeoutError"} or any("timed out" in t for t in texts):
         message = f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timeout_s in config/providers.toml)."
     elif "AuthenticationError" in names:
@@ -130,7 +216,9 @@ def chat_loop(
     write: Callable[[str], None] = print,
     secrets: Iterable[str | None] = (),
     commands: Mapping[str, Command] | None = None,
+    cloud: Callable[[str], Reply] | None = None,
 ) -> int:
+    """The command line. cloud: ChatSession.cloud_reply, for a line starting with "/cloud"."""
     secrets = list(secrets)
     commands = commands or {}
     write(f"Personal agent  |  model: {provider.label()}")
@@ -150,6 +238,10 @@ def chat_loop(
         if command in EXIT_WORDS:
             write("Goodbye.")
             return 0
+        message = strip_prefix(request)
+        if message is not None and cloud is not None:  # "/cloud ...": the privacy gateway, never the local agent
+            write(cloud(message).line())
+            continue
         write(reply(request, ask, provider, secrets, commands,
                     before_model=lambda: write("agent> (thinking...)")).line())
 
@@ -270,7 +362,10 @@ class ChatSession:
         workspace: Path = WORKSPACE_DIR,
         index_factory=None,
         research_factory=None,
+        memory: bool = True,
     ):
+        """memory=False: no memory at all (no backup file, history, facts, memory tools or commands), as the public
+        demo needs (demo/session.py)."""
         problem = preflight(provider)
         if problem:
             raise ChatUnavailable(problem)
@@ -280,14 +375,18 @@ class ChatSession:
         from personal_agent.tools import build_tools
 
         self.provider = provider
+        # The remote model one approved message may go to (cloud_gateway.py); None when cloud mode is off. Never
+        # used unless the person chooses it for a message.
+        self.cloud = settings.cloud
         self.write = write
-        todos = TodoStore(workspace / "todos.db")
-        notes = NoteStore(workspace / "notes")
+        self.confirm = confirm  # asked before anything is deleted: by the agent's tools and by "delete #N"
+        self.todos = todos = TodoStore(workspace / "todos.db")
+        self.notes = notes = NoteStore(workspace / "notes")
         self.mem = settings.memory
         # Saved facts and earlier sessions go to the model only if it runs locally,
         # or the user explicitly turned on sharing with remote models.
         self.persistent = provider.is_local or self.mem.share_with_remote
-        self.service = build_memory_service(settings, workspace, write, index_factory)
+        self.service = build_memory_service(settings, workspace, write, index_factory) if memory else None
         self.session_id = uuid.uuid4().hex
         _announce_memory(provider, self.persistent, self.service, write)
 
@@ -297,36 +396,109 @@ class ChatSession:
             _announce_research(self.research, write)
         self.active_log = None  # this request's RequestLog: read by the web tools (and shown as progress)
         self.using_model = False  # True only while a model is answering (shown as progress in the web UI)
+        self.timings_path = workspace / TIMINGS_FILE
+        self._timings: dict[str, float] = {}
+        self._route = "code"
+        # What code changed in this request's model answer (a trimmed answer, a replaced plan), for the
+        # evaluation to report: the model's own words are judged as well as the final answer.
+        self._corrections: list[str] = []
+        # What this request's answer was built from, for the UI's context cards: the pages the research tools
+        # read, and the saved facts given to the model.
+        self._sources: list = []
+        self._context_facts: list = []
+        # After each local model answer: keep the model loaded (provider.keep_alive), in the background.
+        self.keep_warm: Callable[[ProviderConfig], bool] = keep_model_loaded
+        self._warm_thread: threading.Thread | None = None
+        # Tasks from the last plan that the reply offered to add to the to-do list. Only the very next message
+        # can accept the offer; anything else (a command included) withdraws it.
+        self._plan_offer: list[str] | None = None
+        self._asked = False
 
         shared = self.service if self.persistent else None
         self.assistant = assistant_factory(
             provider,
+            # only the tool groups the request names (routing.tool_groups): fewer definitions to read per call
             tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
-                                                      research=self.research, research_log=self.active_log),
+                                                      research=self.research, research_log=self.active_log,
+                                                      groups=tool_groups(request)),
         )
         self.secrets = [get_api_key(p) for p in settings.providers.values()]
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
-              on_text: Callable[[str], None] | None = None) -> Reply:
-        """One message. on_text receives the reply so far when the fast chat route streams it."""
-        return reply(request, lambda r: self.ask(r, on_text), self.provider, self.secrets, self.commands,
-                     before_model)
+              on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:
+        """One message. on_text receives the reply so far when the fast chat route streams it. cloud: the person
+        chose the cloud for this message (or typed "/cloud ..."): it goes through the privacy gateway instead."""
+        message = request if cloud else strip_prefix(request)
+        if message is not None:
+            return self.cloud_reply(message)
+        self._asked = False
+        # a command answered here never reaches ask(): nothing from the previous request may carry over to it
+        self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
+        result = reply(request, lambda r: self.ask(r, on_text), self.provider, self.secrets, self.commands,
+                       before_model)
+        if not self._asked:  # help, a command or a refused message: a pending plan offer lapses
+            self._plan_offer = None
+        return result
 
     def _context(self, request: str, turns: int, max_chars: int) -> MemoryContext:
         """Recent history and related saved facts for the model, as labelled data."""
         context = MemoryContext()
         if self.service is not None:
-            try:
-                recent = self.service.recent_turns(turns, session_id=None if self.persistent else self.session_id)
-                found = self.service.search(request, self.mem.max_facts) if self.persistent else []
-                context = fit_context(recent, found, max_chars)
-            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
-                self.write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+            with self._stage("context"):
+                try:
+                    recent = self.service.recent_turns(turns, session_id=None if self.persistent else self.session_id)
+                    found = self.service.search(request, self.mem.max_facts) if self.persistent else []
+                    context = fit_context(recent, found, max_chars)
+                    self._context_facts = list(context.facts)
+                except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
+                    self.write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
         return context
 
     def ask(self, request: str, on_text: Callable[[str], None] | None = None) -> str:
+        """One request, routed (see _ask), with one line of stage timings written to TIMINGS_FILE."""
+        self._timings, self._route, self._corrections = {}, "code", []
+        self._sources, self._context_facts = [], []
+        started, ok = time.monotonic(), False
+        try:
+            answer = self._ask(request, on_text)
+            ok = True
+            return answer
+        finally:
+            self._log_timings(time.monotonic() - started, ok)
+
+    @contextmanager
+    def _stage(self, name: str):
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self._timings[name] = self._timings.get(name, 0.0) + time.monotonic() - started
+
+    def _log_timings(self, total: float, ok: bool) -> None:
+        line = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "route": self._route,
+                "model": (self.cloud.model if self._route == "cloud" and self.cloud else
+                          self.provider.model if self._route != "code" else None), "ok": ok,
+                **{f"{name}_s": round(seconds, 3) for name, seconds in self._timings.items()},
+                "other_s": round(max(0.0, total - sum(self._timings.values())), 3), "total_s": round(total, 3)}
+        try:
+            self.timings_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.timings_path.exists() and self.timings_path.stat().st_size > MAX_TIMINGS_BYTES:
+                self.timings_path.replace(self.timings_path.with_name("timings.1.jsonl"))
+            with self.timings_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(line) + "\n")
+        except OSError:
+            pass  # timings are for diagnosis only; never fail a request over them
+
+    def _ask(self, request: str, on_text: Callable[[str], None] | None = None) -> str:
         service, research, write = self.service, self.research, self.write
+        self._asked = True
+        offer, self._plan_offer = self._plan_offer, None
+        answer_to_offer = confirmation(request) if offer else None
+        if answer_to_offer is not None:  # "yes" / "no" right after a plan offered to add its tasks
+            answer = self._add_planned(offer) if answer_to_offer == "yes" else DECLINED_REPLY
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
         fact = parse_remember_that(request)
         if fact is not None:  # explicit save: handled by code, no model call
             if service is None:
@@ -339,9 +511,28 @@ class ChatSession:
             answer = about_reply(kind, self._status())
             _save_exchange(service, self.session_id, request, answer, self.secrets, write)
             return answer
+        todo = parse_todo_request(request)
+        if todo is not None:  # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
+            answer = run_todo_request(todo, self.todos, self.confirm)
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
+        note = parse_note_request(request)
+        if note is not None:  # a plain save, read or list of notes: the note tools and store, no model call
+            answer = run_note_request(note, self.notes)
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
+        verify = verification_request(request)
+        if verify is not None:  # "verify ...", "... cite sources": checked on the web, or a fixed reply
+            return self._verify_answer(request, verify)
+        task = parse_research_task(request) if self.provider.is_local else None
+        if task is not None:  # articles, sources, reviews...: code searches and reads first, then saves (if asked)
+            return self._researched(request, task, on_text)
         if research is not None and is_research_request(request):
-            with self._model_call():
+            with self._model_call("research"):
                 return self._research_answer(request)
+        plan = getattr(self.assistant, "plan", None)
+        if plan is not None and self.provider.is_local and is_planning_request(request):
+            return self._plan_answer(request, plan, on_text)
         if service is not None:  # simple question about saved facts: answered from them, no model call
             try:
                 direct = answer_from_memory(request, service)
@@ -352,31 +543,57 @@ class ChatSession:
                 return direct
         chat = getattr(self.assistant, "chat", None)
         if chat is not None and self.provider.is_local and is_chat_request(request):
-            with self._model_call():
+            with self._model_call("chat"):
                 return self._chat_answer(request, chat, on_text)
         context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
         self.active_log = research.new_request(request) if research is not None else None
         if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
             self.active_log.user_texts.append(context.memory_context)  # the user's saved facts, not web text
+        changes, before = self.todos.changes, self._data_state()
         try:
-            with self._model_call():
+            with self._model_call("agent"), self._stage("model"):
                 answer = self.assistant.ask(
                     request, recent_conversation=context.recent_conversation, memory_context=context.memory_context
                 )
         finally:
             log, self.active_log = self.active_log, None
-        if research is not None:
-            answer = finalize_answer(answer, log)  # links the tools never returned are marked unverified
+            self._sources = list(log.pages) if log is not None else []
+        # links the tools never returned are marked unverified, and with web research off every link is
+        answer = finalize_answer(answer, log if log is not None else RequestLog(request=request))
+        answer = flag_unsearched(answer, searched=log is not None and log.used,  # "I found these articles", or
+                                 research_asked=asks_for_sources(request))  # sources named with no search
+        about_todos = "todos" in (tool_groups(request) or ())  # a to-do request: "I've completed it" counts too
+        answer = flag_unbacked_claim(answer, changed=self.todos.changes != changes,  # "added" with no tool call
+                                     about_todos=about_todos)
+        after = self._data_state()  # "I've saved a note" / "I'll remember that" with no tool call, or a reminder
+        answer = flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
+                                       memory_changed=after.facts != before.facts)
         _save_exchange(service, self.session_id, request, answer, self.secrets, write)
         return answer
 
+    def _data_state(self) -> DataState:
+        """The notes (name, size, change time) and saved facts as they are now, to see what a request changed."""
+        notes = tuple(sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns)
+                             for p in self.notes.notes_dir.glob("*.md") if p.is_file()))
+        facts: tuple = ()
+        if self.service is not None:
+            try:
+                facts = tuple((f.id, f.status, f.content, f.updated_at) for f in self.service.backup.all_facts())
+            except (sqlite3.Error, MemoryStoreError):
+                facts = ("unreadable",)
+        return DataState(notes, facts)
+
     @contextmanager
-    def _model_call(self):
-        self.using_model = True
+    def _model_call(self, route: str):
+        self.using_model, self._route = True, route
         try:
             yield
         finally:
             self.using_model = False
+            if self.provider.is_local and self.provider.keep_alive:  # Ollama's default would unload it after 5 min
+                self._warm_thread = threading.Thread(target=self.keep_warm, args=(self.provider,), daemon=True,
+                                                     name="personal-agent-keep-alive")
+                self._warm_thread.start()
 
     def _status(self) -> Status:
         """What this chat can do right now, for the fixed identity and capability answers."""
@@ -392,11 +609,81 @@ class ChatSession:
     def _chat_answer(self, request: str, chat, on_text) -> str:
         """Small talk or a general question on the local model: the compact prompt with no tools,
         a shorter context, and the reply streamed (routing.py decides which requests qualify)."""
-        context = self._context(request, CHAT_MAX_TURNS, min(CHAT_MAX_CONTEXT_CHARS, self.mem.max_context_chars))
-        answer = chat(request, recent_conversation=context.recent_conversation,
-                      memory_context=context.memory_context, on_text=on_text)
-        if self.research is not None:  # nothing was retrieved, so any link in the answer is marked unverified
-            answer = finalize_answer(answer, self.research.new_request(request))
+        if is_bare_greeting(request):  # a greeting starts fresh: no earlier messages, saved facts or lookup
+            context = MemoryContext()
+        else:
+            context = self._context(request, CHAT_MAX_TURNS, min(CHAT_MAX_CONTEXT_CHARS, self.mem.max_context_chars))
+        with self._stage("model"):
+            answer = chat(request, recent_conversation=context.recent_conversation,
+                          memory_context=context.memory_context, on_text=on_text)
+        shaped = follow_requested_format(request, answer)  # "in three sentences": no headings or lists after them
+        if shaped != answer:
+            self._corrections.append("dropped headings or lists after the requested sentences")
+        answer = trim_to_requested_sentences(request, shaped)  # "in one sentence": the first one only
+        if answer != shaped:
+            self._corrections.append(f"kept the first {requested_sentences(request)} of {sentence_count(shaped)} "
+                                     "sentences")
+        # nothing was retrieved, so any link in the answer is marked unverified, and any claim of research noted
+        answer = flag_unsearched(finalize_answer(answer, RequestLog(request=request)), searched=False,
+                                 research_asked=asks_for_sources(request))
+        answer = flag_unbacked_claim(answer, changed=False)  # this route has no tools
+        answer = flag_unbacked_actions(answer)  # nor can it save a note or memory, or set a reminder
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _plan_answer(self, request: str, plan, on_text) -> str:
+        """The daily planner (planner.py): the tasks named in the request, or else the open to-dos. Built by code
+        when every task has a duration; otherwise ordered by the local model and checked by code. Changes
+        nothing; a fixed reply when there is nothing to plan."""
+        tasks, from_todos = plan_tasks(request), False
+        if not tasks:
+            tasks, from_todos = [t.title for t in self.todos.list()], True
+        if not tasks:
+            answer = NO_TASKS_REPLY
+        else:
+            answer = structured_plan(request, tasks)  # every task has a duration: code plans, no model call
+            if answer is None:
+                with self._model_call("plan"), self._stage("model"):
+                    answer = plan(request, tasks, available_time(request), from_todos, on_text=on_text)
+                # left-out tasks, invented must-dos, changed durations, the duration total, calendar or "saved"
+                # claims, and promised reminders: checked and noted by code
+                answer = flag_unbacked_actions(check_plan(answer, tasks, request), stores=False)
+                if answer.startswith(PLAN_FALLBACK_INTRO):
+                    self._corrections.append("the model's plan was replaced by the tasks as given")
+            known = {t.title.casefold() for t in self.todos.list()}
+            new = [t for t in tasks if " ".join(t.split()).casefold() not in known]
+            if new:
+                answer += f"\n\n{add_offer(new)}"
+                self._plan_offer = new
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _add_planned(self, tasks: list[str]) -> str:
+        """The confirmed offer: each task through the same add tool the plain to-do commands use, and the
+        store's own replies shown."""
+        known = {t.title.casefold(): t for t in self.todos.list()}
+        lines = []
+        for task in tasks:
+            existing = known.get(" ".join(task.split()).casefold())
+            if existing is not None:
+                lines.append(f"Already on your list: {existing.line()}")
+            else:
+                lines.append(run_todo_request(TodoRequest("add", title=task), self.todos))
+        return "\n".join(f"- {line}" for line in lines)
+
+    def _verify_answer(self, request: str, kind: str) -> str:
+        """An explicit request to check facts or give sources: the research agent when it can run, otherwise
+        a fixed reply saying nothing was checked. Never the fast route or the full agent, whose answers are
+        not checked against anything."""
+        if kind == VERIFY_NO_TOPIC:
+            answer = VERIFY_NO_TOPIC_REPLY
+        elif self.research is None:
+            answer = VERIFY_OFF_REPLY
+        elif (reason := self.research.unavailable_reason()) is not None:
+            answer = f"I can't verify that right now: web search is off, so nothing was looked up. {reason}"
+        else:
+            with self._model_call("research"):
+                return self._research_answer(request)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 
@@ -413,12 +700,160 @@ class ChatSession:
         tools = build_research_tools(self.research, log, max_fetches=fetches, max_results=web.research_results)
         self.active_log = log
         try:
-            answer = self.assistant.research(request, tools)
+            with self._stage("model"):
+                answer = self.assistant.research(request, tools)
         finally:
             self.active_log = None
-        answer = finalize_answer(answer, log)
+            self._sources = list(log.pages)
+        if not log.used and self.provider.is_local and (query := research_query(request)) is not None:
+            # The model answered without searching: that answer is not research. Search and read by code instead
+            # (one more model call, only in this case).
+            return self._researched(request, ResearchTask(query, None), None, route_set=True)
+        answer = flag_unsearched(finalize_answer(answer, log), searched=log.used, research_asked=True)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)  # history kept
         return answer
+
+    def _researched(self, request: str, task: ResearchTask, on_text=None, route_set: bool = False) -> str:
+        """Research run by code (research_save.py): search, read a page, then one model call writes only from that
+        page, and the note or to-do tools save the result when the request asks. Without a page read the model
+        writes nothing and nothing is saved; the reply says what was searched, found and read."""
+        from personal_agent.tools import AddTodoTool, CreateNoteTool
+
+        research = self.research
+        reason = research.unavailable_reason() if research is not None else None
+        if research is None or reason is not None:
+            answer = off_reply(task, reason)
+            _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+            return answer
+        web = research.settings
+        fetches = min(web.local_research_fetches if self.provider.is_local else web.max_fetches_per_request,
+                      web.max_fetches_per_request)
+        log = research.new_request(request)
+        self.active_log = log  # the UI shows the search and the page read as they happen
+        page = summary = None
+        try:
+            with self._model_call("research") if not route_set else nullcontext():
+                found = research.search(task.query, log, web.research_results)  # what search_web runs
+                for url, _snippet in list(log.search_snippets):
+                    if log.pages or log.fetches >= fetches:
+                        break
+                    text = research.fetch(url, log)  # what fetch_webpage runs: robots.txt, size and type checks
+                    if log.pages:
+                        page = text
+                if page is not None:
+                    with self._stage("model"):
+                        summary = self.assistant.summarise(request, task.destination, page, on_text)
+        finally:
+            self.active_log = None
+            self._sources = list(log.pages)
+        if not log.search_snippets:
+            answer = nothing_found_reply(task, found)
+        elif summary is None:
+            answer = unread_reply(task, log.search_snippets)
+        else:
+            changes, before = self.todos.changes, self._data_state()
+            answer = finalize_answer(summary, log)  # links and quotations checked; "Sources checked:" = pages read
+            unsupported = unsupported_terms(summary, page)  # names and numbers the page does not contain
+            if unsupported:
+                answer += "\n\n" + UNSUPPORTED_NOTE.format(", ".join(unsupported))
+            extra = unread_results(log.search_snippets, {p.url for p in log.pages})
+            saved = []
+            if task.destination == NOTE:
+                taken = {p.stem.casefold() for p in self.notes.notes_dir.glob("*.md")}
+                content = f"{answer}\n\nRequest: {request}\nSearched the web for: {task.query}"
+                saved.append(CreateNoteTool(store=self.notes)._run(name=note_name(task.query, taken), content=content))
+            elif task.destination == TODOS:
+                items, too_long = todo_items(summary)
+                kept = [i for i in items if not unsupported_terms(i, page)]  # nothing the page does not say is saved
+                if len(kept) < len(items):
+                    saved.append(f"Not added ({len(items) - len(kept)}): a name or number in it is not in the page.")
+                if too_long:
+                    saved.append(f"Not added ({too_long}): longer than {MAX_TODO_CHARS} characters.")
+                if not items and not too_long:
+                    saved.append("The page gave no list of points to add, so no to-do was added.")
+                for item in kept:
+                    saved.append(AddTodoTool(store=self.todos)._run(title=item))
+            after = self._data_state()
+            # The claim checks read the model's text only: the lines code wrote ("no to-do was added") are facts.
+            checked = flag_unbacked_actions(flag_unbacked_claim(summary, changed=self.todos.changes != changes),
+                                            notes_changed=after.notes != before.notes)
+            claim_notes = checked[len(summary):].strip()
+            answer = "\n\n".join(part for part in (answer, extra, "\n".join(saved), claim_notes) if part)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    # --- cloud mode: one approved message to the cloud model (cloud_gateway.py) ---
+
+    def cloud_reply(self, message: str) -> Reply:
+        """The privacy gateway for one message: the checks, the person's approval of the exact text, then one
+        stateless request with no tools. A failure is reported as such: nothing falls back to the local model."""
+        self._timings, self._route, self._corrections, self._sources, self._context_facts = {}, "cloud", [], [], []
+        self._plan_offer = None  # a pending plan offer is withdrawn by any other message
+        started, result = time.monotonic(), None
+        try:
+            result = self._cloud(message)
+            return result
+        finally:
+            self._log_timings(time.monotonic() - started, result is not None and result.kind == "answer")
+
+    def cloud_verdict(self, message: str) -> Verdict:
+        """Whether the message may be offered for the cloud: cloud_gateway.check with what only this computer
+        knows (how the app would route it, and what the stores hold)."""
+        return check(message, self._private_context(message), handled_locally=self._handled_locally(message))
+
+    def _cloud(self, message: str) -> Reply:
+        provider = self.cloud
+        if provider is None:
+            return Reply("command", OFF_REPLY)
+        verdict = self.cloud_verdict(message)
+        if not verdict.allowed:
+            return Reply("command", kept_local_reply(verdict.reasons))
+        if not get_api_key(provider):
+            return Reply("error", f"{provider.api_key_env} is not set, so nothing was sent to {provider.name}. "
+                                  "To answer it here, send it again in Local mode.")
+        if not self.confirm(approval_question(message, provider.name, provider.model)):
+            return Reply("command", NOT_APPROVED_REPLY)
+        self.using_model = True
+        try:
+            with self._stage("model"):
+                result = single_request(provider, cloud_messages(message), CLOUD_MAX_TOKENS)
+        except Exception as exc:  # rate limit, timeout, rejected key, anything: reported, never retried elsewhere
+            return Reply("error", failed_reply(describe_error(exc, provider, self.secrets)))
+        finally:
+            self.using_model = False
+        if not result.text:
+            return Reply("error", failed_reply("the model returned an empty answer."))
+        answer = finalize_answer(result.text, RequestLog(request=message))  # links it gave are marked unverified
+        answer = flag_unbacked_actions(flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
+        answer = f"{answer}\n\n{answered_note(provider.name, provider.model)}"
+        _save_exchange(self.service, self.session_id, message, answer, self.secrets, self.write)  # kept locally only
+        return Reply("answer", answer)
+
+    def _handled_locally(self, message: str) -> bool:
+        """Whether this computer would answer it with its own commands or a route for the person's data."""
+        command = " ".join(message.lower().split())
+        return bool(command == "help" or command in EXIT_WORDS or _match_command(command, message, self.commands)
+                    or parse_remember_that(message) or about_kind(message) or parse_todo_request(message)
+                    or parse_note_request(message) or verification_request(message) or is_research_request(message)
+                    or is_planning_request(message) or parse_research_task(message))
+
+    def _private_context(self, message: str) -> PrivateContext:
+        """What the stores hold, for the overlap check, read locally. If they cannot be read, the message counts
+        as matching them: the check fails closed."""
+        texts: list[tuple[str, str]] = []
+        semantic = None
+        try:
+            texts += [("your to-dos", t.title) for t in self.todos.list(include_done=True)]
+            for name in self.notes.list():
+                texts.append(("your notes", f"{name.replace('-', ' ')}\n{self.notes.read(name)}"))
+            if self.service is not None:
+                texts += [("your saved memories", f.content) for f in self.service.backup.all_facts()]
+                texts += [("this chat", t.content) for t in self.service.recent_turns(50, session_id=self.session_id)]
+                if self.service.grounded_facts(message, 1):
+                    semantic = "your saved memories"
+        except Exception:
+            semantic = "your local data (it could not be checked)"
+        return PrivateContext(tuple(texts), semantic)
 
     def close(self) -> None:
         if self.service is not None:
@@ -446,7 +881,7 @@ def run_chat(
         return 1
     try:
         return chat_loop(session.ask, provider, read=read, write=write, secrets=session.secrets,
-                         commands=session.commands)
+                         commands=session.commands, cloud=session.cloud_reply)
     finally:
         session.close()
 

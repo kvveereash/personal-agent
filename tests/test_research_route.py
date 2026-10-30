@@ -285,13 +285,15 @@ def test_keep_alive_reaches_the_index_from_config(tmp_path):
     memory = dataclasses.replace(SETTINGS.memory, embedding_keep_alive="0")
     index = chat.default_index_factory(tmp_path, LOCAL, memory)
     assert index._embedder.keep_alive == "0"
-    assert load_settings(DEFAULT_CONFIG_PATH, env={}).memory.embedding_keep_alive == ""  # default unchanged
+    # the shipped setting: reloading the embedding model after a 5-minute pause cost 1.7-4.4 s (2026-10-28)
+    assert load_settings(DEFAULT_CONFIG_PATH, env={}).memory.embedding_keep_alive == "30m"
 
 
 @pytest.mark.parametrize("value", ['"forever"', '"5 minutes"', "true", "1.5", '"10d"', '"; rm"'])
 def test_invalid_keep_alive_is_rejected(tmp_path, value):
-    text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8").replace('embedding_keep_alive = ""',
+    text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8").replace('embedding_keep_alive = "30m"',
                                                                     f"embedding_keep_alive = {value}", 1)
+    assert text != DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
     path = tmp_path / "providers.toml"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match="embedding_keep_alive"):

@@ -376,23 +376,34 @@ def build_tools(
     request: str = "",
     research=None,
     research_log=None,
+    groups: frozenset[str] | None = None,
 ) -> list[BaseTool]:
     """Fresh tool instances for one request (CrewAI keeps per-instance usage counters).
 
     Memory tools are added only when a MemoryService is given; the chat leaves it out
     for remote models unless memory sharing is enabled. Web tools are added only with
     a ResearchSession and this request's RequestLog; their usage caps come from [web].
+    `groups` (routing.tool_groups) keeps only those groups' tools; None, or groups that
+    leave no tool at all, keep every tool.
     """
-    tools: list[BaseTool] = [
-        AddTodoTool(store=todos),
-        ListTodosTool(store=todos),
-        CompleteTodoTool(store=todos),
-        DeleteTodoTool(store=todos, confirm=confirm),
-        CreateNoteTool(store=notes),
-        ReadNoteTool(store=notes, log=research_log),
-        ListNotesTool(store=notes),
-    ]
-    if facts is not None:
+    def wanted(group: str) -> bool:
+        return groups is None or group in groups
+
+    tools: list[BaseTool] = []
+    if wanted("todos"):
+        tools += [
+            AddTodoTool(store=todos),
+            ListTodosTool(store=todos),
+            CompleteTodoTool(store=todos),
+            DeleteTodoTool(store=todos, confirm=confirm),
+        ]
+    if wanted("notes"):
+        tools += [
+            CreateNoteTool(store=notes),
+            ReadNoteTool(store=notes, log=research_log),
+            ListNotesTool(store=notes),
+        ]
+    if facts is not None and wanted("memory"):
         tools += [
             RememberFactTool(store=facts, request=request),
             SearchMemoryTool(store=facts, log=research_log),
@@ -400,6 +411,8 @@ def build_tools(
             UpdateMemoryTool(store=facts, confirm=confirm),
             ForgetMemoryTool(store=facts, confirm=confirm),
         ]
-    if research is not None and research_log is not None:
+    if research is not None and research_log is not None and wanted("web"):
         tools += build_research_tools(research, research_log)
+    if not tools and groups is not None:  # e.g. memory alone, with no memory service: the full set as before
+        return build_tools(todos, notes, confirm, facts, request, research, research_log)
     return tools

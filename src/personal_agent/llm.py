@@ -65,7 +65,12 @@ def build_crewai_llm(provider: ProviderConfig, env: Mapping[str, str] | None = N
     kwargs = {**connection_kwargs(provider, env), "max_retries": provider.max_retries}
     llm = LLM(**kwargs)
     if type(llm) is LLM:  # CrewAI fell back to LiteLLM (e.g. Groq); native clients need no fix
-        llm = _litellm_client_class()(**kwargs)
+        # LiteLLM 1.106.1 imports its MCP-gateway module on every completion that has tools, and that module needs
+        # mcp>=2.2, while CrewAI 1.15.28 pins mcp~=1.28.1: every tool call failed with "cannot import name
+        # 'CacheableResult' from 'mcp.types'" before anything was sent (live check with Groq, 2026-10-30).
+        # Personal Agent never uses LiteLLM's MCP gateway, so the handler is skipped; CrewAI passes this through
+        # to litellm.completion. Remove it once test_litellm_tool_call_without_skip_still_fails starts failing.
+        llm = _litellm_client_class()(**kwargs, _skip_mcp_handler=True)
     return llm
 
 
@@ -82,6 +87,13 @@ PING_MAX_TOKENS = 512  # room for reasoning models to think and still answer
 
 def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env: Mapping[str, str] | None = None) -> PingResult:
     """Send exactly one request, never retried: a diagnostic must not spend extra free quota."""
+    return single_request(provider, [{"role": "user", "content": prompt}], PING_MAX_TOKENS, env)
+
+
+def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: int,
+                   env: Mapping[str, str] | None = None) -> PingResult:
+    """Exactly these messages in one request, never retried, with no tools: ping, and the cloud gateway's only call
+    (cloud_gateway.py). Failures are ProviderUnavailable with a message that holds no key."""
     import litellm
 
     kwargs = connection_kwargs(provider, env)
@@ -89,10 +101,10 @@ def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env
     start = time.perf_counter()
     try:
         response = litellm.completion(
-            messages=[{"role": "user", "content": prompt}],
+            messages=messages,
             num_retries=0,
             max_retries=0,
-            max_tokens=PING_MAX_TOKENS,
+            max_tokens=max_tokens,
             **kwargs,
         )
     except litellm.RateLimitError as exc:
@@ -113,6 +125,35 @@ def ping(provider: ProviderConfig, prompt: str = "Reply with exactly: pong", env
         prompt_tokens=getattr(usage, "prompt_tokens", None),
         completion_tokens=getattr(usage, "completion_tokens", None),
     )
+
+
+KEEP_ALIVE_TIMEOUT_S = 60  # loading the model, if it was unloaded, can take ~15 s on a CPU
+
+
+def keep_model_loaded(provider: ProviderConfig) -> bool:
+    """Ask the local Ollama server to keep the chat model loaded for provider.keep_alive. Never raises.
+
+    The chat requests go through Ollama's OpenAI-compatible endpoint, which does not document a
+    keep_alive field, so after each one Ollama keeps the model for its default 5 minutes and then
+    unloads it; reloading qwen3.5:2b cost 8-14 s (2026-10-28). A request to Ollama's own
+    /api/generate with no prompt only loads the model and sets how long it stays: no text is
+    generated. Local providers only; True when Ollama accepted it.
+    """
+    if not provider.is_local or not provider.keep_alive or not provider.base_url:
+        return False
+    import json
+    import urllib.request
+
+    keep_alive = provider.keep_alive
+    body = {"model": provider.model, "keep_alive": int(keep_alive) if keep_alive.lstrip("-").isdigit() else keep_alive}
+    request = urllib.request.Request(provider.base_url.rstrip("/") + "/api/generate", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=KEEP_ALIVE_TIMEOUT_S) as response:
+            response.read()
+        return True
+    except Exception:  # best effort: a missing keep-alive only makes the next answer slower
+        return False
 
 
 def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int,

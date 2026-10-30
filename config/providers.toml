@@ -15,6 +15,10 @@ active = "ollama-local"
 fallback = "ollama-local"
 # Paid providers are refused unless this is true. Keep it false.
 allow_paid = false
+# Cloud mode (per message, opt-in): the remote provider one general, non-personal message may be sent to, after
+# the privacy check and your "yes". It gets only that message and a short generic instruction: no memories,
+# notes, to-dos, history, files or tools. "" turns cloud mode off. Chat still uses `active` (local) by default.
+cloud = "groq"
 
 [memory]
 # "crewai": CrewAI Memory (local semantic search) + SQLite backup in workspace/memory_backup.db
@@ -24,7 +28,8 @@ local_provider = "ollama-local"        # local model CrewAI Memory may use for a
 embedding_model = "mxbai-embed-large"  # never downloaded automatically: ollama pull mxbai-embed-large
 # How long Ollama keeps the embedding model in RAM after each memory lookup.
 # "" = Ollama's default (5m). "0" frees it immediately (it reloads for the next lookup).
-embedding_keep_alive = ""
+# 30m: after a pause of more than 5 minutes, reloading it cost 1.7-4.4 s (measured 2026-10-28).
+embedding_keep_alive = "30m"
 # false: CrewAI never asks a model to merge/update/delete similar memories (they are stored side by side)
 # true: CrewAI may use local_provider for that analysis (still local, but a 2B model may merge facts)
 allow_analysis = false
@@ -63,7 +68,7 @@ respect_robots_txt = true
 
 [providers.groq]
 kind = "groq"                      # LiteLLM prefix -> "groq/<model>"
-model = "openai/gpt-oss-120b"      # Groq production model (checked 2026-10-21)
+model = "qwen/qwen3.8-27b"         # on the account's model list, smoke-tested 2026-10-30 (was openai/gpt-oss-120b)
 hosting = "remote"
 cost = "free"                      # free plan, rate limited
 api_key_env = "GROQ_API_KEY"
@@ -85,7 +90,14 @@ kind = "ollama"
 model = "qwen3.5:2b"               # pulled on this laptop; supports tool calling
 hosting = "local"
 cost = "free"
-base_url = "http://localhost:11434"
+# The IPv4 loopback address, not "localhost": on Windows "localhost" resolves to ::1 first, Ollama listens
+# on 127.0.0.1 only, and each connection then waited ~2.0 s for the refused IPv6 attempt (measured
+# 2026-10-28: GET /api/tags median 2.079 s via localhost, 0.029 s via 127.0.0.1).
+base_url = "http://127.0.0.1:11434"
 reasoning_effort = "none"          # without this the 2B model "thinks" for 80s+ and replies empty
 timeout_s = 120                    # CPU inference is slow on first load
 max_retries = 0
+# How long Ollama keeps the chat model in RAM after each answer ("" = Ollama's default, 5m). After a pause
+# of more than 5 minutes, reloading qwen3.5:2b cost 8-14 s (measured 2026-10-28). Uses about 2.5 GB of RAM
+# while loaded; "0" unloads it after every answer.
+keep_alive = "30m"

@@ -1,0 +1,10 @@
+# Streamlit Community Cloud installs this file (it looks next to the entrypoint, demo/streamlit_app.py, first).
+# The same versions the private app is tested with (constraints.txt). Not yet installed on Community Cloud.
+crewai[litellm]==1.15.28
+crewai-core==1.15.28
+litellm==1.106.1
+mcp==1.28.1
+openai==2.54.0
+pydantic==2.12.5
+streamlit==1.66.1
+filelock==3.32.7

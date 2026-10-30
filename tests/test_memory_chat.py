@@ -221,7 +221,7 @@ def test_reindex_command(tmp_path):
 def test_memory_files_live_in_the_workspace(tmp_path):
     ws = tmp_path / "ws"
     run(ws, ["hi", "memory backup", "exit"])
-    assert sorted(p.name for p in ws.iterdir()) == ["backups", "memory_backup.db", "notes", "todos.db"]
+    assert sorted(p.name for p in ws.iterdir()) == ["backups", "logs", "memory_backup.db", "notes", "todos.db"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["ws"]
 
 

@@ -302,7 +302,8 @@ def test_the_limit_is_removed_even_when_the_run_fails(monkeypatch):
 
 
 def test_remote_reasoning_models_are_not_limited(monkeypatch):
-    # Groq's gpt-oss counts hidden reasoning against max_tokens; 350 could leave no answer at all.
+    # A remote reasoning model (such as Groq's gpt-oss) counts hidden reasoning against max_tokens; 350 could
+    # leave no answer at all.
     groq = load_settings(DEFAULT_CONFIG_PATH, env={}).providers["groq"]
     assistant = Assistant(groq, env={groq.api_key_env: "test-not-a-real-key"})  # nothing is sent
     seen = {}
@@ -327,7 +328,7 @@ def test_the_limit_reaches_the_request_sent_to_local_ollama():
     assistant.llm._client._client = httpx.Client(transport=httpx.MockTransport(handler))
     assert assistant.research("Research what Python is used for", []).startswith("Python is used")
     url, body = bodies[-1]
-    assert url == "http://localhost:11434/v1/chat/completions"
+    assert url == "http://127.0.0.1:11434/v1/chat/completions"
     assert body["max_tokens"] == RESEARCH_MAX_OUTPUT_TOKENS and body["reasoning_effort"] == "none"
     sent = len(bodies)
     assistant.ask("hello")  # the main assistant, on the same client, is not limited

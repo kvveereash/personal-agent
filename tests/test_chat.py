@@ -134,7 +134,7 @@ def test_timeout_message_names_the_limit():
     assert "OpenAI" not in out
 
 
-def test_rate_limit_message_says_no_retry():
+def test_rate_limit_message_says_to_wait():
     class RateLimitError(Exception):
         pass
 
@@ -142,8 +142,9 @@ def test_rate_limit_message_says_no_retry():
         raise RateLimitError("429")
 
     _, out = run(["hello", "exit"], limited, provider=GROQ)
-    assert "Not retrying" in out
-    assert "free quota" in out
+    # Groq allows 1 retry, and the agent's client used it (and CrewAI one more) before giving up: no "Not retrying"
+    assert "free quota reached (even after retrying). Wait a minute and try again." in out
+    assert "Not retrying" not in out
 
 
 def test_secrets_are_redacted_from_errors():

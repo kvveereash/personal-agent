@@ -441,6 +441,7 @@ def format_facts(facts: list[Fact]) -> str:
 class MemoryContext:
     recent_conversation: str = NONE
     memory_context: str = NONE
+    facts: tuple[Fact, ...] = ()  # the saved facts in memory_context, for the UI's context cards
 
 
 def fit_context(turns: list[Turn], facts: list[Fact], max_chars: int) -> MemoryContext:
@@ -464,4 +465,5 @@ def fit_context(turns: list[Turn], facts: list[Fact], max_chars: int) -> MemoryC
         kept_pairs.insert(0, pair)
         used += cost
     kept_turns = [t for pair in kept_pairs for t in pair]
-    return MemoryContext(recent_conversation=format_history(kept_turns), memory_context=format_facts(kept_facts))
+    return MemoryContext(recent_conversation=format_history(kept_turns), memory_context=format_facts(kept_facts),
+                         facts=tuple(kept_facts))

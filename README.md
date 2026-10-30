@@ -73,10 +73,16 @@ paid providers are blocked.
 In the chat, type a request and press Enter. Type `help` for examples and commands, `exit` or `quit` to leave.
 
 On the local model, small talk and general questions ("hi", "who are you?", "what is a black hole?") take a
-fast route: a short prompt without the tool definitions, so the model starts writing after a few seconds
-instead of reading for about 40. That route cannot use tools: anything that mentions your to-dos, notes,
-memories or yourself, or current or online information, goes to the full agent as before. The web UI shows
-the fast route's reply as it is written.
+fast route: a short prompt without the tool definitions, so the model has far less to read than on the full
+agent (see [Response times](#response-times) for what that means on a CPU). That route cannot use tools: anything that mentions your to-dos, notes,
+memories or yourself, or current or online information, goes to the full agent as before. One exception: a
+plain statement about how you are, such as `I'm tired` or `I had a long day`, takes the fast route as long
+as it asks for nothing. The web UI shows the fast route's reply as it is written.
+
+When you ask for a number of sentences ("in one sentence, what is DNA?"), the request is repeated to the model
+as an exact count, and a plain-prose answer with more sentences than asked is cut to the first ones. Answers
+with lists, headings or code, and requests that also ask for a list, examples or a range ("at least three
+sentences"), are left as written. Sentences are found by a rule, not a parser (see Known limitations).
 
 "Who are you?" and "What can you do?" (and close variants) get a fixed answer, with no model call, that
 lists only what Personal Agent implements and says what is switched off (for example web search without a
@@ -85,8 +91,19 @@ contact).
 ### To-dos and notes
 
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
+- Plain add, list and complete requests (`add a to-do called ...`, `show all my to-dos`, `complete the ...
+  to-do`, `mark #2 as done`) are carried out directly, with no model call, so they answer at once.
+  Completing by name needs the exact title; otherwise nothing changes and you are told why.
+- Deleting one to-do by number (`delete #3`, `remove to-do 3`) is also handled directly: it names the to-do,
+  asks you to confirm, and deletes only if you do. A missing number, `#0`, or several numbers in one request
+  (`delete #3 and #4`) change nothing and say why. Nothing is left waiting for a later "yes".
+- Other wordings (deleting by name, several actions in one message) go to the model.
+- If a model's reply says a to-do was added, completed or deleted when nothing changed, a note says so.
 - `save a note called ideas: ...`, `read note ideas`, and listing your notes. Notes are Markdown files;
   an existing note is never overwritten.
+- Plain note requests (`save a note called NAME: TEXT`, `create a note called NAME: TEXT`, `read note NAME`,
+  `list my notes`) are carried out directly, with no model call. A save with no name or no text asks for
+  it and saves nothing. Other wordings (`summarise my notes`) go to the model.
 - Deleting asks you first: only typing `yes` (or `y`) deletes. The model can never confirm for you.
 
 ### Memory
@@ -126,6 +143,51 @@ reader. It gets no memories or conversation history. Other requests can also use
 - Answers end with "Sources checked". Links the tools never returned are marked `[unverified link]`.
   Quotations are compared with the retrieved text and marked when they fail: `[unverified quote]`,
   `[quote not on the cited page]`, `[quote only in a search snippet]` or `[quote not checked]`.
+- Asking for articles, sources, reviews, studies or papers on a topic ("find reviews of the Pixel 9 and add the
+  pros to my to-dos", "what are good sources on intermittent fasting? add them to my notes", "compare the best
+  budget laptops and note the winner"), on the local model, runs the research in code: the app searches and
+  reads the top result itself, then the model gets one call with no tools and only that page's text. The
+  result is saved as a note (`research-<topic>`, never overwriting one) or as up to 5 to-dos when you ask.
+  Search results that were not read are listed apart from the page that was. With nothing found or no page
+  readable, the reply says so and nothing is saved; with web research off, nothing is looked up or saved.
+  Names and numbers in the answer that are not in the page are listed in a caution note, and a list item
+  with one is not saved as a to-do.
+- An answer that names sources or says it searched when no search ran (on any route) gets a note saying no
+  web search was made. If the research agent answers without searching, the app searches and reads instead.
+
+### Cloud mode (optional, one message at a time)
+
+Everything runs on the local model by default. For a general question you may send one message to the cloud
+model (`cloud = "groq"` under `[settings]`, `GROQ_API_KEY` in `.env`): in the web UI choose **Cloud** above the
+message box (it goes back to **Local (private)** after each message), or in the command line type
+`/cloud <message>`.
+
+- A privacy check runs first, on this computer. The message stays local when the app would handle it as a command
+  or a request about your data; when it is about you ("my", "me", "I'm ..."); when it names your to-dos, notes,
+  memory or files; when it holds an email address, phone or account number, link, file path or credential; when
+  it depends on earlier messages; or when it matches something actually stored here (a name or number from your
+  to-dos, notes, saved memories or this chat, a phrase from them, or a saved memory the local semantic index
+  finds close to it). The reply says why and that nothing was sent. When in doubt, it stays local.
+- Then you see the exact text and must answer yes. Anything else sends nothing.
+- The cloud request is exactly this, and nothing else: the model name, `max_tokens` 600, no retries, and two
+  messages. No tools, no history, no memories, no file or workspace paths:
+  ```json
+  [{"role": "system", "content": "You are a helpful general-knowledge assistant. Answer the message directly and concisely. You have no tools, files, memory or earlier messages, so never say that you saved, remembered, looked up, sent or scheduled anything."},
+   {"role": "user", "content": "<your approved message>"}]
+  ```
+- If the cloud request fails (rate limit, timeout, rejected key), the reply says so; it is never answered locally
+  behind your back. In the web UI, **Answer on this computer** sends the same message to the local model.
+- The answer is labelled as coming from the cloud, links in it are marked `[unverified link]`, and the exchange
+  is kept in your local history only. Turn cloud mode off with `cloud = ""`.
+
+### Public demo (staging, separate from this app)
+
+`demo/streamlit_app.py` is a separate page for a hosted demo on Streamlit Community Cloud: Groq
+(`qwen/qwen3.8-27b`) through the `GROQ_DEMO_API_KEY` secret only, made-up to-dos and notes in a fresh copy per
+visitor (with a reset button), and no memory, web research, `.env` or `workspace/`. Messages are limited per
+session, per day and at the same time, and refused when the limits cannot be checked. It is not deployed. See
+[docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the boundaries, the deployment steps and why
+its daily limit is not durable on that host.
 
 ### Web UI (optional)
 
@@ -139,13 +201,35 @@ Open <http://127.0.0.1:8501> in your browser. **To stop it, press Ctrl+C in that
 browser tab does not stop it.
 
 - Every message goes through the same code as the command-line chat: commands such as `help` and
-  `memory status`, to-dos, notes, memory, and web research with its "Sources checked" list. Verification
+  `memory status`, to-dos, notes, memory, and web research with its "Sources checked" list, shown as context
+  cards for the pages the research tools really read: the page title and how much text was fetched, the start
+  of the page, and a chip for the site that opens it. When saved memories were given to the model for an
+  answer, "Saved memories used" shows them the same way (the fact, its number and category). Verification
   markers are summarised under the answer.
-- While a request runs, the page shows how long it has taken and what it is doing (for example the web
-  search it ran); the input is disabled until the answer arrives. Each model call keeps its 120-second limit.
-- Deleting, forgetting, restoring and clearing history ask you in the page (Yes / No). Nothing changes unless
-  you click Yes; no answer within 5 minutes counts as No. The model can never confirm.
-- The sidebar shows whether the local model is ready (the `doctor` checks, without keys or your contact).
+- On the fast route the reply appears as it is written: each new word resolves out of a blur, with a thin
+  caret where the model is writing. The finished reply is then shown with its formatting.
+- Under each reply, small chips say how it was made (handled by code, the local model, the planner, the
+  agent with tools, or web research), **"Checked by code"** when the app had to correct the model's words
+  (hover it to see what changed), and how long it took.
+- While a request runs, the page shows how long it has taken and what it is doing, with moving dots while the
+  model has not written its first word. During web research each step is a task row: a check, what was done
+  (the search it ran, the page it read), a "Done" pill, and a spinning mark on the current step. The input is
+  disabled until the answer arrives. Each model call keeps its 120-second limit.
+- Deleting, forgetting, restoring and clearing history ask you in the page, on a "Needs your OK" card
+  (Yes / No). Nothing changes unless you click Yes; no answer within 5 minutes counts as No. The model can
+  never confirm.
+- The sidebar has **New chat** (a fresh chat; the one before it is kept, and saved memories, notes, to-dos
+  and history stay), the shortcuts (Help, Memory status, Memory backups), and **Chats**: every chat of this
+  browser tab, named by its first question, newest first, with the open one highlighted. Click a chat to open
+  it again as it was; search finds chats by anything said in them. A highlight glides to the row under the
+  pointer. The chats live in the browser tab: closing or reloading the tab starts afresh (saved memories and
+  conversation history are kept on disk as before).
+- The reply chips, loading state, streaming text, task rows, approval card, context cards and the sidebar
+  follow component ideas from
+  [Beautiful UI](https://www.beautifului.dev/) (MIT), redrawn in this app's own style with Streamlit and CSS.
+- At the foot of the sidebar, one line says whether the local model is ready (the `doctor` checks, without
+  keys or your contact); problems are shown in full. "Settings and help" folds away the model, "Check again",
+  the session notes and how to stop the UI.
 - The page listens on 127.0.0.1 only, so it is not reachable from other computers, and refuses to run if
   Streamlit was started on a network address. Streamlit's usage statistics are turned off.
 - Each browser tab is its own chat: the conversation on screen is not shared between tabs. Saved memories
@@ -160,7 +244,10 @@ browser tab does not stop it.
 `qwen3.5:4b` is an optional alternative for research quality (web research was validated live only with
 it); it needs more memory and answers more slowly. To use it, change `model` under
 `[providers.ollama-local]`. Each model call has a 120-second limit (`timeout_s`) and is never retried
-on the local model (`max_retries = 0`).
+on the local model (`max_retries = 0`). The local chat model and the embedding model stay loaded for 30
+minutes after use (`keep_alive` and `embedding_keep_alive`), so the first answer after a pause doesn't wait
+8-14 s for a reload; the chat model then uses about 2.5 GB of RAM. Set them to `""` for Ollama's 5-minute
+default, or `"0"` to free the memory after every answer.
 
 ## Your data
 
@@ -173,6 +260,7 @@ Everything is stored locally in `workspace/` (git-ignored):
 | `workspace/memory_backup.db` | saved facts and conversation history; the source of truth for memory |
 | `workspace/crewai_memory/` | semantic search index, rebuilt from the backup by `memory reindex` |
 | `workspace/backups/` | copies made by `memory backup` |
+| `workspace/logs/timings.jsonl` | how long each request took, per stage (route, memory lookup, model call); never the request or the answer |
 
 `memory backup` covers memory only. To back up everything, copy the whole `workspace/` folder while the
 chat is closed.
@@ -181,7 +269,7 @@ chat is closed.
 
 | Message | What to do |
 |---|---|
-| `Ollama is not reachable at http://localhost:11434. Start it with: ollama serve` | Start the Ollama app or run `ollama serve`. |
+| `Ollama is not reachable at http://127.0.0.1:11434. Start it with: ollama serve` | Start the Ollama app or run `ollama serve`. |
 | `Model '...' is not pulled. Run: ollama pull ...` | Run the `ollama pull` command it shows. |
 | `Memory: on - semantic search OFF: ...` | Usually the embedding model is missing: `ollama pull mxbai-embed-large`. Memory still works, with keyword search. |
 | `warning> Memory disabled: ...` | `workspace/memory_backup.db` could not be opened; the chat works without memory (and without the memory commands). With the chat closed, keep the damaged file aside and copy one from `workspace/backups/` in its place. |
@@ -218,6 +306,53 @@ $env:RUN_LIVE_WEB="1"; $env:PERSONAL_AGENT_WEB_CONTACT="you@example.com"
 .\.venv\Scripts\python.exe -m pytest tests/test_web_live.py -v            # a few real read-only web requests
 ```
 
+### Live evaluation
+
+A separate, opt-in evaluation measures how the local model behaves on 30 fixed cases (routing, planning,
+memory, instruction following and honesty), through the real chat path:
+
+```powershell
+.\.venv\Scripts\python.exe -m personal_agent eval --dry-run --max-cases 30   # list the cases; sends nothing
+.\.venv\Scripts\python.exe -m personal_agent eval --max-cases 5              # run 5 cases on the local model
+```
+
+- **Isolation:** each case runs in a temporary workspace that is deleted afterwards, so your `workspace/` is
+  never used.
+- **Local only:** web research is off and only local connections are allowed. Any provider that is not local
+  is refused.
+- **Output:** a JSON line per turn (input, criteria with pass/fail and reasons, answer, latency by stage),
+  plus a Markdown report, in `evals/results/`.
+
+See [evals/README.md](evals/README.md) for the cases, the criteria and a sample report.
+
+## Response times
+
+Measured on this laptop (CPU only, no GPU) with the shipped configuration (`qwen3.5:2b`, model kept loaded),
+in October 2026: wall-clock time per request, from the app's own timings. **The samples are small**, so treat
+these as indications for this machine and configuration, not as benchmarks. Other hardware, a cold model
+or a longer conversation will differ.
+
+| Route | What takes it | Requests measured | Median | Slowest |
+|---|---|---|---|---|
+| Code only | `remember that`, "who are you?", plain to-do and note commands, a plan with every duration given | 4 | about 0 s | 0.2 s |
+| Fast route | small talk and general questions | 8 | 17.3 s | 47.9 s |
+| Planner (model) | a daily plan the code cannot build on its own | 4 | 27.4 s | 35.7 s |
+| Full agent | anything that needs tools, memory or your data | 5 | 78.5 s | 89.6 s |
+
+On this machine a model answer takes tens of seconds, and a full-agent answer often more than a minute.
+Each model call stops at the 120-second limit (`timeout_s`). Web research is slower still (see Known
+limitations).
+
+Where the time goes (Ollama's own log, 2026-10-29): almost all of it is the model reading its prompt, at
+about 25-40 tokens per second. `qwen3.5:2b` is a hybrid model, so Ollama re-reads the whole prompt on every
+request instead of reusing the part it read last time. The full agent's prompt was about 2,070 tokens with
+its 12 tools, which took 56-80 s of a 58-83 s request; generating the reply took 2-3 s. The full agent is
+therefore offered only the tool groups a request names (to-dos, notes or memory), and every tool when it names
+none. The web tools come with them when the request asks for current or online information or for research
+(articles, sources, reviews, comparisons, "the best ..."), and a request to find something that may be on the
+web or in your data gets every tool. An answer that says it searched when no search was made gets a note. That cut the prompt by 17-36% on such requests (2,112 to 1,361 tokens for a to-do request, 2,065 to
+1,486 for a question about you); requests that name no group are unchanged.
+
 ## Known limitations
 
 - Web research on a CPU is slow: a research request takes about three minutes with `qwen3.5:4b`, and the
@@ -229,7 +364,19 @@ $env:RUN_LIVE_WEB="1"; $env:PERSONAL_AGENT_WEB_CONTACT="you@example.com"
 - The quotation check does not check single-quoted text, and can flag a quotation of a page title, of
   your own words when a link directly follows it, or of text the assistant did not read in that request.
   Links written as `www.example.org` (without `https://`) are not checked.
+- Research run in code reads one page: the top result of a Wikipedia search, which can be a poor match (for
+  "budget laptops" it was the MultiMediaCard article) and has few reviews or rankings. The page check covers
+  names and numbers inside sentences, not a name that starts a sentence or a paraphrase, and the model may
+  list what you did not ask for (cons for "pros").
 - To-dos and notes cannot be edited in place, and notes cannot be deleted from the chat.
+- The daily planner checks the model's plan with rules: a task counts as present when at least half its key
+  words appear, and "must-do" and "optional" are read from each task's line or the heading above it. When a
+  plan drops your must-do label, a note restores it; when it leaves out half your tasks or more, or lists more
+  unrelated activities than tasks, it is replaced by your own tasks with only what you said about each, and no
+  times. A plan that renames tasks beyond recognition is treated as leaving them out.
+- Sentence counts use a rule: a full stop after a listed abbreviation ("e.g.", "Dr."), an initial or "U.S." is
+  not an end, and an unlisted one before a capital ("Gen. Smith") is. So an exact count is occasionally off by
+  one, and the trim can cut an answer at such a stop.
 - The setup commands are for Windows PowerShell only.
 
 ## Layout
@@ -250,8 +397,11 @@ src/personal_agent/
   memory.py, memory_service.py, semantic.py, memory_answers.py   memory
   web.py, search.py, research.py   read-only web client, search, evidence selection, citation checks
   doctor.py                    the setup report
+  evals.py                     the opt-in live evaluation runner (python -m personal_agent eval)
+  style.py                     the rule-based style check shared by the tests and the evaluation
   ui/                          optional web UI: app.py (Streamlit page), worker.py (chat thread), launch.py
 tests/                         offline tests (and opt-in live tests)
+evals/                         live evaluation cases (cases.json) and how to run them
 ```
 
 ## License

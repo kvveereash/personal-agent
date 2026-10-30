@@ -67,10 +67,19 @@ def about_reply(kind: str, status: Status) -> str:
         "- **To-dos:** add, list, complete and delete to-dos. Deleting asks you to confirm first.",
         "- **Notes:** create, read and list notes. An existing note is never overwritten, and notes can't be "
         "edited or deleted from the chat.",
+        _planning_line(status),
         _memory_line(status),
         _research_line(status),
         CANNOT + " Type `help` for examples.",
     ])
+
+
+def _planning_line(status: Status) -> str:
+    if not status.local:
+        return "- **Daily planning:** only with the local model."
+    return ("- **Daily planning:** say \"plan my day: ...\" with your tasks (or just \"plan my day\" to use your "
+            "open to-dos) and I suggest an order of work. A plan changes nothing; I add the tasks to your "
+            "to-dos only if you say yes.")
 
 
 def _memory_line(status: Status) -> str:

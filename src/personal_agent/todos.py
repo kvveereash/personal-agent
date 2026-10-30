@@ -67,8 +67,9 @@ def _now() -> str:
 class TodoStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
+        self.changes = 0  # items added, completed or deleted through this store (see todo_commands.py)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:  # `with conn` alone commits but leaves the file open
             conn.execute(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
@@ -91,6 +92,7 @@ class TodoStore:
             "INSERT INTO todos (title, created_at) VALUES (?, ?) RETURNING *",
             (title, _now()),
         )
+        self.changes += 1
         return self._to_todo(rows[0])
 
     def get(self, todo_id: int) -> Todo:
@@ -115,10 +117,12 @@ class TodoStore:
             "UPDATE todos SET done = 1, completed_at = ? WHERE id = ? RETURNING *",
             (_now(), todo.id),
         )
+        self.changes += 1
         return self._to_todo(rows[0])
 
     def delete(self, todo_id: int) -> Todo:
         """Delete without asking. Callers that act for a user must confirm first (see tools.py)."""
         todo = self.get(todo_id)
         self._run("DELETE FROM todos WHERE id = ?", (todo.id,))
+        self.changes += 1
         return todo

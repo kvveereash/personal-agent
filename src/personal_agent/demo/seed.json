@@ -1,0 +1,13 @@
+{
+  "about": "Made-up demo data: every visitor gets a fresh copy. Nothing here is about a real person.",
+  "todos": [
+    {"title": "Water the office plants", "done": false},
+    {"title": "Book a meeting room for the Friday demo", "done": false},
+    {"title": "Read chapter 3 of the onboarding guide", "done": false},
+    {"title": "Order more printer paper", "done": true}
+  ],
+  "notes": [
+    {"name": "trip ideas", "content": "Weekend trip ideas:\n- A lakeside cabin with a reading corner\n- A train ride through the hills\n- A food market tour in the old town"},
+    {"name": "book club", "content": "Book club picks this season: The Lantern Keeper (fiction), Small Gardens (non-fiction). Next meeting: first Monday of the month."}
+  ]
+}

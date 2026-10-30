@@ -40,6 +40,7 @@ class ProviderConfig:
     base_url: str | None = None
     api_key_env: str | None = None
     reasoning_effort: str | None = None  # "none" turns off thinking on reasoning models
+    keep_alive: str = ""  # local only: how long Ollama keeps the model loaded after a request ("" = its default)
 
     @property
     def litellm_model(self) -> str:
@@ -123,6 +124,9 @@ class Settings:
     allow_paid: bool
     memory: MemorySettings = MemorySettings()
     web: WebSettings = WebSettings()
+    # The remote model one message may be sent to, with the person's approval each time (cloud_gateway.py).
+    # None: cloud mode is off. Never the default for chat: `active` stays the local model.
+    cloud: ProviderConfig | None = None
 
 
 def get_api_key(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -156,6 +160,7 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         base_url=raw.get("base_url"),
         api_key_env=raw.get("api_key_env"),
         reasoning_effort=raw.get("reasoning_effort"),
+        keep_alive=_keep_alive(raw.get("keep_alive", ""), f"Provider '{name}': keep_alive"),
     )
 
     if provider.kind not in SUPPORTED_KINDS:
@@ -173,6 +178,8 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         raise ConfigError(f"Provider '{name}' is remote and needs 'api_key_env'.")
     if provider.hosting == "local" and not provider.base_url:
         raise ConfigError(f"Provider '{name}' is local and needs 'base_url'.")
+    if provider.keep_alive and provider.hosting != "local":
+        raise ConfigError(f"Provider '{name}': keep_alive only applies to a local Ollama provider.")
     if not 0 < provider.timeout_s <= MAX_TIMEOUT_S:
         raise ConfigError(f"Provider '{name}': timeout_s must be between 0 and {MAX_TIMEOUT_S}.")
     if not 0 <= provider.max_retries <= MAX_RETRIES_CAP:
@@ -182,13 +189,13 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
     return provider
 
 
-def _keep_alive(value: object) -> str:
+def _keep_alive(value: object, field: str = "[memory] embedding_keep_alive") -> str:
     """Ollama keep_alive: a duration such as "30s"/"5m"/"1h", seconds, "0" (unload) or -1 (stay)."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
-        raise ConfigError('[memory] embedding_keep_alive must be "" or a duration such as "0", "30s" or "5m".')
+        raise ConfigError(f'{field} must be "" or a duration such as "0", "30s" or "5m".')
     value = str(value).strip()
     if value and not re.fullmatch(r"-?\d{1,6}(?:s|m|h)?", value):
-        raise ConfigError('[memory] embedding_keep_alive must be "" or a duration such as "0", "30s" or "5m".')
+        raise ConfigError(f'{field} must be "" or a duration such as "0", "30s" or "5m".')
     return value
 
 
@@ -338,6 +345,15 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         if not fallback.is_local or fallback.cost != "free":
             raise ConfigError("The fallback provider must be local and free.")
 
+    cloud = None
+    cloud_name = settings.get("cloud", "")
+    if cloud_name:
+        if not isinstance(cloud_name, str) or cloud_name not in providers:
+            raise ConfigError(f"Cloud provider '{cloud_name}' is not defined.")
+        cloud = providers[cloud_name]
+        if cloud.is_local:
+            raise ConfigError("The cloud provider must be a remote provider ([settings] cloud).")
+
     return Settings(
         active=providers[active_name],
         fallback=fallback,
@@ -345,4 +361,5 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         allow_paid=allow_paid,
         memory=_parse_memory(data.get("memory", {}), providers, fallback),
         web=_parse_web(data.get("web", {}), env),
+        cloud=cloud,
     )

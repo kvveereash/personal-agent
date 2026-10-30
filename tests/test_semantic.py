@@ -262,8 +262,8 @@ def test_default_index_uses_local_provider_and_embedder(tmp_path):
     idx = default_index_factory(tmp_path, local, settings.memory)
     assert idx.allow_analysis is False
     assert isinstance(idx._embedder, OllamaEmbedder)
-    assert (idx._embedder.base_url, idx._embedder.model) == ("http://localhost:11434", "mxbai-embed-large")
+    assert (idx._embedder.base_url, idx._embedder.model) == ("http://127.0.0.1:11434", "mxbai-embed-large")
     llm = idx._llm_factory()
     assert type(llm).__name__ == "OpenAICompatibleCompletion"  # CrewAI's local Ollama client
-    assert llm.model == local.model and llm.base_url.startswith("http://localhost:11434")
+    assert llm.model == local.model and llm.base_url.startswith("http://127.0.0.1:11434")
     assert idx._memory is None  # nothing opened until first use
