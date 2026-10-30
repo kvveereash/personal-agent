@@ -15,7 +15,7 @@ from memfakes import FakeIndex
 import personal_agent.agent as agent
 import personal_agent.chat as chat
 import personal_agent.llm as llm
-from personal_agent.config import ConfigError, DEFAULT_CONFIG_PATH, load_settings
+from personal_agent.config import DEFAULT_CONFIG_PATH, load_settings
 from personal_agent.routing import CHAT_MAX_TURNS, is_chat_request
 
 FAKE_KEY = "gsk_FAKE_ROUTE_SECRET_1234567890"
@@ -137,12 +137,30 @@ def test_stream_reply_stops_at_the_providers_time_limit(monkeypatch):
     assert "no answer within 120s" in chat.describe_error(caught.value, LOCAL)
 
 
-def test_stream_reply_refuses_remote_providers(monkeypatch):
+def test_a_remote_stream_sends_only_the_messages_and_no_tools(monkeypatch):
+    """Streaming to a remote provider exists for the public demo only (ChatSession.chat_on_remote); it never uses
+    the local Ollama client, and it sends exactly the given messages, with no tools and no retries."""
+    import litellm
     import openai
 
-    monkeypatch.setattr(openai, "OpenAI", lambda **k: pytest.fail("no client for a remote provider"))
-    with pytest.raises(ConfigError, match="only runs on the local model"):
-        llm.stream_reply(GROQ, [], 300)
+    monkeypatch.setattr(openai, "OpenAI", lambda **k: pytest.fail("no Ollama client for a remote provider"))
+    sent = []
+
+    def chunk(text):
+        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+
+    monkeypatch.setattr(litellm, "completion", lambda **k: sent.append(k) or iter([chunk("Hi "), chunk("there.")]))
+    seen = []
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
+    assert llm.stream_reply(GROQ, messages, 300, on_text=seen.append, env={"GROQ_API_KEY": FAKE_KEY}) == "Hi there."
+    assert seen == ["Hi ", "Hi there."]
+    [request] = sent
+    assert request["messages"] == messages and request["stream"] is True and "tools" not in request
+    assert request["num_retries"] == 0 and request["max_retries"] == 0 and request["max_tokens"] == 300
+
+
+def test_a_private_session_keeps_the_chat_route_local(tmp_path):
+    assert session(tmp_path, GROQ).chat_on_remote is False
 
 
 # --- ChatSession routing --------------------------------------------------------------------------------

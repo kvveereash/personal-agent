@@ -158,13 +158,14 @@ def keep_model_loaded(provider: ProviderConfig) -> bool:
 
 def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int,
                  on_text: Callable[[str], None] | None = None, env: Mapping[str, str] | None = None) -> str:
-    """One streamed chat request to the local Ollama server, without tools, never retried.
+    """One streamed chat request, without tools, never retried: to the local Ollama server, or (the public
+    demo's chat route only) to a remote provider through LiteLLM.
 
     Calls on_text with the text so far as it arrives and returns the whole text. Used by the
     fast chat route; the provider's timeout_s bounds the whole request, not each chunk.
     """
     if not provider.is_local:
-        raise ConfigError(f"{provider.name}: the fast chat route only runs on the local model.")
+        return _stream_remote(provider, messages, max_tokens, on_text, env)
     import openai
 
     client = openai.OpenAI(base_url=provider.base_url.rstrip("/") + "/v1", api_key="ollama",
@@ -185,4 +186,27 @@ def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int
                     on_text("".join(parts))
     finally:
         stream.close()
+    return "".join(parts)
+
+
+def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: int,
+                   on_text: Callable[[str], None] | None, env: Mapping[str, str] | None) -> str:
+    """The same streamed request to a remote provider (Groq in the public demo): exactly these messages, no
+    tools, no retries; the key comes from the provider's own variable (connection_kwargs)."""
+    import litellm
+
+    kwargs = connection_kwargs(provider, env)
+    kwargs["api_base"] = kwargs.pop("base_url", None)
+    deadline = time.monotonic() + provider.timeout_s
+    parts: list[str] = []
+    stream = litellm.completion(messages=messages, max_tokens=max_tokens, stream=True, num_retries=0,
+                                max_retries=0, **kwargs)
+    for chunk in stream:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timed out)")
+        delta = chunk.choices[0].delta.content if chunk.choices else None
+        if delta:
+            parts.append(delta)
+            if on_text is not None:
+                on_text("".join(parts))
     return "".join(parts)

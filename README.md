@@ -182,9 +182,10 @@ message box (it goes back to **Local (private)** after each message), or in the 
 
 ### Public demo (staging, separate from this app)
 
-`demo/streamlit_app.py` is a separate page for a hosted demo on Streamlit Community Cloud: Groq
-(`qwen/qwen3.8-27b`) through the `GROQ_DEMO_API_KEY` secret only, made-up to-dos and notes in a fresh copy per
-visitor (with a reset button), and no memory, web research, `.env` or `workspace/`. Messages are limited per
+`demo/streamlit_app.py` is a separate entry point for a hosted demo on Streamlit Community Cloud, with the same
+page design as this app (`ui/page.py`, shared by both): Groq (`qwen/qwen3.8-27b`) through the `GROQ_DEMO_API_KEY`
+secret only, plain questions streamed, made-up to-dos and notes in a fresh copy per visitor (with a reset
+button), and no memory, web research, `.env` or `workspace/`. Messages are limited per
 session, per day and at the same time, and refused when the limits cannot be checked. It is not deployed. See
 [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the boundaries, the deployment steps and why
 its daily limit is not durable on that host.

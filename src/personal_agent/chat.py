@@ -378,6 +378,9 @@ class ChatSession:
         # The remote model one approved message may go to (cloud_gateway.py); None when cloud mode is off. Never
         # used unless the person chooses it for a message.
         self.cloud = settings.cloud
+        # The fast chat route (small talk and general questions, no tools) runs on the local model only, unless a
+        # session with nothing private in it allows it remotely: the public demo (demo/session.py).
+        self.chat_on_remote = False
         self.write = write
         self.confirm = confirm  # asked before anything is deleted: by the agent's tools and by "delete #N"
         self.todos = todos = TodoStore(workspace / "todos.db")
@@ -542,7 +545,7 @@ class ChatSession:
                 _save_exchange(service, self.session_id, request, direct, self.secrets, write)
                 return direct
         chat = getattr(self.assistant, "chat", None)
-        if chat is not None and self.provider.is_local and is_chat_request(request):
+        if chat is not None and (self.provider.is_local or self.chat_on_remote) and is_chat_request(request):
             with self._model_call("chat"):
                 return self._chat_answer(request, chat, on_text)
         context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)

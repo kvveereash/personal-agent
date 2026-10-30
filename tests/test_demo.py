@@ -442,3 +442,144 @@ def test_crewai_still_retries_rate_limits_outside_the_demo():
     with pytest.raises(litellm.RateLimitError):
         run_with_rate_limit_retry(limited, sleep=lambda _s: None)
     assert len(calls) == 3
+
+
+# --- the demo page is the private app's page (ui/page.py) with the demo's profile ---------------------------
+
+def _all_text(at) -> str:
+    return " ".join(str(e.value) for kind in ("markdown", "caption", "info", "error", "warning", "success", "title",
+                                              "header") for e in getattr(at, kind))
+
+
+def _send(at, text):
+    at.chat_input[0].set_value(text).run()
+    _wait_idle(at)
+
+
+def test_the_demo_has_the_private_apps_layout_and_only_its_own_features(page, env):
+    at = page()
+    _wait_idle(at)
+    text = _all_text(at)
+    assert at.title[0].value == "Welcome to Personal Agent" and "Personal Agent" in at.sidebar.header[0].value
+    assert "Qwen 3.8 27B \u00b7 Cloud" in text and "Cloud model ready" in text
+    assert "Demo mode: made-up data" in text
+    keys = {b.key for b in at.button} | {b.key for b in at.sidebar.button}
+    assert {"nav_new", "nav_help", "chats_toggle", "chats_search", "help", "demo_reset",
+            "card_todo", "card_list", "card_note", "card_ask"} <= keys
+    # nothing that does not work here
+    assert not keys & {"nav_status", "nav_backups", "card_research", "card_remember", "health_refresh"}
+    assert len(at.segmented_control) == 0  # no Local/Cloud switch: everything runs in the cloud
+    assert "Local model ready" not in text and "on this computer" not in text
+
+
+def test_a_card_fills_the_message_box_and_help_lists_only_what_works(page, env):
+    at = page()
+    _wait_idle(at)
+    at.button(key="card_list").click().run()
+    assert at.chat_input[0].value == "Show my to-dos"
+    at.button(key="help").click().run()
+    _wait_idle(at)
+    help_text = _all_text(at)
+    assert "show my to-dos" in help_text and "read note trip ideas" in help_text
+    assert "memory, web research and your own files are switched off" in help_text
+    assert "memory status" not in help_text and "forget memory" not in help_text
+    assert at.session_state["quota"].used == 0  # help is free
+
+
+def test_new_chat_keeps_the_visitors_data_and_lists_the_old_chat(page, env):
+    at = page()
+    _wait_idle(at)
+    _send(at, "add a to-do called bring the snacks")
+    box = at.session_state["sandbox"]
+    at.sidebar.button(key="nav_new").click().run()
+    _wait_idle(at)
+    assert at.session_state["sandbox"] == box and at.session_state["chat_id"] == 2
+    assert any("bring the snacks" in b.label for b in at.sidebar.button if (b.key or "").startswith("chatrow_btn"))
+    _send(at, "show my to-dos")
+    assert any("bring the snacks" in m.value for m in at.markdown)
+
+
+def test_plain_questions_stream_from_groq_with_the_demo_prompt_and_no_tools(page, env, monkeypatch):
+    from types import SimpleNamespace
+
+    from personal_agent.demo.session import DEMO_CHAT_PROMPT
+
+    gate = threading.Event()
+    streamed = []
+
+    def chunk(text):
+        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
+
+    def fake_stream(**kwargs):
+        streamed.append(kwargs)
+        yield chunk("Octopuses have ")
+        gate.wait(10)  # the page draws the partial reply while it waits
+        yield chunk("three hearts.")
+
+    monkeypatch.setattr(litellm, "completion", fake_stream)
+    at = page()
+    _wait_idle(at)
+    at.chat_input[0].set_value("Tell me a fun fact about octopuses").run()
+    worker = at.session_state["worker"]
+    try:
+        deadline = threading.Event()
+        while (worker.progress() is None or not worker.progress().text) and not deadline.wait(0.05):
+            pass
+        at.run()
+        [stream] = [m.value for m in at.markdown if 'class="pa-stream"' in m.value]
+        assert "Octopuses" in stream and 'class="pa-caret"' in stream
+    finally:
+        gate.set()
+    _wait_idle(at)
+    assert any("Octopuses have three hearts." in m.value for m in at.markdown)
+    assert any("Cloud model" in m.value for m in at.markdown)  # the reply's chip
+    [request] = streamed
+    assert request["stream"] is True and "tools" not in request and request["api_key"] == DEMO_KEY
+    assert request["messages"][0] == {"role": "system", "content": DEMO_CHAT_PROMPT}
+    assert request["model"] == "groq/qwen/qwen3.8-27b"
+
+
+def test_delete_shows_the_approval_card_and_no_keeps_the_todo(page, env):
+    at = page()
+    _wait_idle(at)
+    worker = at.session_state["worker"]
+    at.chat_input[0].set_value("delete #2").run()
+    done = threading.Event()
+    while worker.pending_confirmation() is None and not done.wait(0.05):
+        pass
+    at.run()
+    [card] = [m.value for m in at.markdown if "Needs your OK" in m.value]
+    assert "Delete to-do #2 [ ] Book a meeting room for the Friday demo?" in card
+    at.button(key="confirm_no").click().run()
+    _wait_idle(at)
+    assert any("was not deleted" in m.value for m in at.markdown)
+    from personal_agent.todos import TodoStore
+
+    assert "Book a meeting room for the Friday demo" in [t.title for t in TodoStore(
+        Path(at.session_state["sandbox"]) / "todos.db").list()]
+
+
+def test_two_visitors_on_the_page_have_separate_copies(page, env):
+    first, second = page(), page()
+    _wait_idle(first), _wait_idle(second)
+    _send(first, "add a to-do called only for the first visitor")
+    _send(second, "show my to-dos")
+    assert first.session_state["sandbox"] != second.session_state["sandbox"]
+    assert not any("only for the first visitor" in m.value for m in second.markdown)
+
+
+def test_the_hosted_theme_file_matches_the_private_theme():
+    import tomllib
+
+    from personal_agent.ui.theme import OPTIONS
+
+    data = tomllib.loads((PROJECT_ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    flat = {}
+    for table, values in data.items():
+        for key, value in values.items():
+            if isinstance(value, dict):
+                for sub, v in value.items():
+                    flat[f"{table}.{key}.{sub}"] = v
+            else:
+                flat[f"{table}.{key}"] = value
+    assert {k: str(v).lower() if isinstance(v, bool) else v for k, v in flat.items()} == OPTIONS

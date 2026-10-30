@@ -20,8 +20,7 @@ from test_research import SETTINGS as WEB_SETTINGS, make_session
 
 import personal_agent.agent as agent
 import personal_agent.chat as chat
-import personal_agent.llm as llm
-from personal_agent.config import DEFAULT_CONFIG_PATH, ConfigError, load_settings
+from personal_agent.config import DEFAULT_CONFIG_PATH, load_settings
 from personal_agent.routing import CHAT_MAX_TURNS
 
 SETTINGS = load_settings(DEFAULT_CONFIG_PATH, env={})
@@ -162,8 +161,9 @@ def test_the_fast_route_keeps_its_limits(tmp_path, monkeypatch):
     assert request["max_tokens"] == agent.CHAT_MAX_OUTPUT_TOKENS == 300
     assert request["stream"] is True and "tools" not in request and request["model"] == LOCAL.model
     assert LOCAL.is_local and LOCAL.max_retries == 0 and LOCAL.timeout_s == 120
-    with pytest.raises(ConfigError):  # never a remote provider
-        llm.stream_reply(GROQ, agent.chat_messages("hi"), 300)
+    # never a remote provider in the private app: the fast route stays local unless a session turns it on, and
+    # only the public demo does (demo/session.py; llm.stream_reply can stream remotely for it)
+    assert s.chat_on_remote is False
     s.close()
 
 

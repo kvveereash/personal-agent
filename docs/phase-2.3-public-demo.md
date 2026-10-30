@@ -4,18 +4,40 @@ Status: built and tested offline; **not deployed**. Public launch waits for your
 
 ## What it is
 
-A separate Streamlit page, run from `demo/streamlit_app.py`. It runs Personal Agent on Groq (`qwen/qwen3.8-27b`)
-with made-up data, one copy per visitor. It shares the chat code with the private app, but nothing else:
+A separate Streamlit entry point, `demo/streamlit_app.py`. It runs Personal Agent on Groq (`qwen/qwen3.8-27b`)
+with made-up data, one copy per visitor.
 
-- it never imports the private UI;
-- it never loads `.env`;
-- it never reads `config/providers.toml`, `GROQ_API_KEY` or `workspace/`.
+**Same design as the private app.** Both apps draw the same page, `src/personal_agent/ui/page.py`, through its
+`render(profile)` function:
+
+- **Shared:** the sidebar with New chat and Chat, the chat list and its search, Help, the welcome screen and cards,
+  the model badge, the message chips, the approval card, streaming text and the message box. The theme in
+  `.streamlit/config.toml` is generated from `ui/theme.py`, and a test keeps the two identical.
+- **The private app's profile** (`ui/app.py`) adds what only it has: `.env`, settings, `workspace/`, the local
+  health check, the memory shortcuts and the Local/Cloud switch.
+- **The demo's profile** (`demo/app.py`):
+  - a "Qwen 3.8 27B · Cloud" badge and "Cloud model ready";
+  - a demo-mode notice;
+  - cards for what works here: add a to-do, see your to-dos, save a note, ask a question;
+  - its own help text;
+  - **Reset demo data** under Settings and help;
+  - no Local/Cloud switch and no memory shortcuts.
+
+**Streaming.** Plain questions stream from Groq on the demo's fast chat route. It uses a demo-specific prompt with
+no tools and nothing from memory (there is none), at about 350 tokens instead of the agent's 1,500. The private app
+keeps that route local-only (`ChatSession.chat_on_remote` is off there).
+
+It shares code with the private app, but none of its data:
+
+- `page.py` loads no settings, `.env`, workspace or memory;
+- the demo never loads `.env`;
+- the demo never reads `config/providers.toml`, `GROQ_API_KEY` or `workspace/`.
 
 | Enabled | Disabled |
 |---|---|
 | To-dos: add, list, complete; delete asks the visitor first | Memory: no file, history, saved facts, memory tools or memory commands |
 | Notes: create, read, list (never overwritten) | Web research and verification |
-| Plain questions answered by Groq | The local model, the cloud gateway, the command line |
+| Plain questions answered by Groq, streamed | The local model, the cloud gateway, the command line |
 | A "Reset demo data" button: a fresh copy, same message count | Any path outside the visitor's temporary folder |
 
 ## Security boundaries (all enforced in code and tested)

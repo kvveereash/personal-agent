@@ -5,6 +5,23 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- The public demo has the private app's design. The page moved from `ui/app.py` into a shared `ui/page.py`
+  (`render(profile)`), with no change to the private app's look or behaviour: its 50 UI tests pass unchanged.
+  - Private profile (`ui/app.py`): `.env`, settings, `workspace/`, the local health check, the memory shortcuts
+    and the Local/Cloud switch.
+  - Demo profile (`demo/app.py`): a "Qwen 3.8 27B · Cloud" badge, a demo-mode notice, cards for what works there,
+    its own help, and "Reset demo data" under Settings and help.
+  - `.streamlit/config.toml` carries the same theme for Streamlit Community Cloud (generated from `theme.py`;
+    a test keeps them identical).
+  - Plain questions in the demo stream from Groq on the fast chat route, with a demo-specific prompt that names
+    only what works there (`llm.stream_reply` gained a remote branch; `ChatSession.chat_on_remote` is off in the
+    private app).
+  - Checked in a browser on desktop and mobile:
+    - the private UI on 8501 is unchanged;
+    - the local demo works: cards, help, delete with the approval card, New chat, reopening a chat, reset and two
+      visitors with separate copies.
+    - Live streaming on Groq is tested offline only, with a faked stream: the demo key exists only in Community
+      Cloud.
 - Public demo, staging build (Phase 2.3, `src/personal_agent/demo/`, entry `demo/streamlit_app.py`). Not deployed.
   - Groq `qwen/qwen3.8-27b` through `GROQ_DEMO_API_KEY` only (Streamlit Community Cloud secrets); never `.env` or
     the development key.

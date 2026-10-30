@@ -121,7 +121,8 @@ CHAT_SYSTEM_PROMPT = (
 )
 
 
-def chat_messages(request: str, recent_conversation: str = "(none)", memory_context: str = "(none)") -> list[dict]:
+def chat_messages(request: str, recent_conversation: str = "(none)", memory_context: str = "(none)",
+                  system_prompt: str = CHAT_SYSTEM_PROMPT) -> list[dict]:
     """The compact chat route's messages: the rules, then any context labelled as data, then the request."""
     context = []
     if recent_conversation.strip() not in ("", "(none)"):
@@ -132,7 +133,7 @@ def chat_messages(request: str, recent_conversation: str = "(none)", memory_cont
     wanted = requested_sentences(request)
     if wanted is not None:  # the last thing the model reads; the system prompt's rule alone gave 2 for 1
         content += f"\n\n(Answer in exactly {wanted} sentence{'s' if wanted > 1 else ''}, nothing more.)"
-    return [{"role": "system", "content": CHAT_SYSTEM_PROMPT}, {"role": "user", "content": content}]
+    return [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}]
 
 
 def build_agent(llm, tools: Sequence[BaseTool] = ()) -> Agent:
@@ -244,6 +245,7 @@ class Assistant:
     ):
         self.provider = provider
         self.env = env
+        self.chat_system_prompt = CHAT_SYSTEM_PROMPT  # the public demo sets its own (demo/session.py)
         self.llm = build_crewai_llm(provider, env)
         # Called with the request text: remember_fact checks the user's own words.
         self.tools_factory = tools_factory or (lambda request: [])
@@ -251,7 +253,8 @@ class Assistant:
     def chat(self, request: str, recent_conversation: str = "(none)", memory_context: str = "(none)",
              on_text: Callable[[str], None] | None = None) -> str:
         """The fast chat route: the compact prompt, no tools, streamed from the local model."""
-        text = stream_reply(self.provider, chat_messages(request, recent_conversation, memory_context),
+        text = stream_reply(self.provider, chat_messages(request, recent_conversation, memory_context,
+                                                         self.chat_system_prompt),
                             CHAT_MAX_OUTPUT_TOKENS, on_text=on_text, env=self.env).strip()
         if not text:
             raise EmptyResponse("The model returned an empty answer.")
