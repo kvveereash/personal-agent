@@ -35,7 +35,7 @@ BUSY = "The demo is busy answering other visitors. Please try again in a moment.
 BUDGET_USED = "The demo has reached today's message limit. Please try again tomorrow. Nothing was sent."
 UNVERIFIED = "The demo's usage limit cannot be checked right now, so it is paused. Nothing was sent."
 # Laid out like the private app's help (chat.HELP), so the page shows it the same way.
-HOSTED_HELP = """This is the hosted Personal Agent: Qwen 3.8 27B in the cloud, with your own to-dos, notes, memories and chat history for this browser session.
+HOSTED_HELP = """This is the hosted Personal Agent: {model} in the cloud, with your own to-dos, notes, memories and chat history for this browser session.
 Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
            delete #1 (asks you first)    |   save a note called ideas: ...   |   read note trip ideas
            remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
@@ -47,7 +47,8 @@ Commands:  help                  show this message
            memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
            clear history         delete this session's conversation history (asks you first)
 Limits: {messages} messages per session and {chars} characters per message.
-Data: kept for this browser session only. Download my data and Reset are under Settings and help."""
+Data: kept for this browser session only. Download my data and Reset are under Settings and help.""".replace(
+    "{model}", DEMO_MODEL_NAME)  # the model's name from demo/config.py; {messages} and {chars} are filled per session
 # Added to the help when web search cannot run here, so the examples above never promise a search.
 RESEARCH_OFF_HELP = (f"\nResearch: web search is off on this server until its {WEB_CONTACT_ENV} setting is set, so "
                      "research and verify say so instead of searching.")
@@ -70,7 +71,7 @@ HOSTED_WORDING = (
 )
 # The private app's chat rules, word for word, except where it runs (a test checks the two stay in step).
 HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
-    "a friendly assistant on the user's computer", "a friendly assistant running in the cloud (Qwen 3.8 27B on Groq)")
+    "a friendly assistant on the user's computer", f"a friendly assistant running in the cloud ({MODEL_LABEL})")
 
 
 class DemoChatSession(ChatSession):

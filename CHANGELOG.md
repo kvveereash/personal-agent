@@ -402,6 +402,17 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   Everything else keeps its route; when in doubt, the full agent answers.
 
 ### Fixed
+- Hosted app: after the H1 push, Streamlit Community Cloud showed "ImportError: cannot import name
+  'DEMO_MODEL_NAME' from 'personal_agent.demo.config'" although the commit had that name. The running server had
+  pulled the new code and rerun the entry point, which ran the new page module afresh, but the page's imports came
+  from the previous commit's modules still in memory: Streamlit only reloads modules inside `demo/` or on
+  `PYTHONPATH`, and the app lives in `src/`. `demo/streamlit_app.py` now stamps the package's source files and,
+  when they change (or a package loaded by an older entry point has no stamp), drops every `personal_agent` module
+  before running the page, so a page never mixes two commits. The hosted model's name now comes only from
+  `DEMO_MODEL_NAME` in `demo/config.py` (page, help, chat prompt and "who are you?"). `test_demo_entrypoint.py`
+  checks that every internal import names something that exists, the entry point's reload rules, and, in a
+  separate process holding the old module, that the old entry point fails with the deployment's error while the
+  new one starts the page.
 - "Tick off / mark done" without the word "to-do" (`tick off buy milk`, `tick buy milk off my list`, `check
   off` or `cross off X`, `mark X as done`, `complete X`, `finish X`) is now carried out by code with the
   to-do tool, but only when X is exactly the title of one of your to-dos (case and spacing aside). In the

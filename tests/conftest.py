@@ -26,6 +26,23 @@ from personal_agent.config import DEFAULT_CONFIG_PATH, PROJECT_ROOT, WORKSPACE_D
 # blocked below, but the DNS lookup would still go out: use the copy bundled with LiteLLM.
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
+
+def _mark_package_current() -> None:
+    """The hosted app's entry point (demo/streamlit_app.py) drops personal_agent modules loaded from other code
+    before it runs the page. This test process imported the current code itself, so stamp it as current: otherwise
+    the first in-process page test (Streamlit's AppTest) would drop the very modules the tests hold."""
+    import importlib.util
+
+    import personal_agent
+
+    spec = importlib.util.spec_from_file_location("pa_demo_entry", PROJECT_ROOT / "demo" / "streamlit_app.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    personal_agent._source_stamp = module.source_stamp()
+
+
+_mark_package_current()
+
 _inside_socketpair = threading.local()
 
 
