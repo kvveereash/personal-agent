@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 
-from personal_agent import diagnostics
+from personal_agent import budget, diagnostics
 from personal_agent.config import ConfigError, ProviderConfig, get_api_key
 
 
@@ -56,14 +56,16 @@ def _litellm_client_class():
             ]
             return super()._format_messages_for_provider(cleaned)
 
-        # Each agent step is one litellm.completion inside this method (CrewAI 1.15.28); diagnostics.py records it
-        # when the hosted app has turned recording on, and does nothing otherwise.
+        # Each agent step is one litellm.completion inside this method (CrewAI 1.15.28). On the hosted app the shared
+        # token budget (budget.py) must allow it before it is sent, and diagnostics.py records it; in the private app
+        # both are off and do nothing.
         def _handle_non_streaming_response(self, params, *args, **kwargs):
-            with diagnostics.observe("agent", params):
+            with budget.guarded(params), diagnostics.observe("agent", params):
                 return super()._handle_non_streaming_response(params, *args, **kwargs)
 
         def _track_token_usage_internal(self, usage_data):
             diagnostics.note_usage(usage_data)
+            budget.note_usage(usage_data)
             super()._track_token_usage_internal(usage_data)
 
     return LiteLLMWithoutCacheMarker
@@ -111,7 +113,8 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
     kwargs["api_base"] = kwargs.pop("base_url", None)
     start = time.perf_counter()
     try:
-        with diagnostics.observe("single", {**kwargs, "messages": messages, "max_tokens": max_tokens}) as seen:
+        params = {**kwargs, "messages": messages, "max_tokens": max_tokens}
+        with budget.guarded(params), diagnostics.observe("single", params) as seen:
             response = litellm.completion(
                 messages=messages,
                 num_retries=0,
@@ -119,6 +122,8 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
                 max_tokens=max_tokens,
                 **kwargs,
             )
+            budget.note_usage(getattr(response, "usage", None))
+            budget.note_response(response)
             if seen is not None:
                 seen.response(response)
     except litellm.RateLimitError as exc:
@@ -213,10 +218,13 @@ def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: i
     kwargs["api_base"] = kwargs.pop("base_url", None)
     deadline = time.monotonic() + provider.timeout_s
     parts: list[str] = []
-    with diagnostics.observe("stream", {**kwargs, "messages": messages, "max_tokens": max_tokens}) as seen:
-        extra = {"stream_options": {"include_usage": True}} if seen is not None else {}  # usage in the last chunk
+    params = {**kwargs, "messages": messages, "max_tokens": max_tokens}
+    with budget.guarded(params), diagnostics.observe("stream", params) as seen:
+        counting = seen is not None or budget.active() is not None
+        extra = {"stream_options": {"include_usage": True}} if counting else {}  # usage in the last chunk
         stream = litellm.completion(messages=messages, max_tokens=max_tokens, stream=True, num_retries=0,
                                     max_retries=0, **kwargs, **extra)
+        budget.note_response(stream)  # Groq's remaining tokens, when its headers came through
         if seen is not None:
             seen.response(stream)  # the rate-limit headers (no usage yet)
         for chunk in stream:
@@ -224,6 +232,7 @@ def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: i
                 raise TimeoutError(f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timed out)")
             if seen is not None:
                 seen.usage(getattr(chunk, "usage", None))
+            budget.note_usage(getattr(chunk, "usage", None))
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
                 parts.append(delta)

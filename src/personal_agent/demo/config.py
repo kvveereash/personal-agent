@@ -28,11 +28,14 @@ class DemoLimits:
     daily_budget: int = 50  # user messages per UTC day, across all visitors of this server
     max_concurrent: int = 2  # requests answered at the same time, across all visitors of this server
     sandbox_ttl_s: int = 2 * 60 * 60  # a visitor's copy is deleted after this long
+    # Model tokens per minute across all visitors (budget.py), below Groq's 8,000 for Qwen on the free plan.
+    tokens_per_minute: int = 5_800
 
 
 # Upper bounds a misconfigured secret cannot exceed (a typo must not lift a limit).
 _CEILINGS = {"max_messages_per_session": 200, "max_input_chars": 4000, "max_output_tokens": 2000,
-             "daily_budget": 5000, "max_concurrent": 8, "sandbox_ttl_s": 24 * 60 * 60}
+             "daily_budget": 5000, "max_concurrent": 8, "sandbox_ttl_s": 24 * 60 * 60,
+             "tokens_per_minute": 7_500}  # never at Groq's own 8,000: the estimate needs room
 
 
 def load_limits(env: Mapping[str, str] | None = None) -> DemoLimits:

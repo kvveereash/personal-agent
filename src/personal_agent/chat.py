@@ -183,14 +183,17 @@ def redact(text: str, secrets: Iterable[str | None]) -> str:
 
 def describe_error(exc: BaseException, provider: ProviderConfig, secrets: Iterable[str | None] = ()) -> str:
     """A short, secret-free explanation of a failed request."""
-    names, texts = set(), []
+    names, texts, chain = set(), [], []
     cur: BaseException | None = exc
     while cur is not None:
         names.add(type(cur).__name__)
         texts.append(str(cur).lower())
+        chain.append(cur)
         cur = cur.__cause__ or cur.__context__
 
-    if "EmptyResponse" in names:
+    if "BudgetExhausted" in names:  # the hosted app's shared token budget (budget.py): nothing was sent
+        message = str(next(e for e in chain if type(e).__name__ == "BudgetExhausted"))
+    elif "EmptyResponse" in names:
         message = "The model returned an empty answer. Try rephrasing, or check reasoning_effort in config/providers.toml."
     elif "RateLimitError" in names:
         # The agent's client retries max_retries times first (a Groq check on 2026-10-30 saw 3 calls before this)

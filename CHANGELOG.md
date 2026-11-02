@@ -5,6 +5,25 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.3 shared token budget for the hosted app (`budget.py`; not deployed): one sliding 60-second window of model
+  tokens in a file under a lock, read and written by every visitor's session and every process on the server's
+  disk, so Groq's organisation-wide 8,000 tokens per minute is not left to per-session counters. Default 5,800
+  (`PA_DEMO_TOKENS_PER_MINUTE`, 1 to 7,500). Each Groq call (agent step, streamed reply, single request) reserves
+  its estimate (prompt length at 3 characters per token plus its `max_tokens`) under one lock before it is sent,
+  and after a successful call is settled to Groq's reported usage (the estimate stays when none is reported) and
+  counted from its finish time. A call that does not fit is not sent and the visitor reads "nothing was sent, try
+  again in about N s". Groq's `x-ratelimit-remaining-tokens` header (streamed calls; LiteLLM gives none for agent
+  steps) can only make the budget stricter until Groq's reset: it is how tokens spent through the account's other
+  keys, local development included, become visible. Missing or malformed headers are ignored. A 429 releases the
+  refused call and refuses every call until Groq's `retry-after` (else the wait in Groq's text, else 60 s; at most
+  15 minutes). Nothing waits for the budget except a lock held by another visitor (at most 5 s, then refused).
+  Bookkeeping that fails after a call never loses Groq's answer. A file that cannot be locked or read refuses the
+  call; a damaged file refuses calls for one minute and is replaced. No retries, no other model; code-only commands
+  are never blocked. Off in the private app. This is a temporary ledger on the hosted server's disk, not a durable
+  organisation-wide quota: it survives a rerun or process restart on that disk, not a redeploy or wiped disk, and
+  is not shared between hosts. Tests: `test_budget.py` (reconciliation, exhaustion and the window, concurrent
+  visitors and two sessions sharing one file, Groq's remaining-tokens header both ways, malformed headers and
+  files, restarts, 429, capped holds and reset, a research step refused mid-request, the visitor's message).
 - Hosted app, Phase H1 (`docs/hosted-parity.md`; branch `hosted-parity`, not deployed): the public demo now has
   the private app's features, on Groq, each visitor in their own temporary folder.
   - Memory per visitor: remember, recall, change and forget (with confirmations), chat history given to the

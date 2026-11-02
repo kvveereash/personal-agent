@@ -80,13 +80,15 @@ def no_real_dotenv(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def diagnostics_off():
-    # The hosted page turns call recording on for its process (diagnostics.enable()); a page test must not leave it
-    # on for the tests after it.
-    from personal_agent import diagnostics
+    # The hosted page turns call recording and the shared token budget on for its process; a page test must not
+    # leave them on for the tests after it.
+    from personal_agent import budget, diagnostics
 
     diagnostics.disable()
+    budget.disable()
     yield
     diagnostics.disable()
+    budget.disable()
 
 
 @pytest.fixture(autouse=True)

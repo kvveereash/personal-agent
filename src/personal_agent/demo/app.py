@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 
 import streamlit as st
 
 from personal_agent import diagnostics
+from personal_agent.budget import TokenBudget
+from personal_agent.budget import enable as enable_token_budget
 from personal_agent.demo.config import (DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError, demo_provider,
                                         load_limits)
 from personal_agent.demo.export import FILE_NAME, export_zip
@@ -28,7 +31,8 @@ from personal_agent.ui import worker as backend
 
 MODEL_NAME = DEMO_MODEL_NAME
 SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
-                "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S")
+                "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S",
+                "PA_DEMO_TOKENS_PER_MINUTE")
 NOTICE = ("Hosted demo: your messages, and the to-dos, notes, memories and history they need, are sent to Groq "
           "(the model); research questions also go to Wikipedia and the pages it reads. Your data is yours alone "
           "and is deleted after a while; download or reset it under Settings and help. Please don't type "
@@ -48,6 +52,13 @@ def _secret(name: str) -> str | None:
 def _shared(root: str, budget: int, concurrent: int):
     """One ledger and one concurrency limit for every session of this server process."""
     return DailyLedger(os.path.join(root, "usage.json"), budget), Concurrency(concurrent)
+
+
+def _token_budget(root: str, tokens_per_minute: int) -> TokenBudget:
+    """The per-minute token budget shared by every session and process of this server (budget.py). Its state is
+    the file, so it is turned on afresh on every run rather than cached: a cached object would outlive a code update
+    that reloads budget.py (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
+    return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute))
 
 
 class DemoProfile(page.Profile):
@@ -93,6 +104,7 @@ class DemoProfile(page.Profile):
             st.error(f"The demo is not configured: the {DEMO_KEY_ENV} secret is missing, so it is stopped.")
             st.stop()
         self.ledger, self.concurrency = _shared(str(self.root), self.limits.daily_budget, self.limits.max_concurrent)
+        _token_budget(str(self.root), self.limits.tokens_per_minute)  # every Groq call must fit it before it is sent
         self.quota = state.setdefault("quota", SessionQuota(self.limits.max_messages_per_session))
         if "sandbox" not in state:
             sweep(self.root, self.limits.sandbox_ttl_s)
