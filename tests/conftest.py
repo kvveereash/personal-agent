@@ -79,6 +79,17 @@ def no_real_dotenv(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def diagnostics_off():
+    # The hosted page turns call recording on for its process (diagnostics.enable()); a page test must not leave it
+    # on for the tests after it.
+    from personal_agent import diagnostics
+
+    diagnostics.disable()
+    yield
+    diagnostics.disable()
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     if os.environ.get("RUN_LIVE") == "1" or os.environ.get("RUN_LIVE_WEB") == "1":
         yield

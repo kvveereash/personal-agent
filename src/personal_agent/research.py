@@ -677,6 +677,25 @@ _QUOTE_NOTES = {
 }
 
 
+def coverage_note(log: RequestLog | None) -> str:
+    """A plain note when an answer rests on less than the search found: fewer pages read than results returned, or
+    selected passages rather than the whole page (the hosted app reads one page and keeps a short extract). Empty
+    when no page was read: finalize_answer already says so. Counts only, no page text."""
+    if log is None or not log.pages:
+        return ""
+    read = {normalise_url(u) for p in log.pages for u in (p.url, p.canonical_url) if u}
+    unread = {normalise_url(url) for url, _snippet in log.search_snippets} - read
+    shortened = any(p.truncated for p in log.pages)
+    if not unread and not shortened:
+        return ""
+    pages = "one page" if len(log.pages) == 1 else f"{len(log.pages)} pages"
+    parts = [f"Research coverage is limited: this answer rests on {pages}"
+             + (" (selected passages, not the whole page)" if shortened else "")]
+    if unread:
+        parts.append(f"{len(unread)} other search result{'s were' if len(unread) > 1 else ' was'} not read")
+    return "; ".join(parts) + ". Points the page does not cover are not answered here."
+
+
 def finalize_answer(answer: str, log: RequestLog | None) -> str:
     """Mark links the tools never returned and quotations the retrieved text does not support,
     and list the pages that were actually read."""

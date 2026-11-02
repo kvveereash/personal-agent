@@ -281,7 +281,11 @@ def fake_crew_recording(assistant, seen, fail=False):
                 raise RuntimeError("crew failed")
             return type("Result", (), {"raw": "ok"})()
 
-    return lambda llm, tools: FakeCrew()
+    def build(llm, tools, max_iter):
+        seen["max_iter"] = max_iter  # the private app's step limit, unchanged
+        return FakeCrew()
+
+    return build
 
 
 def test_assistant_research_applies_the_limit_during_the_run(monkeypatch):
@@ -290,6 +294,7 @@ def test_assistant_research_applies_the_limit_during_the_run(monkeypatch):
     monkeypatch.setattr(agent, "build_research_crew", fake_crew_recording(assistant, seen))
     assert assistant.research("Research x", []) == "ok"
     assert seen["max_tokens"] == RESEARCH_MAX_OUTPUT_TOKENS and assistant.llm.max_tokens is None
+    assert seen["max_iter"] == agent.RESEARCH_MAX_ITER
 
 
 def test_the_limit_is_removed_even_when_the_run_fails(monkeypatch):

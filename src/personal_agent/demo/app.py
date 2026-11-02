@@ -16,6 +16,7 @@ import os
 
 import streamlit as st
 
+from personal_agent import diagnostics
 from personal_agent.demo.config import (DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError, demo_provider,
                                         load_limits)
 from personal_agent.demo.export import FILE_NAME, export_zip
@@ -81,6 +82,7 @@ class DemoProfile(page.Profile):
             if value and not os.environ.get(name):
                 os.environ[name] = value  # this server process's environment only; never shown on the page
         logging.disable(logging.ERROR)  # CrewAI logs raw tracebacks; the page shows short messages instead
+        diagnostics.enable()  # one line per Groq call in the server log: status, tokens, limits; never any text
         try:
             self.limits = load_limits()
             self.root = demo_root()

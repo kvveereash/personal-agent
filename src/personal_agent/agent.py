@@ -192,7 +192,7 @@ RESEARCH_EXPECTED_OUTPUT = (f"At most {RESEARCH_ANSWER_WORDS} words, built only 
                             "with the exact source URL after each claim.")
 
 
-def build_research_crew(llm, tools: Sequence[BaseTool]) -> Crew:
+def build_research_crew(llm, tools: Sequence[BaseTool], max_iter: int = RESEARCH_MAX_ITER) -> Crew:
     agent = Agent(
         role="Web Researcher",
         goal="Answer research questions from public web pages and cite them exactly.",
@@ -201,7 +201,7 @@ def build_research_crew(llm, tools: Sequence[BaseTool]) -> Crew:
         tools=list(tools),
         allow_delegation=False,
         cache=False,  # a cached page or result list could be stale
-        max_iter=RESEARCH_MAX_ITER,
+        max_iter=max_iter,
         max_retry_limit=MAX_RETRY_LIMIT,
         verbose=False,
     )
@@ -246,6 +246,7 @@ class Assistant:
         self.provider = provider
         self.env = env
         self.chat_system_prompt = CHAT_SYSTEM_PROMPT  # the public demo sets its own (demo/session.py)
+        self.research_max_iter = RESEARCH_MAX_ITER  # the public demo allows fewer steps (demo/session.py)
         self.llm = build_crewai_llm(provider, env)
         # Called with the request text: remember_fact checks the user's own words.
         self.tools_factory = tools_factory or (lambda request: [])
@@ -291,7 +292,8 @@ class Assistant:
         """Run the research agent: only the given web tools, no memory or conversation context."""
         limit = RESEARCH_MAX_OUTPUT_TOKENS if self.provider.is_local else None
         with output_limit(self.llm, limit):
-            result = _kickoff(build_research_crew(self.llm, tools), {"request": safe_input(request)})
+            result = _kickoff(build_research_crew(self.llm, tools, self.research_max_iter),
+                              {"request": safe_input(request)})
         return self._text(result)
 
     @staticmethod

@@ -55,6 +55,7 @@ from personal_agent.research import (
     VERIFY_NO_TOPIC,
     RequestLog,
     ResearchSession,
+    coverage_note,
     finalize_answer,
     is_research_request,
     verification_request,
@@ -415,6 +416,9 @@ class ChatSession:
         # read, and the saved facts given to the model.
         self._sources: list = []
         self._context_facts: list = []
+        # Research answers say when they rest on less than the search found (coverage_note). Off in the private app,
+        # whose answers are unchanged; the hosted app reads one page per request and turns it on.
+        self.coverage_notes = False
         # After each local model answer: keep the model loaded (provider.keep_alive), in the background.
         self.keep_warm: Callable[[ProviderConfig], bool] = keep_model_loaded
         self._warm_thread: threading.Thread | None = None
@@ -722,8 +726,14 @@ class ChatSession:
             # (one more model call, only in this case).
             return self._researched(request, ResearchTask(query, None), None, route_set=True)
         answer = flag_unsearched(finalize_answer(answer, log), searched=log.used, research_asked=True)
+        answer = self._with_coverage(answer, log)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)  # history kept
         return answer
+
+    def _with_coverage(self, answer: str, log) -> str:
+        """The answer plus coverage_note when this session reports research coverage (the hosted app does)."""
+        note = coverage_note(log) if self.coverage_notes else ""
+        return f"{answer}\n\n{note}" if note else answer
 
     def _researched(self, request: str, task: ResearchTask, on_text=None, route_set: bool = False) -> str:
         """Research run by code (research_save.py): search, read a page, then one model call writes only from that
@@ -791,6 +801,7 @@ class ChatSession:
                                             notes_changed=after.notes != before.notes)
             claim_notes = checked[len(summary):].strip()
             answer = "\n\n".join(part for part in (answer, extra, "\n".join(saved), claim_notes) if part)
+            answer = self._with_coverage(answer, log)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 

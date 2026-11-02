@@ -21,7 +21,14 @@ from personal_agent.agent import CHAT_SYSTEM_PROMPT
 from personal_agent.chat import ChatSession, Reply
 from personal_agent.cloud_gateway import personal_data
 from personal_agent.cloud_gateway import OFF_REPLY
-from personal_agent.demo.config import DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoLimits, demo_provider, demo_settings
+from personal_agent.demo.config import (
+    DEMO_MODEL_NAME,
+    HOSTED_RESEARCH_MAX_ITER,
+    WEB_CONTACT_ENV,
+    DemoLimits,
+    demo_provider,
+    demo_settings,
+)
 from personal_agent.demo.limits import Concurrency, DailyLedger, LimitUnavailable, SessionQuota
 from personal_agent.memory_service import BACKUP_NAME
 
@@ -95,6 +102,9 @@ class DemoChatSession(ChatSession):
         self.model_label, self.search_setting = MODEL_LABEL, SEARCH_SETTING  # "who are you?" in visitors' words
         if hasattr(self.assistant, "chat_system_prompt"):
             self.assistant.chat_system_prompt = HOSTED_CHAT_PROMPT
+        if hasattr(self.assistant, "research_max_iter"):  # fewer research steps under the shared per-minute limit
+            self.assistant.research_max_iter = HOSTED_RESEARCH_MAX_ITER
+        self.coverage_notes = True  # one page per research request: answers say what they rest on
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:

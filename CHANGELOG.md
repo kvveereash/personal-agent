@@ -265,6 +265,22 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
     confirmation questions, so saved results can be re-scored exactly.
 
 ### Changed
+- Hosted research sized for Groq's per-minute limit (2026-11-02 staging: three research calls sent 6,785 input
+  tokens in 22 s and the fourth got 429). The hosted app now shows 3 search results, allows 1 search and 1 page
+  read per request, keeps at most 2,000 characters of the page (`HOSTED_*` in `demo/config.py`) and gives the
+  research agent 4 steps instead of 6. Research answers there end with a coverage note when they rest on fewer
+  pages than the search found or on selected passages (`research.coverage_note`; counts only). Source cards,
+  titles, URLs and the citation checks are unchanged. Measured offline: about 2,400 input tokens per research
+  request instead of 6,785 plus a refused call. The private app's research settings and answers are unchanged
+  (`ChatSession.coverage_notes` stays off there).
+- Safe Groq call diagnostics on the hosted app (`diagnostics.py`): one `pa-diagnostics {...}` line per model call
+  in the server log with the call type, model, HTTP status, outcome, latency, token usage, `max_tokens`, how many
+  messages and tool definitions were sent and their length, Groq's rate-limit headers, the retry wait, and from a
+  429 only the numbers (limit type TPM/RPM/TPD/RPD, limit, used, requested). Never keys, prompts, page text,
+  notes, memories or Groq's error text. Header values are kept only when they look like a number or a duration.
+  Off in the private app (streamed requests there are unchanged). Tests: `test_diagnostics.py`,
+  `test_hosted_research.py` (one page read, no results, failed reads, source cards, the bounded extract, prompt
+  size, and a 429 mid-research reported once, not retried, and recorded).
 - The optional Groq provider now uses `qwen/qwen3.8-27b` (was `openai/gpt-oss-120b`). It is on the account's
   model list, and an isolated smoke test on 2026-10-30 ("Explain vector databases in three sentences.", no
   tools, memory or history) answered in 0.33 s with 93 tokens. The local Ollama provider (`qwen3.5:2b`) stays

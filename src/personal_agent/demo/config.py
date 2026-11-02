@@ -62,16 +62,32 @@ def demo_provider() -> ProviderConfig:
 
 WEB_CONTACT_ENV = "PA_DEMO_WEB_CONTACT"  # the hosted app's own contact for Wikimedia, never the owner's
 
+# Hosted research, sized for Groq's 8,000 tokens per minute shared by every visitor (2026-11-02 staging: three
+# research calls sent 6,785 input tokens in 22 s and the fourth was refused). Every search result and page read
+# stays in the prompt and is sent again on each later call, so the hosted app shows three results, reads one page,
+# keeps at most HOSTED_EVIDENCE_CHARS of it and allows one spare agent step. The private app keeps its own settings.
+HOSTED_SEARCH_RESULTS = 3
+HOSTED_PAGE_READS = 1
+HOSTED_SEARCHES = 1
+HOSTED_EVIDENCE_CHARS = 2000
+HOSTED_RESEARCH_MAX_ITER = 4  # search, read, answer, and one spare step
+
 
 def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
     """The hosted app's settings, built in code. The provider is the only one there is (no local model, no cloud
     gateway). Memory is on in keyword-search mode (there is no Ollama for embeddings on the host) and is given to
     the model, because the visitor's memory already lives on the host. Web research is on with the hosted app's own
-    Wikimedia contact (PA_DEMO_WEB_CONTACT); without it, search is off and the app says so."""
+    Wikimedia contact (PA_DEMO_WEB_CONTACT); without it, search is off and the app says so. Research is smaller
+    than in the private app (the HOSTED_* values above)."""
     env = os.environ if env is None else env
     provider = demo_provider()
     contact = (env.get(WEB_CONTACT_ENV) or "").strip()
     return Settings(active=provider, fallback=None, providers={provider.name: provider}, allow_paid=False,
                     memory=MemorySettings(engine="sqlite", local_provider=provider.name, share_with_remote=True),
-                    web=WebSettings(enabled=True, contact=contact, contact_source="environment" if contact else ""),
+                    web=WebSettings(enabled=True, contact=contact, contact_source="environment" if contact else "",
+                                    max_results=HOSTED_SEARCH_RESULTS, research_results=HOSTED_SEARCH_RESULTS,
+                                    max_searches_per_request=HOSTED_SEARCHES,
+                                    max_fetches_per_request=HOSTED_PAGE_READS,
+                                    local_research_fetches=HOSTED_PAGE_READS,
+                                    max_text_chars=HOSTED_EVIDENCE_CHARS),
                     cloud=None)
