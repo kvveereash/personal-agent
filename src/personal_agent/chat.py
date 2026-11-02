@@ -30,7 +30,8 @@ from personal_agent.cloud_gateway import (
     kept_local_reply,
     strip_prefix,
 )
-from personal_agent.config import WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings, get_api_key
+from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
+                                   get_api_key)
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
@@ -378,9 +379,14 @@ class ChatSession:
         # The remote model one approved message may go to (cloud_gateway.py); None when cloud mode is off. Never
         # used unless the person chooses it for a message.
         self.cloud = settings.cloud
-        # The fast chat route (small talk and general questions, no tools) runs on the local model only, unless a
-        # session with nothing private in it allows it remotely: the public demo (demo/session.py).
-        self.chat_on_remote = False
+        # Four routes run on the local model only: research run by code, the daily planner, the fast chat route
+        # and the research route's fallback when its model never searched. They may run on a remote model only in
+        # a session whose data already lives there: the hosted app (demo/session.py), never the private app.
+        self.remote_routes = False
+        # How "who are you?" and "what can you do?" name the model and the web-search setting (about.py). The hosted
+        # app sets a readable model name and its own contact secret; the private app keeps the provider and config.
+        self.model_label = ""
+        self.search_setting = CONTACT_ENV
         self.write = write
         self.confirm = confirm  # asked before anything is deleted: by the agent's tools and by "delete #N"
         self.todos = todos = TodoStore(workspace / "todos.db")
@@ -527,14 +533,14 @@ class ChatSession:
         verify = verification_request(request)
         if verify is not None:  # "verify ...", "... cite sources": checked on the web, or a fixed reply
             return self._verify_answer(request, verify)
-        task = parse_research_task(request) if self.provider.is_local else None
+        task = parse_research_task(request) if self.provider.is_local or self.remote_routes else None
         if task is not None:  # articles, sources, reviews...: code searches and reads first, then saves (if asked)
             return self._researched(request, task, on_text)
         if research is not None and is_research_request(request):
             with self._model_call("research"):
                 return self._research_answer(request)
         plan = getattr(self.assistant, "plan", None)
-        if plan is not None and self.provider.is_local and is_planning_request(request):
+        if plan is not None and (self.provider.is_local or self.remote_routes) and is_planning_request(request):
             return self._plan_answer(request, plan, on_text)
         if service is not None:  # simple question about saved facts: answered from them, no model call
             try:
@@ -545,7 +551,7 @@ class ChatSession:
                 _save_exchange(service, self.session_id, request, direct, self.secrets, write)
                 return direct
         chat = getattr(self.assistant, "chat", None)
-        if chat is not None and (self.provider.is_local or self.chat_on_remote) and is_chat_request(request):
+        if chat is not None and (self.provider.is_local or self.remote_routes) and is_chat_request(request):
             with self._model_call("chat"):
                 return self._chat_answer(request, chat, on_text)
         context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
@@ -607,6 +613,8 @@ class ChatSession:
             keyword_only=self.service is not None and self.service.index_reason() is not None,
             research=research is not None, search_name=research.settings.provider if research else "",
             search_off=research is not None and research.unavailable_reason() is not None,
+            label=self.model_label, planning=self.remote_routes and getattr(self.assistant, "plan", None) is not None,
+            search_setting=self.search_setting,
         )
 
     def _chat_answer(self, request: str, chat, on_text) -> str:
@@ -708,7 +716,8 @@ class ChatSession:
         finally:
             self.active_log = None
             self._sources = list(log.pages)
-        if not log.used and self.provider.is_local and (query := research_query(request)) is not None:
+        if (not log.used and (self.provider.is_local or self.remote_routes)
+                and (query := research_query(request)) is not None):
             # The model answered without searching: that answer is not research. Search and read by code instead
             # (one more model call, only in this case).
             return self._researched(request, ResearchTask(query, None), None, route_set=True)

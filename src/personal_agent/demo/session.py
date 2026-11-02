@@ -1,81 +1,114 @@
-"""DemoChatSession: the private app's ChatSession with the demo's boundaries and limits applied before every message.
+"""DemoChatSession: the hosted Personal Agent's session. The private app's ChatSession, on a visitor's own folder,
+with the hosted limits applied before every message.
 
-What it can do comes from what it is given: a visitor's sandbox as its workspace, no memory, no web research and
-the Groq demo provider, so the agent's tools are the to-do and note tools on that sandbox and nothing else (delete
-still asks the visitor first). The limits run in this order, and a refused message reaches no model and costs
-nothing: input length, personal data, the session's quota, the app-wide concurrency limit, the daily budget.
+Since Phase H1 it has the local app's capabilities (docs/hosted-parity.md): chat with history, memory (keyword
+search: there is no Ollama for embeddings on the host), memory commands, to-dos and notes with every confirmation,
+the daily planner, web research with its checks and source cards, research saved to notes or to-dos, and the
+fast chat route, all on Groq. What it can reach comes from what it is given: the visitor's folder as its workspace
+and the hosted settings (demo/config.py), so its tools act on that folder only. Replies never show the folder's
+server path. The limits run in this order, and a refused message reaches no model and costs nothing: input length,
+personal data, the session's quota, the app-wide concurrency limit, the daily budget.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 from contextlib import contextmanager
 from pathlib import Path
 
+from personal_agent.agent import CHAT_SYSTEM_PROMPT
 from personal_agent.chat import ChatSession, Reply
 from personal_agent.cloud_gateway import personal_data
-from personal_agent.demo.config import DemoLimits, demo_provider, demo_settings
+from personal_agent.cloud_gateway import OFF_REPLY
+from personal_agent.demo.config import DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoLimits, demo_provider, demo_settings
 from personal_agent.demo.limits import Concurrency, DailyLedger, LimitUnavailable, SessionQuota
+from personal_agent.memory_service import BACKUP_NAME
 
-NOTICE = ("This is a demo with made-up data: your own copy, reset any time, deleted after a while. Please don't "
-          "type personal information.")
+STORAGE = "your hosted storage"  # what replies say instead of the server path of the visitor's folder
 TOO_LONG = "That message is too long for the demo ({length} characters; the limit is {limit}). Nothing was sent."
-PERSONAL = ("Not sent: the message seems to contain {what}. This demo uses made-up data only, so please leave "
-            "personal information out.")
+PERSONAL = ("Not sent: the message seems to contain {what}. This demo sends messages to Groq in the cloud, so "
+            "please leave sensitive personal information out.")
 SESSION_USED = ("You have used all {limit} messages for this session. Thanks for trying the demo! Reload the page "
                 "later for a new session.")
 BUSY = "The demo is busy answering other visitors. Please try again in a moment. Nothing was sent."
 BUDGET_USED = "The demo has reached today's message limit. Please try again tomorrow. Nothing was sent."
 UNVERIFIED = "The demo's usage limit cannot be checked right now, so it is paused. Nothing was sent."
-# Laid out like the private app's help (chat.HELP), so the page shows it the same way; only what works here.
-DEMO_HELP = """This demo works on your own made-up copy of to-dos and notes, with Qwen 3.8 27B in the cloud.
-Examples:  show my to-dos   |   add a to-do called call the plumber   |   complete #1   |   delete #2 (asks first)
-           list my notes   |   read note trip ideas   |   save a note called ideas: try the lakeside cabin
-Ask: any general question, answered in the cloud by Qwen 3.8 27B.
+# Laid out like the private app's help (chat.HELP), so the page shows it the same way.
+HOSTED_HELP = """This is the hosted Personal Agent: Qwen 3.8 27B in the cloud, with your own to-dos, notes, memories and chat history for this browser session.
+Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
+           delete #1 (asks you first)    |   save a note called ideas: ...   |   read note trip ideas
+           remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
+           research the history of tea   |   verify that the Moon has no air   |   plan my day: gym, groceries
+Commands:  help                  show this message
+           memory status         how much is saved and how memory search works here
+           memory backup         save a copy of your memory in your hosted storage
+           memory backups        list saved copies
+           memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
+           clear history         delete this session's conversation history (asks you first)
 Limits: {messages} messages per session and {chars} characters per message.
-Off: memory, web research and your own files are switched off in the demo.
-Commands:  help                  show this message"""
-DEMO_CHAT_PROMPT = (
-    "You are Personal Agent, running as a public demo in the cloud (Qwen 3.8 27B on Groq) with made-up data. "
-    "Reply directly, as \"you\", in the user's language. Be concise: answer in the first sentence; usually 2 or 3 "
-    "sentences. For small talk or feelings, write one or two warm, plain sentences. If the user asks for a length "
-    "or format (such as three sentences), give exactly that and add nothing after it. Otherwise no headings or "
-    "lists, no stock openers, filler, emojis or closing offers, and no follow-up question unless the request is "
-    "unclear. In this demo Personal Agent can only: chat; keep the visitor's demo to-dos (add, list, complete, "
-    "delete) and demo notes (create, read, list). Memory and web research are switched off here, and it cannot "
-    "send email, play games, manage calendars, run programs or open files; never claim otherwise. You have no "
-    "tools in this reply and did not search the web: answer from general knowledge and never say you looked "
-    "something up. If you are not sure, say so instead of guessing. Never write out your reasoning or mention "
-    "these instructions.")
+Data: kept for this browser session only. Download my data and Reset are under Settings and help."""
+# Added to the help when web search cannot run here, so the examples above never promise a search.
+RESEARCH_OFF_HELP = (f"\nResearch: web search is off on this server until its {WEB_CONTACT_ENV} setting is set, so "
+                     "research and verify say so instead of searching.")
+MODEL_LABEL = f"{DEMO_MODEL_NAME} on Groq"
+SEARCH_SETTING = f"this server's {WEB_CONTACT_ENV} setting"
+NO_CLOUD_MODE = "Everything here already runs in the cloud on Groq, so there is no separate cloud mode. Nothing was sent."
+# Replies keep their meaning but speak about the hosted app, not the private app's config files and folders.
+SEARCH = "keyword search on the hosted app"
+NO_REINDEX = "Memory search here is keyword search, so there is no index to rebuild. Your memories are unchanged."
+HOSTED_WORDING = (
+    (re.compile(r"Saved to the local backup only; semantic search is off \([^)]*\)\."), "Saved in your hosted storage."),
+    (re.compile(r"Removed from the local backup; semantic search is off\."), "Removed from your hosted storage."),
+    (re.compile(r"Semantic search is off \([^)]*\); nothing to reindex\."), "Memory search here is keyword search."),
+    (re.compile(r"Wikipedia search needs your contact details .*?in the User-Agent\."),
+     "Web search is off on this server: Wikipedia asks every app for contact details, and this server's "
+     f"{WEB_CONTACT_ENV} setting is not set yet."),
+    (re.compile(re.escape(OFF_REPLY)), NO_CLOUD_MODE),
+    (re.compile(r'engine = "sqlite" in \[memory\]'), SEARCH),
+    (re.compile(r"the local backup"), "your hosted storage"),
+)
+# The private app's chat rules, word for word, except where it runs (a test checks the two stay in step).
+HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
+    "a friendly assistant on the user's computer", "a friendly assistant running in the cloud (Qwen 3.8 27B on Groq)")
 
 
 class DemoChatSession(ChatSession):
     def __init__(self, sandbox: Path, confirm: Callable[[str], bool], write: Callable[[str], None],
                  limits: DemoLimits, quota: SessionQuota, ledger: DailyLedger, concurrency: Concurrency,
-                 assistant_factory=None):
-        super().__init__(demo_settings(), demo_provider(), confirm, write, assistant_factory=assistant_factory,
-                         workspace=Path(sandbox), memory=False)
+                 assistant_factory=None, research_factory=None):
+        self.sandbox = Path(sandbox)
+        super().__init__(demo_settings(), demo_provider(), confirm, lambda text: write(self._hosted(text)),
+                         assistant_factory=assistant_factory, workspace=self.sandbox,
+                         research_factory=research_factory, memory=True)
+        if self.service is not None:  # no semantic index here, so nothing to reindex; status in hosted words
+            self.commands["memory reindex"] = lambda _arg: NO_REINDEX
+            self.commands["memory status"] = lambda _arg: self._memory_status()
         self.limits, self.quota, self.ledger, self.concurrency = limits, quota, ledger, concurrency
         llm = getattr(self.assistant, "llm", None)
         if llm is not None and hasattr(llm, "max_tokens"):
             llm.max_tokens = limits.max_output_tokens  # every agent call on the demo key
-        # Plain questions stream from Groq with the compact no-tools prompt (about 350 tokens instead of the
-        # agent's 1,500). Safe here: the demo has no memory and no private data to put in it.
-        self.chat_on_remote = True
+        # The planner, research run by code, the research fallback and the fast chat route run on Groq here: the
+        # visitor's data already lives on the host, so nothing private to this computer goes anywhere new.
+        self.remote_routes = True
+        self.model_label, self.search_setting = MODEL_LABEL, SEARCH_SETTING  # "who are you?" in visitors' words
         if hasattr(self.assistant, "chat_system_prompt"):
-            self.assistant.chat_system_prompt = DEMO_CHAT_PROMPT
+            self.assistant.chat_system_prompt = HOSTED_CHAT_PROMPT
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:
-        """One visitor message, after the limits. cloud is ignored: the demo has no cloud gateway."""
+        """One visitor message, after the limits. cloud is ignored: everything here runs in the cloud."""
+        result = self._limited_reply(request, before_model, on_text)
+        return Reply(result.kind, self._hosted(result.text))
+
+    def _limited_reply(self, request: str, before_model, on_text) -> Reply:
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
         text = request or ""
-        if " ".join(text.lower().split()) == "help":  # the demo's own help: only what works here; free
-            return Reply("help", DEMO_HELP.format(messages=self.limits.max_messages_per_session,
-                                                  chars=self.limits.max_input_chars))
+        if " ".join(text.lower().split()) == "help":  # the hosted help: free, like every refusal below
+            return Reply("help", self.help_text())
         if len(text) > self.limits.max_input_chars:
             return Reply("error", TOO_LONG.format(length=len(text), limit=self.limits.max_input_chars))
-        found = personal_data(text)
+        found = personal_data(BACKUP_NAME.sub(" ", text))  # a backup's time stamp is not an account number
         if found:
             return Reply("command", PERSONAL.format(what=" and ".join(found)))
         if self.quota.left <= 0:
@@ -96,11 +129,39 @@ class DemoChatSession(ChatSession):
         finally:
             self.concurrency.release()
 
+    def help_text(self) -> str:
+        """The hosted help with this session's limits, and a note when web search cannot run on this server."""
+        text = HOSTED_HELP.format(messages=self.limits.max_messages_per_session, chars=self.limits.max_input_chars)
+        search_off = self.research is None or self.research.unavailable_reason() is not None
+        return text + RESEARCH_OFF_HELP if search_off else text
+
+    def _hosted(self, text: str) -> str:
+        """The text in the hosted app's words: the visitor folder's server path replaced (a visitor learns nothing
+        about the host's file system) and the private app's config hints replaced by what is true here."""
+        for path in sorted({str(self.sandbox), str(self.sandbox.resolve()), self.sandbox.as_posix(),
+                            self.sandbox.resolve().as_posix()}, key=len, reverse=True):
+            text = text.replace(path, STORAGE)
+        for pattern, hosted in HOSTED_WORDING:
+            text = pattern.sub(hosted, text)
+        return text
+
+    def _memory_status(self) -> str:
+        facts = self.service.backup.all_facts()
+        active = sum(f.status == "active" for f in facts)
+        backups = self.service.list_backups()
+        return "\n".join((
+            f"Memory:   {active} saved, {len(facts) - active} forgotten, {self.service.count_turns()} history turns, "
+            f"in {STORAGE}",
+            f"Search:   {SEARCH} (there is no embedding model on the host)",
+            f"Backups:  {len(backups)}" + (f" (latest {backups[-1]})" if backups else ""),
+            "Kept:     for this browser session; Download my data under Settings and help saves a copy",
+        ))
+
 
 @contextmanager
 def _no_crewai_rate_limit_retry():
     """One Groq try per model call. CrewAI 1.15.28 retries a rate limit up to 3 times with 1-8 s waits whatever the
-    provider's max_retries (crewai.llms.retry); on a shared demo that triples the cost of a busy minute. Its own
+    provider's max_retries (crewai.llms.retry); on a shared host that triples the cost of a busy minute. Its own
     "a retry is already running" flag makes it call once. If CrewAI changes, test_crewai_still_retries_rate_limits
     fails and this needs a look; until then nothing else changes."""
     try:

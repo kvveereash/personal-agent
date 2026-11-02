@@ -191,6 +191,52 @@ def test_the_answer_says_what_is_switched_off():
     assert "uses keywords" in about_reply("capabilities", dataclasses.replace(base, keyword_only=True))
 
 
+def test_planning_is_offered_wherever_the_planner_route_runs():
+    base = Status(model="qwen/qwen3.8-27b", local=False, provider_name="groq", memory=True, memory_in_chat=False,
+                  keyword_only=False, research=True, search_name="wikipedia", search_off=False)
+    assert "- **Daily planning:** only with the local model." in about_reply("capabilities", base)
+    remote_planner = about_reply("capabilities", dataclasses.replace(base, planning=True))
+    assert "say \"plan my day: ...\"" in remote_planner and "only with the local model" not in remote_planner
+    local = about_reply("capabilities", dataclasses.replace(base, local=True, model="qwen3.5:2b"))
+    assert "say \"plan my day: ...\"" in local
+
+
+def test_a_readable_label_replaces_the_internal_provider_name():
+    base = Status(model="qwen/qwen3.8-27b", local=False, provider_name="groq-demo", memory=True, memory_in_chat=False,
+                  keyword_only=False, research=True, search_name="wikipedia", search_off=False,
+                  label="Qwen 3.8 27B on Groq")
+    for kind in ("identity", "capabilities"):
+        text = about_reply(kind, base)
+        assert "Qwen 3.8 27B on Groq" in text and "groq-demo" not in text and "qwen/qwen3.8-27b" not in text
+    unlabelled = about_reply("identity", dataclasses.replace(base, label=""))
+    assert "groq-demo, a hosted model (qwen/qwen3.8-27b)" in unlabelled  # the private app's wording is unchanged
+
+
+def test_the_search_off_line_names_the_setting_this_app_uses():
+    base = Status(model="qwen3.5:2b", local=True, provider_name="ollama-local", memory=True, memory_in_chat=True,
+                  keyword_only=False, research=True, search_name="wikipedia", search_off=True)
+    assert "off until PERSONAL_AGENT_WEB_CONTACT is set" in about_reply("capabilities", base)
+    hosted = about_reply("capabilities", dataclasses.replace(base, search_setting="this server's PA_DEMO_WEB_CONTACT setting"))
+    assert "off until this server's PA_DEMO_WEB_CONTACT setting is set" in hosted
+    assert "PERSONAL_AGENT_WEB_CONTACT" not in hosted
+
+
+def test_the_private_app_keeps_its_own_words_for_capabilities(tmp_path, monkeypatch):
+    """The private app on a remote model keeps the planner local, names its provider and its own contact setting."""
+    monkeypatch.setenv("GROQ_API_KEY", FAKE_KEY)
+    s = session(tmp_path, GROQ)
+    assert s.remote_routes is False and s.model_label == ""
+    text = s.reply("what can you do?").text
+    assert "- **Daily planning:** only with the local model." in text
+    assert "groq (qwen/qwen3.8-27b)" in text and "PERSONAL_AGENT_WEB_CONTACT" in text
+    assert Recorder.calls == []
+    s.close()
+    local = session(tmp_path / "local")
+    status = local._status()
+    assert status.local and status.search_setting == "PERSONAL_AGENT_WEB_CONTACT" and status.label == ""
+    local.close()
+
+
 def test_remote_models_are_described_honestly(tmp_path, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", FAKE_KEY)
     s = session(tmp_path, GROQ)

@@ -5,6 +5,32 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- Hosted app, Phase H1 (`docs/hosted-parity.md`; branch `hosted-parity`, not deployed): the public demo now has
+  the private app's features, on Groq, each visitor in their own temporary folder.
+  - Memory per visitor: remember, recall, change and forget (with confirmations), chat history given to the
+    model, `memory status`, `memory backup`/`backups`/`restore` inside the visitor's folder. Keyword search
+    (`[memory] engine = "sqlite"`): the host has no embedding model. Replies say "your hosted storage", never a
+    server path.
+  - The daily planner, research run by code (and saved to notes or to-dos), the research route's fallback and the
+    fast chat route run on Groq there (`ChatSession.remote_routes`, which replaces `chat_on_remote`; still off in
+    the private app).
+  - Web research and verification with the same checks, through the hosted app's own Wikimedia contact
+    (`PA_DEMO_WEB_CONTACT` secret); without it search is off and the replies say so.
+  - **Download my data** (`demo/export.py`): the visitor's to-dos, notes, saved memories and history as a zip of
+    JSON and Markdown, built through the stores, never the raw database files.
+  - The private app's cards and shortcuts, the full hosted help, and a notice saying what is sent to Groq and
+    Wikipedia.
+  - Honest capability answers on the hosted app: "who are you?" and "what can you do?" name the model as "Qwen 3.8
+    27B on Groq" (not the internal `groq-demo`), offer daily planning (it runs on Groq there), and when search is
+    off name `PA_DEMO_WEB_CONTACT` instead of the private app's `PERSONAL_AGENT_WEB_CONTACT`. `help` adds a
+    "research is off" line when search cannot run, and `/cloud` says everything already runs in the cloud instead
+    of pointing at `config/providers.toml`. The private app's answers are unchanged (`about.Status` gained
+    `label`, `planning` and `search_setting`, with defaults that keep its wording).
+  - Tests: `test_hosted_parity.py` (memory, history, isolation between visitors, backups, planner, research,
+    help, export, personal-data refusal, capability answers that follow the session's real tools, commands and
+    settings); the seven `test_demo.py` tests that described the pre-H1 demo now check the same boundaries for H1
+    (own key and contact only, memory file inside the visitor's folder, tools within the allowlist, no private-app
+    hints, notice, cards, help, prompt). Limits: data lasts for the browser session only; no accounts (H2).
 - The public demo has the private app's design. The page moved from `ui/app.py` into a shared `ui/page.py`
   (`render(profile)`), with no change to the private app's look or behaviour: its 50 UI tests pass unchanged.
   - Private profile (`ui/app.py`): `.env`, settings, `workspace/`, the local health check, the memory shortcuts

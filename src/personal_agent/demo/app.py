@@ -1,9 +1,10 @@
 """The public demo's page (Phase 2.3). Run through demo/streamlit_app.py, never through `personal_agent ui`.
 
-It draws the same page as the private app (ui/page.py) with the demo's profile: Qwen 3.8 27B in the cloud, a
-demo-mode notice, cards and help for what works here, and "Reset demo data". It reads one secret,
-GROQ_DEMO_API_KEY (Streamlit Community Cloud secrets, or the environment), and never loads .env, settings,
-memory or the private workspace. Each browser session gets its own sandbox (sandbox.py) and its own worker; the
+It draws the same page as the private app (ui/page.py) with the hosted profile: Qwen 3.8 27B in the cloud, the
+same cards and shortcuts, a notice saying what is sent to Groq and the research sites, "Download my data" and
+"Reset demo data". It reads its secrets (GROQ_DEMO_API_KEY, PA_DEMO_WEB_CONTACT and the PA_DEMO_* limits) from
+Streamlit Community Cloud secrets or the environment, and never loads .env, settings, the owner's memory or the
+private workspace. Each browser session gets its own sandbox (sandbox.py) and its own worker; the
 daily ledger and the concurrency limit are shared by every session of this server process. If the configuration
 is incomplete or unsafe, the page says so and stops: nothing is answered.
 """
@@ -15,18 +16,22 @@ import os
 
 import streamlit as st
 
-from personal_agent.demo.config import DEMO_KEY_ENV, DemoConfigError, demo_provider, load_limits
+from personal_agent.demo.config import (DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError, demo_provider,
+                                        load_limits)
+from personal_agent.demo.export import FILE_NAME, export_zip
 from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
 from personal_agent.demo.sandbox import demo_root, new_sandbox, remove_sandbox, sweep
 from personal_agent.demo.session import DemoChatSession
 from personal_agent.ui import page
 from personal_agent.ui import worker as backend
 
-MODEL_NAME = "Qwen 3.8 27B"
-SECRET_NAMES = (DEMO_KEY_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
+MODEL_NAME = DEMO_MODEL_NAME
+SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
                 "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S")
-NOTICE = ("Demo mode: made-up data. Your own copy of sample to-dos and notes, deleted after a while; reset it any "
-          "time under Settings and help. Please don't type personal information.")
+NOTICE = ("Hosted demo: your messages, and the to-dos, notes, memories and history they need, are sent to Groq "
+          "(the model); research questions also go to Wikipedia and the pages it reads. Your data is yours alone "
+          "and is deleted after a while; download or reset it under Settings and help. Please don't type "
+          "sensitive personal information.")
 
 
 def _secret(name: str) -> str | None:
@@ -46,21 +51,27 @@ def _shared(root: str, budget: int, concurrent: int):
 
 class DemoProfile(page.Profile):
     page_title = "Personal Agent demo"
+    # The private app's cards and shortcuts, saying where things are kept here.
     cards = (
-        ("todo", ":material/checklist:", "Add a to-do", "Added to your demo copy of the list",
-         "Add a to-do called "),
-        ("list", ":material/fact_check:", "See your to-dos", "Sample tasks to complete or delete",
-         "Show my to-dos"),
-        ("note", ":material/edit_note:", "Save a note", "A note in your demo copy", "Save a note called ideas: "),
-        ("ask", ":material/cloud:", "Ask a question", f"Answered by {MODEL_NAME} in the cloud", "Explain "),
+        ("todo", ":material/checklist:", "Add a to-do", "Kept in your own list for this session",
+         "Add to my to-dos: "),
+        ("research", ":material/travel_explore:", "Research a topic", "Read-only search, with its sources checked",
+         "research "),
+        ("note", ":material/edit_note:", "Save a note", "A note in your own storage", "Save a note called ideas: "),
+        ("remember", ":material/bookmark_heart:", "Remember something", "A fact it can recall later this session",
+         "Remember that "),
     )
-    shortcuts = (("nav_help", ":material/help:", "Help", "help"),)
+    shortcuts = (
+        ("nav_help", ":material/help:", "Help", "help"),
+        ("nav_status", ":material/database:", "Memory status", "memory status"),
+        ("nav_backups", ":material/inventory_2:", "Memory backups", "memory backups"),
+    )
     notice = NOTICE
-    stop_help = ("This is a hosted demo: just close the tab when you're done. Your demo copy of the to-dos and "
-                 "notes is deleted after a while.")
-    starting_text = "Starting the demo: preparing your copy of the sample to-dos and notes..."
+    stop_help = ("This is a hosted demo: just close the tab when you're done. Your to-dos, notes, memories and "
+                 "history are deleted after a while; download them first under Settings and help.")
+    starting_text = "Starting the demo: preparing your own storage with sample to-dos and notes..."
     activity_caption = f"Answered by {MODEL_NAME} on Groq; each model call has a 30 s limit."
-    new_chat_help = "Start a fresh chat; your demo to-dos and notes stay"
+    new_chat_help = "Start a fresh chat; your to-dos, notes and memories stay"
     route_labels = {"chat": "Cloud model"}
     cloud = None  # no Local/Cloud switch: everything here runs in the cloud
 
@@ -111,20 +122,27 @@ class DemoProfile(page.Profile):
         return "Demo paused: see the sidebar", ":material/error:", "red"
 
     def welcome_text(self) -> str:
-        return (f"Running on {MODEL_NAME} in the cloud, with made-up to-dos and notes. Ask anything, pick a start "
-                "below, or type **help**.")
+        return (f"Running on {MODEL_NAME} in the cloud, with your own to-dos, notes, memories and research for this "
+                "session. Ask anything, pick a start below, or type **help**.")
 
     def composer_caption(self) -> str:
         return (f"Personal Agent can make mistakes, so check important facts. Model: {MODEL_NAME} (cloud). "
                 f"{self.quota.left} of {self.quota.limit} demo messages left.")
 
     def settings_panel(self, state, worker: backend.ChatWorker, idle: bool) -> None:
-        st.caption(f"Model: {MODEL_NAME} on Groq (cloud). Demo mode: made-up data only.")
+        st.caption(f"Model: {MODEL_NAME} on Groq (cloud). Research: Wikipedia and the pages it links to.")
         st.caption(f"Messages left this session: {self.quota.left} of {self.quota.limit}.")
+        sandbox = state.sandbox  # built on click, on another thread, which cannot read state
+        st.download_button("Download my data", data=lambda: export_zip(sandbox), file_name=FILE_NAME,
+                           mime="application/zip", key="demo_export", icon=":material/download:", disabled=not idle,
+                           help="Your to-dos, notes, saved memories and chat history as a zip file.")
         st.button("Reset demo data", key="demo_reset", icon=":material/restart_alt:", disabled=not idle,
                   on_click=self.reset, args=(state,),
-                  help="A fresh copy of the sample to-dos and notes, and a fresh chat list. Your message count stays.")
-        st.caption("Memory, web research and your own files are switched off in the demo.")
+                  help="Deletes your to-dos, notes, memories and history and starts again from the samples. "
+                       "Your message count stays.")
+        if not os.environ.get(WEB_CONTACT_ENV):
+            st.caption(f"Web search is off on this server until its {WEB_CONTACT_ENV} setting is set, so research "
+                       "says so.")
 
     def reset(self, state) -> None:
         """A fresh copy of the sample data and an empty chat list; the session's message count is kept."""

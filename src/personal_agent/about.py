@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from personal_agent.config import CONTACT_ENV
+
 _IDENTITY = (r"(?:who|what) are you|who am i (?:talking|speaking) (?:to|with)|what is your name|"
              r"what's your name|introduce yourself|tell me about yourself")
 _CAPABILITIES = (r"what (?:can|could) you (?:do|help(?: me)?(?: do| with)?)(?: for me)?|what do you do|"
@@ -38,6 +40,9 @@ class Status:
     research: bool  # web research is enabled in the config
     search_name: str  # "wikipedia" or "marginalia"
     search_off: bool  # web search cannot run (e.g. no contact set)
+    label: str = ""  # a readable model name for people ("Qwen 3.8 27B on Groq"); "" shows provider and model id
+    planning: bool = False  # the daily planner runs on this remote model too (the hosted app); local always plans
+    search_setting: str = CONTACT_ENV  # the setting that turns web search on when search_off
 
 
 def about_kind(request: str) -> str | None:
@@ -53,13 +58,25 @@ def about_kind(request: str) -> str | None:
     return None
 
 
+def _remote_name(status: Status) -> str:
+    return status.label or status.provider_name
+
+
 def about_reply(kind: str, status: Status) -> str:
-    where = "a local model on this computer" if status.local else f"{status.provider_name}, a hosted model"
+    if status.local:
+        where = f"a local model on this computer ({status.model})"
+    elif status.label:
+        where = f"{status.label}, a hosted model in the cloud"
+    else:
+        where = f"{status.provider_name}, a hosted model ({status.model})"
     if kind == "identity":
-        return (f"I'm Personal Agent, your assistant running on {where} ({status.model}). I can keep your "
+        return (f"I'm Personal Agent, your assistant running on {where}. I can keep your "
                 "to-dos, notes and memories, chat, and do read-only web research when you ask. "
                 "Ask \"what can you do?\" for details, or type `help` for examples.")
-    model = f"the local model ({status.model})" if status.local else f"{status.provider_name} ({status.model})"
+    if status.local:
+        model = f"the local model ({status.model})"
+    else:
+        model = status.label or f"{status.provider_name} ({status.model})"
     return "\n".join([
         "I'm Personal Agent. Here is what I can do:",
         f"- **Chat:** answer general questions with {model}, from its general knowledge. It can be wrong; "
@@ -75,7 +92,7 @@ def about_reply(kind: str, status: Status) -> str:
 
 
 def _planning_line(status: Status) -> str:
-    if not status.local:
+    if not status.local and not status.planning:
         return "- **Daily planning:** only with the local model."
     return ("- **Daily planning:** say \"plan my day: ...\" with your tasks (or just \"plan my day\" to use your "
             "open to-dos) and I suggest an order of work. A plan changes nothing; I add the tasks to your "
@@ -89,7 +106,7 @@ def _memory_line(status: Status) -> str:
                 "and `clear history`")
     if not status.memory_in_chat:
         return (f"- **Memory:** \"remember that ...\" saves a fact, and {commands} work. Your saved memories are "
-                f"not shared with {status.provider_name}, so I can't search or change them in chat.")
+                f"not shared with {_remote_name(status)}, so I can't search or change them in chat.")
     keyword = " (semantic search is off, so search uses keywords)" if status.keyword_only else ""
     return ("- **Memory:** remember facts you tell me (\"remember that ...\"), then search, list, change and "
             f"forget them{keyword}. Changing and forgetting ask you first. Commands: {commands}.")
@@ -100,7 +117,7 @@ def _research_line(status: Status) -> str:
         return "- **Web research:** switched off in config/providers.toml."
     name = SEARCH_NAMES.get(status.search_name, status.search_name)
     if status.search_off:
-        return (f"- **Web research (read-only):** {name} search is off until PERSONAL_AGENT_WEB_CONTACT is set; "
+        return (f"- **Web research (read-only):** {name} search is off until {status.search_setting} is set; "
                 "I can still read a public page you link.")
     return ("- **Web research (read-only):** start a message with \"research ...\" and I search "
             f"{name}, read a page and answer with its sources. Links and quotations are checked against "

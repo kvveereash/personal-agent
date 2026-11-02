@@ -186,12 +186,38 @@ message box (it goes back to **Local (private)** after each message), or in the 
 ### Public demo (staging, separate from this app)
 
 `demo/streamlit_app.py` is a separate entry point for a hosted demo on Streamlit Community Cloud, with the same
-page design as this app (`ui/page.py`, shared by both): Groq (`qwen/qwen3.8-27b`) through the `GROQ_DEMO_API_KEY`
-secret only, plain questions streamed, made-up to-dos and notes in a fresh copy per visitor (with a reset
-button), and no memory, web research, `.env` or `workspace/`. Messages are limited per
-session, per day and at the same time, and refused when the limits cannot be checked. It is not deployed. See
-[docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the boundaries, the deployment steps and why
-its daily limit is not durable on that host.
+page design as this app (`ui/page.py`, shared by both) and the same chat logic (`ChatSession`), on Groq
+(Qwen 3.8 27B) through the `GROQ_DEMO_API_KEY` secret only. Since Phase H1 (branch `hosted-parity`, not deployed
+yet; staging still runs `demo-staging`) each visitor gets, in their own temporary folder:
+
+- **To-dos and notes**, starting from made-up samples, with the same confirmations (delete asks first).
+- **Memory**: "remember that ...", recall, change and forget (asks first), `memory status`, backups and restore,
+  and chat history the model can use. Search is by keywords: the host has no embedding model.
+- **Daily planning**: "plan my day: ..." on Groq, checked by code like the private app's planner.
+- **Web research and verification**: Wikipedia search and page reads with the same source, link and quote checks,
+  and research saved to notes or to-dos. Search needs the hosted app's own contact secret,
+  `PA_DEMO_WEB_CONTACT` (a project email or URL for Wikimedia's User-Agent rule, never the owner's); without it,
+  research and help say search is off.
+- **Download my data**: a zip of that visitor's to-dos, notes, saved memories and history, and **Reset demo data**.
+- "Who are you?", "what can you do?" and `help` are built by code from what that session really has.
+
+Limits and privacy boundaries:
+
+- **Cloud processing**: messages, and the to-dos, notes, memories and history a request needs, go to Groq;
+  research questions also go to Wikipedia and the pages it reads. The page says so before the first message.
+- **Not durable**: a visitor's data lasts for the browser session (until the tab closes, a reset, or the sweeper
+  after `PA_DEMO_SANDBOX_TTL_S`). There are no accounts and nothing survives a redeploy (durable accounts are
+  phase H2).
+- **Isolation**: visitors never share a folder, memory or history; a backup name cannot reach another folder.
+  Replies say "your hosted storage", never a server path.
+- **Never the owner's data**: the demo does not load `.env`, `config/providers.toml`, `workspace/` or the owner's
+  keys and contact. There is no Local/Cloud switch, and `/cloud` only replies that everything already runs in the
+  cloud.
+- **Limits**: messages per session, per day and at the same time, a length limit, and a personal-data check;
+  refused when the limits cannot be checked. The daily limit is not durable on that host.
+
+See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
+[docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.
 
 ### Web UI (optional)
 

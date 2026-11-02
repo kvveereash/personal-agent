@@ -138,7 +138,7 @@ def test_stream_reply_stops_at_the_providers_time_limit(monkeypatch):
 
 
 def test_a_remote_stream_sends_only_the_messages_and_no_tools(monkeypatch):
-    """Streaming to a remote provider exists for the public demo only (ChatSession.chat_on_remote); it never uses
+    """Streaming to a remote provider exists for the public demo only (ChatSession.remote_routes); it never uses
     the local Ollama client, and it sends exactly the given messages, with no tools and no retries."""
     import litellm
     import openai
@@ -160,7 +160,7 @@ def test_a_remote_stream_sends_only_the_messages_and_no_tools(monkeypatch):
 
 
 def test_a_private_session_keeps_the_chat_route_local(tmp_path):
-    assert session(tmp_path, GROQ).chat_on_remote is False
+    assert session(tmp_path, GROQ).remote_routes is False
 
 
 # --- ChatSession routing --------------------------------------------------------------------------------

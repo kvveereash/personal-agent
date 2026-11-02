@@ -11,6 +11,7 @@ from personal_agent.config import MemorySettings, ProviderConfig, Settings, WebS
 
 DEMO_KEY_ENV = "GROQ_DEMO_API_KEY"  # Streamlit Community Cloud secret; never GROQ_API_KEY
 DEMO_MODEL = "qwen/qwen3.8-27b"
+DEMO_MODEL_NAME = "Qwen 3.8 27B"  # what visitors read; DEMO_MODEL and the provider name stay internal
 LIMIT_PREFIX = "PA_DEMO_"
 
 
@@ -59,9 +60,18 @@ def demo_provider() -> ProviderConfig:
                           timeout_s=30.0, max_retries=0, api_key_env=DEMO_KEY_ENV)
 
 
-def demo_settings() -> Settings:
-    """No local model, no memory, no web research, no cloud gateway: the provider is the only one there is."""
+WEB_CONTACT_ENV = "PA_DEMO_WEB_CONTACT"  # the hosted app's own contact for Wikimedia, never the owner's
+
+
+def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
+    """The hosted app's settings, built in code. The provider is the only one there is (no local model, no cloud
+    gateway). Memory is on in keyword-search mode (there is no Ollama for embeddings on the host) and is given to
+    the model, because the visitor's memory already lives on the host. Web research is on with the hosted app's own
+    Wikimedia contact (PA_DEMO_WEB_CONTACT); without it, search is off and the app says so."""
+    env = os.environ if env is None else env
     provider = demo_provider()
+    contact = (env.get(WEB_CONTACT_ENV) or "").strip()
     return Settings(active=provider, fallback=None, providers={provider.name: provider}, allow_paid=False,
-                    memory=MemorySettings(engine="sqlite", local_provider=provider.name),
-                    web=WebSettings(enabled=False), cloud=None)
+                    memory=MemorySettings(engine="sqlite", local_provider=provider.name, share_with_remote=True),
+                    web=WebSettings(enabled=True, contact=contact, contact_source="environment" if contact else ""),
+                    cloud=None)

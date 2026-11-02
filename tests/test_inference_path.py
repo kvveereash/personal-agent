@@ -163,7 +163,7 @@ def test_the_fast_route_keeps_its_limits(tmp_path, monkeypatch):
     assert LOCAL.is_local and LOCAL.max_retries == 0 and LOCAL.timeout_s == 120
     # never a remote provider in the private app: the fast route stays local unless a session turns it on, and
     # only the public demo does (demo/session.py; llm.stream_reply can stream remotely for it)
-    assert s.chat_on_remote is False
+    assert s.remote_routes is False
     s.close()
 
 

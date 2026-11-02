@@ -1,6 +1,8 @@
-"""The public demo (Phase 2.3, personal_agent.demo): made-up data per visitor, Groq through the demo key only, no
-memory, web research or real workspace, and limits that refuse rather than guess. litellm.completion is faked
-(no network); every demo folder is a pytest temporary folder (never the real workspace)."""
+"""The public demo (Phase 2.3, personal_agent.demo; since Phase H1 the hosted app): made-up seed data per visitor,
+Groq through the demo key only, memory and web research kept inside the visitor's own folder (never the real
+workspace or the owner's settings), and limits that refuse rather than guess. litellm.completion is faked (no
+network); every demo folder is a pytest temporary folder (never the real workspace). The H1 features themselves
+are tested in test_hosted_parity.py."""
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +15,7 @@ from personal_agent.chat import ChatUnavailable
 from personal_agent.config import PROJECT_ROOT, WORKSPACE_DIR
 from personal_agent.demo.config import (
     DEMO_KEY_ENV,
+    WEB_CONTACT_ENV,
     DemoConfigError,
     DemoLimits,
     demo_provider,
@@ -28,11 +31,15 @@ from personal_agent.demo.session import (
     UNVERIFIED,
     DemoChatSession,
 )
+from personal_agent.tools import MEMORY_TOOL_NAMES, WEB_TOOL_NAMES
 
 DEMO_KEY = "gsk_FAKE_DEMO_KEY_0123456789"
 DEV_KEY = "gsk_FAKE_DEV_KEY_9876543210"
+OWNER_CONTACT = "owner@example.org"  # the private app's Wikimedia contact: the hosted app must never use it
 TODO_AND_NOTE_TOOLS = {"add_todo", "list_todos", "complete_todo", "delete_todo", "create_note", "read_note",
                        "list_notes"}
+# Every tool the hosted app may ever give the model (H1): the private app's allowlist, nothing more.
+HOSTED_TOOLS = TODO_AND_NOTE_TOOLS | MEMORY_TOOL_NAMES | WEB_TOOL_NAMES
 
 
 def groq_reply(text="Done."):
@@ -96,11 +103,18 @@ def test_a_bad_limit_stops_the_demo_instead_of_using_a_default(name, value):
 
 
 def test_the_demo_uses_only_its_own_key_and_model():
-    provider, settings = demo_provider(), demo_settings()
+    # The owner's key and Wikimedia contact are in this environment and must not be picked up.
+    owner_env = {"GROQ_API_KEY": DEV_KEY, "PERSONAL_AGENT_WEB_CONTACT": OWNER_CONTACT}
+    provider, settings = demo_provider(), demo_settings(owner_env)
     assert provider.api_key_env == DEMO_KEY_ENV == "GROQ_DEMO_API_KEY" and provider.model == "qwen/qwen3.8-27b"
     assert not provider.is_local and provider.max_retries == 0
     assert list(settings.providers) == ["groq-demo"] and settings.fallback is None and settings.cloud is None
-    assert settings.web.enabled is False
+    # Web research is on since H1, with the hosted app's own contact only; without it search stays off.
+    assert settings.web.enabled is True and settings.web.contact == "" and settings.web.contact_source == ""
+    hosted = demo_settings({**owner_env, WEB_CONTACT_ENV: "demo@example.org"})
+    assert hosted.web.contact == "demo@example.org" and hosted.web.contact_source == "environment"
+    # Memory is keyword search on the visitor's own backup: no local model, no embeddings.
+    assert settings.memory.engine == "sqlite" and settings.memory.local_provider == "groq-demo"
 
 
 def test_without_the_demo_key_nothing_starts_even_with_the_dev_key(env, monkeypatch):
@@ -153,16 +167,25 @@ def test_the_sweeper_deletes_only_old_copies(env):
 
 # --- what a demo session can do ---
 
-def test_no_memory_no_web_and_only_todo_and_note_tools(env):
+def test_memory_and_web_stay_in_the_visitors_folder_and_tools_stay_allowlisted(env):
     s = make(env)
-    assert s.service is None and s.research is None and s.commands == {}
-    assert not (s.box / "memory_backup.db").exists()
+    assert s.service is not None and s.research is not None
+    assert sorted(s.commands) == ["clear history", "memory backup", "memory backups", "memory reindex",
+                                  "memory restore", "memory status"]  # memory commands only: no others
     for request in ("what is the weather", "remember that I like tea", "search the web for cats", "show my notes"):
-        assert {t.name for t in s.assistant.tools_factory(request)} <= TODO_AND_NOTE_TOOLS, request
-    assert {t.name for t in s.assistant.tools_factory("summarise everything")} == TODO_AND_NOTE_TOOLS
-    assert s.reply("remember that I like tea").text.startswith("Not saved: memory is unavailable")
-    assert "Cloud mode is off" in s.reply("/cloud Explain vector databases").text
-    assert "web research is switched off" in s.reply("verify that the sky is blue").text
+        assert {t.name for t in s.assistant.tools_factory(request)} <= HOSTED_TOOLS, request
+    assert {t.name for t in s.assistant.tools_factory("summarise everything")} <= HOSTED_TOOLS
+    assert s.reply("remember that I like tea").text.startswith("Remembered #1")
+    # the memory file is created in the visitor's own folder, and nothing is written to the real workspace
+    memory_file = (s.box / "memory_backup.db").resolve()
+    assert memory_file.exists() and memory_file.is_relative_to(env["root"].resolve())
+    assert not memory_file.is_relative_to(PROJECT_ROOT.resolve())
+    cloud = s.reply("/cloud Explain vector databases").text
+    assert "Nothing was sent" in cloud and "providers.toml" not in cloud  # no private-app config hints
+    verify = s.reply("verify that the sky is blue").text  # no contact secret set: search is off and says so
+    assert "web search is off" in verify and "PA_DEMO_WEB_CONTACT" in verify
+    assert "PERSONAL_AGENT_WEB_CONTACT" not in verify and "providers.toml" not in verify
+    assert env["sent"] == []  # all of this was code: no model call
     s.close()
 
 
@@ -187,7 +210,8 @@ def test_agent_requests_use_the_demo_key_and_the_output_limit(env):
     [request] = env["sent"]
     assert request["api_key"] == DEMO_KEY and request["api_key"] != DEV_KEY
     assert request["max_tokens"] == 600 and request["model"] == "groq/qwen/qwen3.8-27b"
-    assert sorted(t["function"]["name"] for t in request["tools"]) == sorted(TODO_AND_NOTE_TOOLS)
+    sent_tools = {t["function"]["name"] for t in request["tools"]}
+    assert TODO_AND_NOTE_TOOLS <= sent_tools <= HOSTED_TOOLS  # the visitor's own data tools, nothing beyond the allowlist
     s.close()
 
 
@@ -381,7 +405,8 @@ def _wait_idle(at):
 def test_the_page_shows_the_notice_and_answers_from_its_own_copy(page, env):
     at = page()
     _wait_idle(at)
-    assert any("made-up data" in i.value for i in at.info)
+    [notice] = [i.value for i in at.info if i.value.startswith("Hosted demo:")]
+    assert "sent to Groq" in notice and "Wikipedia" in notice and "sensitive personal information" in notice
     at.chat_input[0].set_value("show my to-dos").run()
     _wait_idle(at)
     assert any("Water the office plants" in m.value for m in at.markdown)
@@ -462,12 +487,12 @@ def test_the_demo_has_the_private_apps_layout_and_only_its_own_features(page, en
     text = _all_text(at)
     assert at.title[0].value == "Welcome to Personal Agent" and "Personal Agent" in at.sidebar.header[0].value
     assert "Qwen 3.8 27B \u00b7 Cloud" in text and "Cloud model ready" in text
-    assert "Demo mode: made-up data" in text
+    assert "Hosted demo: your messages" in text and "sent to Groq" in text
     keys = {b.key for b in at.button} | {b.key for b in at.sidebar.button}
-    assert {"nav_new", "nav_help", "chats_toggle", "chats_search", "help", "demo_reset",
-            "card_todo", "card_list", "card_note", "card_ask"} <= keys
-    # nothing that does not work here
-    assert not keys & {"nav_status", "nav_backups", "card_research", "card_remember", "health_refresh"}
+    assert {"nav_new", "nav_help", "nav_status", "nav_backups", "chats_toggle", "chats_search", "help",
+            "demo_reset", "card_todo", "card_research", "card_note", "card_remember"} <= keys
+    # nothing that does not work here: no local model health check, no pre-H1 cards
+    assert not keys & {"health_refresh", "card_list", "card_ask"}
     assert len(at.segmented_control) == 0  # no Local/Cloud switch: everything runs in the cloud
     assert "Local model ready" not in text and "on this computer" not in text
 
@@ -475,14 +500,16 @@ def test_the_demo_has_the_private_apps_layout_and_only_its_own_features(page, en
 def test_a_card_fills_the_message_box_and_help_lists_only_what_works(page, env):
     at = page()
     _wait_idle(at)
-    at.button(key="card_list").click().run()
-    assert at.chat_input[0].value == "Show my to-dos"
+    at.button(key="card_todo").click().run()
+    assert at.chat_input[0].value == "Add to my to-dos: "
     at.button(key="help").click().run()
     _wait_idle(at)
-    help_text = _all_text(at)
+    help_text = _all_text(at).replace("\\", "")  # the page escapes Markdown characters such as "_"
     assert "show my to-dos" in help_text and "read note trip ideas" in help_text
-    assert "memory, web research and your own files are switched off" in help_text
-    assert "memory status" not in help_text and "forget memory" not in help_text
+    assert "memory status" in help_text and "forget memory" in help_text  # memory works here since H1
+    # no contact secret in this test: help says research is off, naming the hosted setting
+    assert "PA_DEMO_WEB_CONTACT" in help_text and "PERSONAL_AGENT_WEB_CONTACT" not in help_text
+    assert "/cloud" not in help_text and "providers.toml" not in help_text  # nothing from the private app
     assert at.session_state["quota"].used == 0  # help is free
 
 
@@ -502,7 +529,7 @@ def test_new_chat_keeps_the_visitors_data_and_lists_the_old_chat(page, env):
 def test_plain_questions_stream_from_groq_with_the_demo_prompt_and_no_tools(page, env, monkeypatch):
     from types import SimpleNamespace
 
-    from personal_agent.demo.session import DEMO_CHAT_PROMPT
+    from personal_agent.demo.session import HOSTED_CHAT_PROMPT
 
     gate = threading.Event()
     streamed = []
@@ -535,7 +562,7 @@ def test_plain_questions_stream_from_groq_with_the_demo_prompt_and_no_tools(page
     assert any("Cloud model" in m.value for m in at.markdown)  # the reply's chip
     [request] = streamed
     assert request["stream"] is True and "tools" not in request and request["api_key"] == DEMO_KEY
-    assert request["messages"][0] == {"role": "system", "content": DEMO_CHAT_PROMPT}
+    assert request["messages"][0] == {"role": "system", "content": HOSTED_CHAT_PROMPT}
     assert request["model"] == "groq/qwen/qwen3.8-27b"
 
 
