@@ -514,7 +514,7 @@ class ChatSession:
             answer = about_reply(kind, self._status())
             _save_exchange(service, self.session_id, request, answer, self.secrets, write)
             return answer
-        todo = parse_todo_request(request)
+        todo = parse_todo_request(request, self.todos)
         if todo is not None:  # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
             answer = run_todo_request(todo, self.todos, self.confirm)
             _save_exchange(service, self.session_id, request, answer, self.secrets, write)
@@ -836,7 +836,7 @@ class ChatSession:
         """Whether this computer would answer it with its own commands or a route for the person's data."""
         command = " ".join(message.lower().split())
         return bool(command == "help" or command in EXIT_WORDS or _match_command(command, message, self.commands)
-                    or parse_remember_that(message) or about_kind(message) or parse_todo_request(message)
+                    or parse_remember_that(message) or about_kind(message) or parse_todo_request(message, self.todos)
                     or parse_note_request(message) or verification_request(message) or is_research_request(message)
                     or is_planning_request(message) or parse_research_task(message))
 

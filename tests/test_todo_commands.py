@@ -430,3 +430,69 @@ def test_the_command_line_confirmation_is_the_one_asked(tmp_path):
 ])
 def test_todo_claims_on_a_todo_request(answer, about_todos, claims):
     assert claims_todo_change(answer, about_todos) is claims
+
+
+# --- "tick off / mark done" without the word "to-do" (2026-11-02): code, but only for an exact title ---------
+# In the latency tests of 2026-10-29 the model completed the to-do for such wordings in only 2 of 8 tries
+# (it claimed the change instead of calling the tool); the app's note caught every false claim.
+
+@pytest.mark.parametrize("text", [
+    "tick off buy milk", "Tick off Buy Milk.", "please tick off buy milk", "check off buy milk", "cross off buy milk",
+    "tick buy milk off", "tick buy milk off my list", "cross buy milk off my to-do list", "tick off buy milk from my list",
+    "mark buy milk as done", "mark buy milk as finished", "complete buy milk", "finish buy milk", 'tick off "buy milk"',
+])
+def test_completion_wordings_without_to_do_complete_an_exact_title_by_code(tmp_path, text):
+    s = session(tmp_path)  # NoModel: any model call fails the test
+    s.todos.add("buy milk")
+    s.todos.add("call the bank")
+    reply = s.reply(text).text
+    assert "Completed #1" in reply or "#1 [x] buy milk" in reply, reply
+    assert [(title, done) for _id, title, done, _at in rows(tmp_path)] == [("buy milk", True), ("call the bank", False)]
+    s.close()
+
+
+@pytest.mark.parametrize("text", [
+    "finish the report for me",  # a request for help, not a to-do: no to-do has that title
+    "tick off eggs",  # no such to-do
+    "mark the milk one as done",  # not the exact title: the agent decides
+    "I bought the milk, tick that one off my to-do list",
+    "tick off buy milk and then show my to-dos",  # more than one action
+    "complete buy",  # a part of a title is not the title
+])
+def test_other_wordings_still_go_to_the_agent(tmp_path, text):
+    store = TodoStore(tmp_path / "todos.db")
+    store.add("buy milk")
+    assert parse_todo_request(text, store) is None
+
+
+def test_without_the_store_only_the_to_do_wordings_count(tmp_path):
+    """Callers that pass no store keep the old behaviour: "tick off buy milk" is not recognised."""
+    assert parse_todo_request("tick off buy milk") is None
+    assert parse_todo_request("complete the buy milk to-do") == TodoRequest("complete", title="buy milk")
+
+
+def test_an_exact_title_already_done_is_reported_not_completed_again(tmp_path):
+    s = session(tmp_path)
+    s.todos.add("buy milk")
+    s.todos.complete(1)
+    reply = s.reply("tick off buy milk").text
+    assert "already done" in reply and "Nothing was changed" in reply
+    s.close()
+
+
+def test_two_open_to_dos_with_that_title_change_nothing_and_ask_which(tmp_path):
+    s = session(tmp_path)
+    s.todos.add("buy milk")
+    s.todos.add("buy milk")
+    reply = s.reply("mark buy milk as done").text
+    assert "2 open to-dos" in reply and "Nothing was changed" in reply
+    assert all(not done for _id, _title, done, _at in rows(tmp_path))
+    s.close()
+
+
+def test_the_cloud_gateway_keeps_these_wordings_on_this_computer(tmp_path):
+    s = session(tmp_path)
+    s.todos.add("buy milk")
+    assert s._handled_locally("tick off buy milk")
+    assert not s._handled_locally("finish the report for me")
+    s.close()

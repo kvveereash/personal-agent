@@ -78,6 +78,17 @@ _COMPLETE_TITLE = (
     rf"{_PLEASE}{_VERB}\s+(?:the\s+|my\s+)?{_TODO}(?:\s+item)?\s+(?:called|named|titled)\s+(?P<title>.+)",
     rf"{_PLEASE}mark\s+(?:the\s+|my\s+)?{_TODO}(?:\s+item)?\s+(?:called|named|titled)\s+(?P<title>.+?)\s+as\s+{_DONE}",
 )
+# Without the word "to-do": tick off X / tick X off my list / check off X / cross X off / mark X as done /
+# complete X / finish X. Taken only when X is exactly the title of a to-do (parse_todo_request's `store`);
+# otherwise the agent decides, so "finish the report for me" is never answered with "no to-do is called ...".
+# In the latency tests of 2026-10-29 the model completed a to-do in only 2 of 8 tries for such wordings.
+_LIST_TAIL = rf"(?:\s+(?:from|on|off)\s+(?:my\s+|the\s+)?(?:{_TODO}\s+)?list)?"
+_COMPLETE_EXACT = (
+    rf"{_PLEASE}(?:tick|check|cross)\s+off\s+(?:the\s+|my\s+)?(?P<title>.+?){_LIST_TAIL}",
+    rf"{_PLEASE}(?:tick|check|cross)\s+(?:the\s+|my\s+)?(?P<title>.+?)\s+off(?:\s+(?:my\s+|the\s+)?(?:{_TODO}\s+)?list)?",
+    rf"{_PLEASE}mark\s+(?:the\s+|my\s+)?(?P<title>.+?)\s+as\s+{_DONE}",
+    rf"{_PLEASE}(?:complete|finish)\s+(?:the\s+|my\s+)?(?P<title>.+)",
+)
 # Words that suggest more than one action: left to the agent. A new title may not mention to-dos either
 # ("add a to-do called milk, show my to-dos"); a title to complete may, as it must match an existing one.
 _NOT_A_TITLE = re.compile(r"\b(?:then|and\s+(?:then|also|show|list|complete|delete|remove|add))\b", re.IGNORECASE)
@@ -115,8 +126,10 @@ def _match(patterns, text: str):
     return None
 
 
-def parse_todo_request(user_input: str) -> TodoRequest | None:
-    """The add, list, complete or delete request in one plain line typed by the user, else None (the agent decides)."""
+def parse_todo_request(user_input: str, store: TodoStore | None = None) -> TodoRequest | None:
+    """The add, list, complete or delete request in one plain line typed by the user, else None (the agent decides).
+    With `store`, a completion that does not say "to-do" ("tick off buy milk") counts too, but only when its
+    title is exactly a to-do's title."""
     if "\n" in (user_input or "") or "\r" in (user_input or ""):
         return None
     text = _normalise(user_input)
@@ -136,6 +149,11 @@ def parse_todo_request(user_input: str) -> TodoRequest | None:
     if match := _match(_COMPLETE_TITLE, text):
         title = _title(match["title"])
         return TodoRequest("complete", title=title) if title else None
+    if store is not None and (match := _match(_COMPLETE_EXACT, text)):
+        title = _title(match["title"])
+        known = {" ".join(t.title.split()).casefold() for t in store.list(include_done=True)}
+        if title and " ".join(title.split()).casefold() in known:
+            return TodoRequest("complete", title=title)
     return None
 
 

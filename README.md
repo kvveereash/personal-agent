@@ -93,7 +93,10 @@ contact).
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
 - Plain add, list and complete requests (`add a to-do called ...`, `show all my to-dos`, `complete the ...
   to-do`, `mark #2 as done`) are carried out directly, with no model call, so they answer at once.
-  Completing by name needs the exact title; otherwise nothing changes and you are told why.
+  Completing by name needs the exact title; otherwise nothing changes and you are told why. Without the word
+  "to-do" (`tick off buy milk`, `tick buy milk off my list`, `mark buy milk as done`, `finish buy milk`), code
+  completes it only when the words are exactly one of your to-do titles; anything else ("finish the report for
+  me", "tick that one off") goes to the model as before.
 - Deleting one to-do by number (`delete #3`, `remove to-do 3`) is also handled directly: it names the to-do,
   asks you to confirm, and deletes only if you do. A missing number, `#0`, or several numbers in one request
   (`delete #3 and #4`) change nothing and say why. Nothing is left waiting for a later "yes".

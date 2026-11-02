@@ -376,6 +376,15 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   Everything else keeps its route; when in doubt, the full agent answers.
 
 ### Fixed
+- "Tick off / mark done" without the word "to-do" (`tick off buy milk`, `tick buy milk off my list`, `check
+  off` or `cross off X`, `mark X as done`, `complete X`, `finish X`) is now carried out by code with the
+  to-do tool, but only when X is exactly the title of one of your to-dos (case and spacing aside). In the
+  latency tests of 2026-10-29 the model completed such a to-do in only 2 of 8 tries; it usually claimed the
+  change without calling the tool (the app's note flagged every false claim). Anything else ("finish the
+  report for me", "tick that one off", a part of a title, several actions in one line) still goes to the model,
+  so a request for help is never answered with "no to-do is called ...". Two open to-dos with the same title
+  change nothing and ask which; a done one is reported, not completed again. The cloud gateway's "handled on
+  this computer" check uses the same rule (`parse_todo_request(text, store)`).
 - Full agent on Groq, checked live (2026-10-30, `qwen/qwen3.8-27b`, temporary workspace, three synthetic to-dos,
   web off): 9 requests through the real chat path. Every tool execution matched the answer: add (one and two in
   one request), list, complete, an absent #99 (the model listed and said there was no such item), and deletion,
