@@ -29,6 +29,38 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class ModelFamily:
+    """What Groq accepts for one family of models (Groq's docs and the G0 pre-implementation checks, 2026-11-02).
+    A setting the family does not accept is a 400 from Groq while someone waits; it is refused when the settings load
+    instead (check_model_settings)."""
+    name: str
+    prefix: str  # of the Groq model id
+    reasoning_efforts: frozenset[str]
+    reasoning_formats: frozenset[str]  # empty: reasoning_format must never be sent
+    vision: bool  # accepts images (nothing sends any yet; recorded for G1)
+
+
+MODEL_FAMILIES = (
+    ModelFamily("Qwen", "qwen/", frozenset({"none", "default", "low", "medium", "high"}),
+                frozenset({"hidden", "parsed", "raw"}), vision=True),
+    ModelFamily("GPT-OSS", "openai/gpt-oss-", frozenset({"low", "medium", "high"}), frozenset(), vision=False),
+)
+# What people read for a model id; any other model is shown as its id.
+MODEL_NAMES = {"qwen/qwen3.8-27b": "Qwen 3.8 27B", "openai/gpt-oss-120b": "GPT-OSS 120B"}
+
+
+def model_family(kind: str, model: str) -> ModelFamily | None:
+    """The Groq model family, or None (another provider, or a Groq model with no known rules)."""
+    if kind != "groq":
+        return None
+    return next((f for f in MODEL_FAMILIES if model.startswith(f.prefix)), None)
+
+
+def model_display_name(model: str) -> str:
+    return MODEL_NAMES.get(model, model)
+
+
+@dataclass(frozen=True)
 class ProviderConfig:
     name: str
     kind: str
@@ -41,10 +73,19 @@ class ProviderConfig:
     api_key_env: str | None = None
     reasoning_effort: str | None = None  # "none" turns off thinking on reasoning models
     keep_alive: str = ""  # local only: how long Ollama keeps the model loaded after a request ("" = its default)
+    reasoning_format: str | None = None  # Groq Qwen only ("hidden", "parsed", "raw"); never sent to GPT-OSS
 
     @property
     def litellm_model(self) -> str:
         return f"{self.kind}/{self.model}"
+
+    @property
+    def family(self) -> ModelFamily | None:
+        return model_family(self.kind, self.model)
+
+    @property
+    def vision(self) -> bool:
+        return self.family is not None and self.family.vision
 
     @property
     def is_local(self) -> bool:
@@ -130,6 +171,10 @@ class Settings:
     # The remote model one message may be sent to, with the person's approval each time (cloud_gateway.py).
     # None: cloud mode is off. Never the default for chat: `active` stays the local model.
     cloud: ProviderConfig | None = None
+    # A second remote model for the same company and key (check_backup). Configured only: with backup_mode "off"
+    # nothing ever sends it a request.
+    backup: ProviderConfig | None = None
+    backup_mode: str = "off"
 
 
 def get_api_key(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
@@ -164,6 +209,7 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         api_key_env=raw.get("api_key_env"),
         reasoning_effort=raw.get("reasoning_effort"),
         keep_alive=_keep_alive(raw.get("keep_alive", ""), f"Provider '{name}': keep_alive"),
+        reasoning_format=raw.get("reasoning_format"),
     )
 
     if provider.kind not in SUPPORTED_KINDS:
@@ -187,9 +233,30 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         raise ConfigError(f"Provider '{name}': timeout_s must be between 0 and {MAX_TIMEOUT_S}.")
     if not 0 <= provider.max_retries <= MAX_RETRIES_CAP:
         raise ConfigError(f"Provider '{name}': max_retries must be between 0 and {MAX_RETRIES_CAP}.")
-    if provider.reasoning_effort not in REASONING_EFFORTS:
-        raise ConfigError(f"Provider '{name}': reasoning_effort must be one of {sorted(e for e in REASONING_EFFORTS if e)}.")
+    check_model_settings(provider)
     return provider
+
+
+def check_model_settings(provider: ProviderConfig) -> None:
+    """reasoning_effort and reasoning_format as the model's family accepts them (MODEL_FAMILIES), so Groq never gets
+    a pair it rejects. Also used for the hosted app's providers, which are built in code."""
+    name, family = provider.name, provider.family
+    if family is None:
+        if provider.reasoning_effort not in REASONING_EFFORTS:
+            raise ConfigError(f"Provider '{name}': reasoning_effort must be one of "
+                              f"{sorted(e for e in REASONING_EFFORTS if e)}.")
+        if provider.reasoning_format is not None:
+            raise ConfigError(f"Provider '{name}': reasoning_format is only for Groq's Qwen models.")
+        return
+    effort, fmt = provider.reasoning_effort, provider.reasoning_format
+    if effort is not None and effort not in family.reasoning_efforts:
+        raise ConfigError(f"Provider '{name}': {family.name} models accept reasoning_effort "
+                          f"{sorted(family.reasoning_efforts)}, not '{effort}'.")
+    if fmt is not None and fmt not in family.reasoning_formats:
+        if not family.reasoning_formats:
+            raise ConfigError(f"Provider '{name}': {family.name} models do not accept reasoning_format.")
+        raise ConfigError(f"Provider '{name}': {family.name} models accept reasoning_format "
+                          f"{sorted(family.reasoning_formats)}, not '{fmt}'.")
 
 
 def _keep_alive(value: object, field: str = "[memory] embedding_keep_alive") -> str:
@@ -357,6 +424,17 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         if cloud.is_local:
             raise ConfigError("The cloud provider must be a remote provider ([settings] cloud).")
 
+    backup = None
+    backup_name = settings.get("cloud_backup", "")
+    backup_mode = settings.get("backup_mode", "off")
+    if backup_name:
+        if not isinstance(backup_name, str) or backup_name not in providers:
+            raise ConfigError(f"Backup provider '{backup_name}' is not defined ([settings] cloud_backup).")
+        if cloud is None:
+            raise ConfigError("[settings] cloud_backup needs a cloud provider ([settings] cloud) to back up.")
+        backup = providers[backup_name]
+    check_backup(cloud, backup, backup_mode, "[settings] backup_mode")
+
     return Settings(
         active=providers[active_name],
         fallback=fallback,
@@ -365,4 +443,32 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         memory=_parse_memory(data.get("memory", {}), providers, fallback),
         web=_parse_web(data.get("web", {}), env),
         cloud=cloud,
+        backup=backup,
+        backup_mode=backup_mode,
     )
+
+
+# "manual" (the person picks the backup for one message, approving it each time) is not built yet; automatic
+# fallback ("auto") waits for the failure policy (G0.2) and a benchmark of the backup (G0.6).
+BACKUP_MODES = {"off"}
+
+
+def check_backup(primary: ProviderConfig | None, backup: ProviderConfig | None, mode: object, setting: str) -> None:
+    """A backup model goes to the same company through the same key as the model it backs up, so choosing it never
+    sends anything to someone new. Only mode "off" exists: the backup is configured and never used."""
+    if mode not in BACKUP_MODES:
+        raise ConfigError(f'{setting} must be "off": choosing the backup for a message is not built yet, and '
+                          "automatic fallback stays off until the backup has been benchmarked.")
+    if backup is None:
+        return
+    name = backup.name
+    if primary is None:
+        raise ConfigError(f"Backup provider '{name}' has no model to back up.")
+    if backup.is_local or backup.cost != "free":
+        raise ConfigError(f"Backup provider '{name}' must be remote and free.")
+    if backup.model == primary.model and backup.kind == primary.kind:
+        raise ConfigError(f"Backup provider '{name}' must be a different model from '{primary.name}'.")
+    if backup.kind != primary.kind or backup.api_key_env != primary.api_key_env:
+        raise ConfigError(f"Backup provider '{name}' must use the same provider and key as '{primary.name}' "
+                          f"(kind '{primary.kind}', api_key_env '{primary.api_key_env}'), so it sends nothing to "
+                          "anyone new.")

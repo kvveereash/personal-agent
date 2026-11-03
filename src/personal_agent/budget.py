@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -101,9 +102,20 @@ class TokenBudget:
     stops the app for a minute, not for good."""
 
     def __init__(self, path: Path, tokens_per_minute: int = DEFAULT_TOKENS_PER_MINUTE, window_s: float = WINDOW_S,
-                 now: Callable[[], float] = time.time):
+                 now: Callable[[], float] = time.time, primary_model: str | None = None):
         self.path, self.limit, self.window_s, self._now = Path(path), int(tokens_per_minute), window_s, now
+        self.primary_model = primary_model
         self._lock = FileLock(str(self.path) + ".lock", timeout=LOCK_TIMEOUT_S)
+
+    def for_model(self, model: str | None) -> TokenBudget:
+        """The window for one model. Groq counts each model's tokens per minute separately (the primary hit 429 while
+        GPT-OSS had 7,862 of 8,000 left), so another model gets its own file beside this one, with the same limit.
+        Without a primary_model, or for the primary, this window."""
+        if not model or self.primary_model is None or model == self.primary_model:
+            return self
+        slug = re.sub(r"[^A-Za-z0-9.]+", "-", model).strip("-")
+        return TokenBudget(self.path.with_name(f"{self.path.stem}-{slug}{self.path.suffix}"), self.limit,
+                           self.window_s, self._now, primary_model=model)
 
     def _read(self, now: float) -> dict:
         empty = {"entries": [], "blocked_until": 0.0, "groq": None}
@@ -277,6 +289,7 @@ def guarded(params: Mapping) -> Iterator[None]:
     if token_budget is None:
         yield
         return
+    token_budget = token_budget.for_model(params.get("model"))  # each Groq model has its own per-minute budget
     reservation = token_budget.reserve(estimate_tokens(params))
     call = {"usage": None, "headers": {}}
     token = _call.set(call)

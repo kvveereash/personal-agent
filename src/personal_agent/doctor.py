@@ -117,6 +117,12 @@ class Diagnosis:
         return 1 if self.problems else 0
 
 
+def _backup_line(settings: Settings) -> str:
+    if settings.backup is None:
+        return "none"
+    return f"{settings.backup.label()}, mode {settings.backup_mode} (never sent a request)"
+
+
 def diagnose(settings: Settings, env: Mapping[str, str] | None = None) -> Diagnosis:
     cache: dict[str, list[str] | None] = {}
 
@@ -135,6 +141,7 @@ def diagnose(settings: Settings, env: Mapping[str, str] | None = None) -> Diagno
         "",
         f"Active provider:   {settings.active.label()}",
         f"Local fallback:    {settings.fallback.label() if settings.fallback else 'none'}",
+        f"Backup model:      {_backup_line(settings)}",
         f"Paid providers:    {'ALLOWED' if settings.allow_paid else 'blocked'}",
         "",
         "Providers:",

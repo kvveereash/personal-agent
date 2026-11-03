@@ -26,6 +26,8 @@ def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = 
         kwargs["base_url"] = provider.base_url
     if provider.reasoning_effort:
         kwargs["reasoning_effort"] = provider.reasoning_effort
+    if provider.reasoning_format:  # LiteLLM 1.106.1 passes it on only through extra_body (Qwen; check_model_settings)
+        kwargs["extra_body"] = {"reasoning_format": provider.reasoning_format}
     if provider.api_key_env:
         key = get_api_key(provider, env)
         if not key:

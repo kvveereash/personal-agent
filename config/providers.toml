@@ -19,6 +19,10 @@ allow_paid = false
 # the privacy check and your "yes". It gets only that message and a short generic instruction: no memories,
 # notes, to-dos, history, files or tools. "" turns cloud mode off. Chat still uses `active` (local) by default.
 cloud = "groq"
+# A second cloud model on the same Groq key: configured only. With backup_mode = "off" nothing ever sends it a
+# request; choosing it for one approved message is not built yet, and there is no automatic fallback.
+cloud_backup = "groq-backup"
+backup_mode = "off"
 
 [memory]
 # "crewai": CrewAI Memory (local semantic search) + SQLite backup in workspace/memory_backup.db
@@ -74,6 +78,16 @@ cost = "free"                      # free plan, rate limited
 api_key_env = "GROQ_API_KEY"
 timeout_s = 60
 max_retries = 1
+
+[providers.groq-backup]
+kind = "groq"
+model = "openai/gpt-oss-120b"      # text only; accepts reasoning_effort low/medium/high and no reasoning_format
+hosting = "remote"
+cost = "free"
+api_key_env = "GROQ_API_KEY"       # the same key as [providers.groq]: a backup never sends data to anyone new
+reasoning_effort = "low"           # its hidden reasoning counts against max_tokens
+timeout_s = 60
+max_retries = 0
 
 [providers.openrouter]
 kind = "openrouter"

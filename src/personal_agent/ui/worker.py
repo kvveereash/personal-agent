@@ -35,6 +35,7 @@ class Result:
     corrections: tuple[str, ...] = ()  # what code changed in the model's answer (ChatSession._corrections)
     sources: tuple[dict, ...] = ()  # pages the research tools read: title, url, chars, excerpt (context cards)
     facts: tuple[dict, ...] = ()  # saved facts given to the model: id, category, text (context cards)
+    model: str = ""  # the model that wrote the answer (ChatSession.answered_by); "" for code, errors and refusals
 
 
 EXCERPT_CHARS = 180
@@ -208,11 +209,13 @@ class ChatWorker:
                 with self._lock:  # the result is queued before the page can see the worker as idle
                     notes, self._notes = tuple(self._notes), []
                     session = self._session
+                    answered_by = getattr(session, "answered_by", None)
+                    model = answered_by() if callable(answered_by) and result.kind == "answer" else ""
                     self._results.put(Result(request, result, time.monotonic() - started, notes,
                                              getattr(session, "_route", ""),
                                              tuple(getattr(session, "_corrections", ()) or ()),
                                              source_cards(getattr(session, "_sources", ()) or ()),
-                                             fact_cards(getattr(session, "_context_facts", ()) or ())))
+                                             fact_cards(getattr(session, "_context_facts", ()) or ()), model))
                     self._job, self._partial = None, ""
         finally:
             self._session.close()

@@ -285,7 +285,8 @@ def render(profile: Profile) -> None:
     provider = profile.provider
 
     def reply_chips(message: dict) -> str:
-        """Under a reply: how it was made, whether code corrected the model's words, and how long it took."""
+        """Under a reply: how it was made, which model wrote it, whether code corrected the model's words, and how
+        long it took. The model chip means a change of model (local, cloud, a backup) is never silent."""
         chips = []
         route = ROUTE_CHIPS.get(message.get("route", ""))
         if message.get("route") == "cloud" and message.get("kind", "answer") == "command":
@@ -294,6 +295,8 @@ def render(profile: Profile) -> None:
             icon, local, hosted = route
             label = profile.route_labels.get(message.get("route", ""), local if provider.is_local else hosted)
             chips.append(f'<span class="pa-chip">{_icon(icon)}{_plain(label)}</span>')
+        if message.get("model"):
+            chips.append(f'<span class="pa-chip pa-chip-model">{_icon("memory")}{_plain(message["model"])}</span>')
         corrections = message.get("corrections", ())
         if corrections:
             detail = _plain("; ".join(corrections))
@@ -416,7 +419,7 @@ def render(profile: Profile) -> None:
         state.messages.append({"role": "assistant", "kind": result.reply.kind, "text": result.reply.text,
                                "seconds": result.seconds, "notes": list(result.notes), "route": result.route,
                                "corrections": list(result.corrections), "sources": list(result.sources),
-                               "facts": list(result.facts), "request": result.request})
+                               "facts": list(result.facts), "request": result.request, "model": result.model})
     idle = ready and not busy and not worker.unavailable
 
     def new_chat() -> None:

@@ -7,11 +7,23 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
-from personal_agent.config import MemorySettings, ProviderConfig, Settings, WebSettings
+from personal_agent.config import (
+    ConfigError,
+    MemorySettings,
+    ProviderConfig,
+    Settings,
+    WebSettings,
+    check_backup,
+    check_model_settings,
+    model_display_name,
+)
 
 DEMO_KEY_ENV = "GROQ_DEMO_API_KEY"  # Streamlit Community Cloud secret; never GROQ_API_KEY
 DEMO_MODEL = "qwen/qwen3.8-27b"
-DEMO_MODEL_NAME = "Qwen 3.8 27B"  # what visitors read; DEMO_MODEL and the provider name stay internal
+DEMO_MODEL_NAME = model_display_name(DEMO_MODEL)  # what visitors read; DEMO_MODEL and the provider name stay internal
+# A second Groq model on the same key, configured and never used: only PA_DEMO_BACKUP_MODE "off" is accepted.
+DEMO_BACKUP_MODEL = "openai/gpt-oss-120b"
+BACKUP_MODE_ENV = "PA_DEMO_BACKUP_MODE"
 LIMIT_PREFIX = "PA_DEMO_"
 
 
@@ -58,9 +70,39 @@ def load_limits(env: Mapping[str, str] | None = None) -> DemoLimits:
 
 
 def demo_provider() -> ProviderConfig:
-    """Groq through the demo's own key, one try per request (a rate limit is reported, not retried)."""
-    return ProviderConfig(name="groq-demo", kind="groq", model=DEMO_MODEL, hosting="remote", cost="free",
-                          timeout_s=30.0, max_retries=0, api_key_env=DEMO_KEY_ENV)
+    """Groq through the demo's own key, one try per request (a rate limit is reported, not retried).
+    reasoning_effort "none" is set rather than left to Groq's default, so a change there cannot quietly add hidden
+    reasoning tokens to every call (the pre-implementation checks found no difference from leaving it out)."""
+    return _checked(ProviderConfig(name="groq-demo", kind="groq", model=DEMO_MODEL, hosting="remote", cost="free",
+                                   timeout_s=30.0, max_retries=0, api_key_env=DEMO_KEY_ENV, reasoning_effort="none"))
+
+
+def demo_backup_provider() -> ProviderConfig:
+    """GPT-OSS 120B on the same key: configured so it is validated and testable, never sent a request (mode "off").
+    It accepts only reasoning_effort low, medium or high, and its hidden reasoning counts against max_tokens."""
+    return _checked(ProviderConfig(name="groq-demo-backup", kind="groq", model=DEMO_BACKUP_MODEL, hosting="remote",
+                                   cost="free", timeout_s=30.0, max_retries=0, api_key_env=DEMO_KEY_ENV,
+                                   reasoning_effort="low"))
+
+
+def _checked(provider: ProviderConfig) -> ProviderConfig:
+    try:
+        check_model_settings(provider)
+    except ConfigError as exc:  # a code error: the demo must not start with settings Groq would reject
+        raise DemoConfigError(str(exc)) from None
+    return provider
+
+
+def load_backup_mode(env: Mapping[str, str] | None = None) -> str:
+    """PA_DEMO_BACKUP_MODE: missing or "off". Anything else stops the demo (fail closed) instead of being ignored,
+    because a mode that does nothing would be a claim the app cannot keep."""
+    env = os.environ if env is None else env
+    mode = (env.get(BACKUP_MODE_ENV) or "off").strip().lower()
+    try:
+        check_backup(demo_provider(), demo_backup_provider(), mode, BACKUP_MODE_ENV)
+    except ConfigError as exc:
+        raise DemoConfigError(str(exc)) from None
+    return mode
 
 
 WEB_CONTACT_ENV = "PA_DEMO_WEB_CONTACT"  # the hosted app's own contact for Wikimedia, never the owner's
@@ -79,11 +121,12 @@ HOSTED_RESEARCH_MAX_ITER = 4  # search, read, answer, and one spare step
 def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
     """The hosted app's settings, built in code. The provider is the only one there is (no local model, no cloud
     gateway). Memory is on in keyword-search mode (there is no Ollama for embeddings on the host) and is given to
-    the model, because the visitor's memory already lives on the host. Web research is on with the hosted app's own
+    the model, because the visitor's memory already lives on the host. The backup model is configured and off. Web research is on with the hosted app's own
     Wikimedia contact (PA_DEMO_WEB_CONTACT); without it, search is off and the app says so. Research is smaller
     than in the private app (the HOSTED_* values above)."""
     env = os.environ if env is None else env
     provider = demo_provider()
+    backup_mode = load_backup_mode(env)
     contact = (env.get(WEB_CONTACT_ENV) or "").strip()
     return Settings(active=provider, fallback=None, providers={provider.name: provider}, allow_paid=False,
                     memory=MemorySettings(engine="sqlite", local_provider=provider.name, share_with_remote=True),
@@ -94,4 +137,4 @@ def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
                                     max_fetches_per_request=HOSTED_PAGE_READS,
                                     local_research_fetches=HOSTED_PAGE_READS,
                                     max_text_chars=HOSTED_EVIDENCE_CHARS),
-                    cloud=None)
+                    cloud=None, backup=demo_backup_provider(), backup_mode=backup_mode)

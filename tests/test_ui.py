@@ -700,6 +700,17 @@ def test_a_reply_shows_how_it_was_made_and_how_long_it_took(page):
     assert [m for m in at.chat_message if m.name == "user"][0].markdown[0].value == "help"  # no chips on my words
 
 
+def test_a_model_reply_names_its_model_and_a_code_reply_does_not(page):
+    """G0.4a: the model that wrote an answer is shown under it, so a change of model is never silent."""
+    at = page()
+    send(at, "help")
+    send(at, "hello there")
+    code_chips, agent_chips = chips(at)
+    assert 'class="pa-chip pa-chip-model"' not in code_chips
+    model = re.search(r'class="pa-chip pa-chip-model">.*?</span>([^<]+)</span>', agent_chips)
+    assert model and model.group(1).strip()
+
+
 def test_a_reply_that_code_corrected_says_so(page, monkeypatch):
     two = "DNA carries genetic instructions. It is a double helix."
     monkeypatch.setattr(FakeAssistant, "chat", lambda self, request, **kwargs: two, raising=False)

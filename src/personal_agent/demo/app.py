@@ -20,8 +20,8 @@ import streamlit as st
 from personal_agent import diagnostics
 from personal_agent.budget import TokenBudget
 from personal_agent.budget import enable as enable_token_budget
-from personal_agent.demo.config import (DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError, demo_provider,
-                                        load_limits)
+from personal_agent.demo.config import (BACKUP_MODE_ENV, DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError,
+                                        demo_provider, load_backup_mode, load_limits)
 from personal_agent.demo.export import FILE_NAME, export_zip
 from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
 from personal_agent.demo.sandbox import demo_root, new_sandbox, remove_sandbox, sweep
@@ -32,7 +32,7 @@ from personal_agent.ui import worker as backend
 MODEL_NAME = DEMO_MODEL_NAME
 SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
                 "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S",
-                "PA_DEMO_TOKENS_PER_MINUTE")
+                "PA_DEMO_TOKENS_PER_MINUTE", BACKUP_MODE_ENV)
 # Short on purpose: what leaves the browser and the one warning. Where data is kept is under Settings and help.
 NOTICE = ("Hosted demo: your messages and the data they need are sent to Groq; research also reads Wikipedia. "
           "Please don't type sensitive personal information.")
@@ -57,7 +57,8 @@ def _token_budget(root: str, tokens_per_minute: int) -> TokenBudget:
     """The per-minute token budget shared by every session and process of this server (budget.py). Its state is
     the file, so it is turned on afresh on every run rather than cached: a cached object would outlive a code update
     that reloads budget.py (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
-    return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute))
+    return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute,
+                                           primary_model=demo_provider().litellm_model))
 
 
 class DemoProfile(page.Profile):
@@ -95,6 +96,7 @@ class DemoProfile(page.Profile):
         diagnostics.enable()  # one line per Groq call in the server log: status, tokens, limits; never any text
         try:
             self.limits = load_limits()
+            load_backup_mode()  # only "off" exists: any other value stops the demo here, with a message
             self.root = demo_root()
         except DemoConfigError as exc:
             st.error(f"The demo is not configured safely, so it is stopped: {exc}")

@@ -5,6 +5,27 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.4a backup model, configured and off (`docs/g0.4-backup-model-plan.md`; not deployed). GPT-OSS 120B on Groq
+  is the backup in both apps: `[providers.groq-backup]` with `cloud_backup` and `backup_mode = "off"` in
+  `config/providers.toml`, and `groq-demo-backup` on the hosted app. Nothing sends it a request, and there is no
+  automatic fallback.
+  - Only mode `"off"` exists. Choosing the backup for one approved message (G0.4b) is not built yet, and automatic
+    fallback waits for the failure policy (G0.2) and a benchmark (G0.6). Any other `backup_mode` stops the private
+    app from loading. A `PA_DEMO_BACKUP_MODE` secret other than `off` stops the hosted app, with a message.
+  - A backup must use the same provider kind and the same key as the model it backs up, so it never sends data
+    to anyone new. It must also be remote, free and a different model.
+  - Model settings are checked per family when they load (`config.MODEL_FAMILIES`). GPT-OSS accepts
+    `reasoning_effort` low, medium or high and no `reasoning_format`. Qwen also accepts `none` and `default`, and
+    `reasoning_format` hidden, parsed or raw (sent through `extra_body`). A wrong pair is a `ConfigError`, not a
+    400 from Groq.
+  - The hosted Qwen now sends `reasoning_effort = "none"` explicitly on every call, so a change in Groq's default
+    cannot add hidden reasoning tokens. This is the item G0.3 left out.
+  - Each model has its own per-minute token window (`TokenBudget.for_model`), because Groq counts each model's
+    tokens separately. Only the primary's window is used while the backup is off.
+  - Every reply in the web UI shows the model that wrote it (`ChatSession.answered_by`, a model chip under the
+    reply). Replies written by code, errors and messages not sent to the cloud show none.
+  - `doctor` shows the backup and its mode.
+  - Tests: `test_backup_model.py`, plus one in `test_ui.py`.
 - G0.3 shared token budget for the hosted app (`budget.py`; on the staging app since 2026-11-02, checked live on
   2026-11-03 in `docs/g0.3-staging-research-test.md`): one sliding 60-second window of model
   tokens in a file under a lock, read and written by every visitor's session and every process on the server's

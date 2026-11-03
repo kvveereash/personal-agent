@@ -31,7 +31,7 @@ from personal_agent.cloud_gateway import (
     strip_prefix,
 )
 from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
-                                   get_api_key)
+                                   get_api_key, model_display_name)
 from personal_agent.doctor import ollama_models
 from personal_agent.llm import ProviderUnavailable, connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
@@ -619,6 +619,16 @@ class ChatSession:
                 self._warm_thread = threading.Thread(target=self.keep_warm, args=(self.provider,), daemon=True,
                                                      name="personal-agent-keep-alive")
                 self._warm_thread.start()
+
+    def answered_by(self) -> str:
+        """The model behind this request's answer, in readable words; "" when code answered. Shown under each reply, so
+        a change of model is never silent. Same rule as the timings log: the cloud model on the cloud route, else this
+        session's provider."""
+        if self._route == "code":
+            return ""
+        if self._route == "cloud":
+            return model_display_name(self.cloud.model) if self.cloud is not None else ""
+        return self.model_label or model_display_name(self.provider.model)
 
     def _status(self) -> Status:
         """What this chat can do right now, for the fixed identity and capability answers."""
