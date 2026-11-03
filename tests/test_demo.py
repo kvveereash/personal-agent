@@ -407,6 +407,7 @@ def test_the_page_shows_the_notice_and_answers_from_its_own_copy(page, env):
     _wait_idle(at)
     [notice] = [i.value for i in at.info if i.value.startswith("Hosted demo:")]
     assert "sent to Groq" in notice and "Wikipedia" in notice and "sensitive personal information" in notice
+    assert len(notice) <= 160  # one quiet line under the greeting, not a block of text
     at.chat_input[0].set_value("show my to-dos").run()
     _wait_idle(at)
     assert any("Water the office plants" in m.value for m in at.markdown)

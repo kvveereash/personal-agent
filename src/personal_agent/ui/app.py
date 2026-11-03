@@ -96,8 +96,8 @@ class PrivateProfile(page.Profile):
         return "Setup needed: see the sidebar", ":material/error:", "red"
 
     def welcome_text(self) -> str:
-        return (f"Running on {self.provider.model} {self.where}: your to-dos, notes and memories stay on "
-                "this laptop. Ask anything, pick a start below, or type **help**.")
+        return (f"{self.provider.model} {self.where}: your to-dos, notes and memories stay on this laptop. Pick a "
+                "start or type **help**.")
 
     def composer_caption(self) -> str:
         return (f"Personal Agent can make mistakes, so check important facts. Model: {self.provider.model} "

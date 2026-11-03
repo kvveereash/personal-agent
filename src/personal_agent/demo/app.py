@@ -33,10 +33,9 @@ MODEL_NAME = DEMO_MODEL_NAME
 SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
                 "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S",
                 "PA_DEMO_TOKENS_PER_MINUTE")
-NOTICE = ("Hosted demo: your messages, and the to-dos, notes, memories and history they need, are sent to Groq "
-          "(the model); research questions also go to Wikipedia and the pages it reads. Your data is yours alone "
-          "and is deleted after a while; download or reset it under Settings and help. Please don't type "
-          "sensitive personal information.")
+# Short on purpose: what leaves the browser and the one warning. Where data is kept is under Settings and help.
+NOTICE = ("Hosted demo: your messages and the data they need are sent to Groq; research also reads Wikipedia. "
+          "Please don't type sensitive personal information.")
 
 
 def _secret(name: str) -> str | None:
@@ -136,16 +135,15 @@ class DemoProfile(page.Profile):
         return "Demo paused: see the sidebar", ":material/error:", "red"
 
     def welcome_text(self) -> str:
-        return (f"Running on {MODEL_NAME} in the cloud, with your own to-dos, notes, memories and research for this "
-                "session. Ask anything, pick a start below, or type **help**.")
+        return f"{MODEL_NAME} in the cloud, with your own to-dos, notes and memories. Pick a start or type **help**."
 
     def composer_caption(self) -> str:
-        return (f"Personal Agent can make mistakes, so check important facts. Model: {MODEL_NAME} (cloud). "
-                f"{self.quota.left} of {self.quota.limit} demo messages left.")
+        return f"Can make mistakes, so check important facts \u00b7 {self.quota.left} of {self.quota.limit} messages left"
 
     def settings_panel(self, state, worker: backend.ChatWorker, idle: bool) -> None:
         st.caption(f"Model: {MODEL_NAME} on Groq (cloud). Research: Wikipedia and the pages it links to.")
         st.caption(f"Messages left this session: {self.quota.left} of {self.quota.limit}.")
+        st.caption("Your to-dos, notes, memories and history are yours alone and are deleted after a while.")
         sandbox = state.sandbox  # built on click, on another thread, which cannot read state
         st.download_button("Download my data", data=lambda: export_zip(sandbox), file_name=FILE_NAME,
                            mime="application/zip", key="demo_export", icon=":material/download:", disabled=not idle,

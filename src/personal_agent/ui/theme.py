@@ -172,7 +172,7 @@ code, pre {{ font-family: {MONO}; }}
 /* Welcome: the greeting as the h1, set in the style's one serif (installed with the operating system),
    a plain line under it with the one fact (where the model runs), then four tonal tiles of things the
    agent really does, each with what it does. */
-.st-key-welcome {{ padding-top: 40px; gap: 10px; }}
+.st-key-welcome {{ padding-top: 48px; gap: 8px; }}
 [data-testid="stMainBlockContainer"] .st-key-welcome :is(h1, h1 *) {{ font-family: {SERIF}; }}  /* beats the one-face rule */
 .st-key-welcome h1 {{
   font-size: 32px;  /* the app rules' ceiling for a title */
@@ -182,15 +182,21 @@ code, pre {{ font-family: {MONO}; }}
   color: var(--text);
   padding: 0 0 6px;
 }}
-.st-key-welcome [data-testid="stMarkdownContainer"] p {{ color: var(--muted); font-size: 16px; line-height: 1.55; max-width: 58ch; }}
-.st-key-cards {{ margin-top: 30px; gap: var(--gap); }}  /* about 50px below the greeting, with the column gap */
-.st-key-cards [data-testid="stHorizontalBlock"] {{ gap: var(--gap); }}
+.st-key-welcome [data-testid="stMarkdownContainer"] p {{ color: var(--muted); font-size: 16px; line-height: 1.55; max-width: 72ch; }}
+/* The notice (hosted app) is a quiet line under the greeting, not a banner: muted text on no panel */
+.st-key-welcome [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{
+  background-color: transparent; padding: 0; margin-top: 2px;
+}}
+.st-key-welcome [data-testid="stAlertContainer"] p {{ color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 72ch; }}
+.st-key-welcome [data-testid="stAlertDynamicIcon"] {{ font-size: 15px; color: var(--muted); }}
+.st-key-cards {{ margin-top: 36px; gap: 12px; }}  /* clear air below the greeting; tiles closer to each other */
+.st-key-cards [data-testid="stHorizontalBlock"] {{ gap: 12px; }}
 /* One tile: the tonal panel is the container; its button's hit area is stretched over the whole tile */
 [class*="st-key-tile_"] {{
   position: relative;
-  gap: 4px;
-  min-height: 108px;
-  padding: var(--pad);
+  gap: 2px;
+  min-height: 0;
+  padding: 14px 18px;
   background: var(--surface);
   border-radius: var(--radius-card);
   transition: background 0.2s var(--ease), transform 0.2s var(--ease);
