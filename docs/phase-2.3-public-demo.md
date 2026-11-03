@@ -1,9 +1,9 @@
 # Phase 2.3: the public demo (staging), updated for Phase H1
 
 Status: Phase 2.3 built the demo; Phase H1 (branch `hosted-parity`, see [hosted-parity.md](hosted-parity.md))
-gave it the private app's features. H1 is tested offline and **not deployed**: the `demo-staging` branch still
-holds the Phase 2.3 build until H1 is approved and pushed there. Public launch waits for your approval of the
-staging results.
+gave it the private app's features. H1 and the G0.3 work are on the `demo-staging` branch, which the staging app
+runs; they were checked live on 2026-11-03 ([g0.3-staging-research-test.md](g0.3-staging-research-test.md)).
+Public launch waits for your approval of the staging results.
 
 ## What it is
 

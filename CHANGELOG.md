@@ -5,7 +5,8 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
-- G0.3 shared token budget for the hosted app (`budget.py`; not deployed): one sliding 60-second window of model
+- G0.3 shared token budget for the hosted app (`budget.py`; on the staging app since 2026-11-02, checked live on
+  2026-11-03 in `docs/g0.3-staging-research-test.md`): one sliding 60-second window of model
   tokens in a file under a lock, read and written by every visitor's session and every process on the server's
   disk, so Groq's organisation-wide 8,000 tokens per minute is not left to per-session counters. Default 5,800
   (`PA_DEMO_TOKENS_PER_MINUTE`, 1 to 7,500). Each Groq call (agent step, streamed reply, single request) reserves
@@ -24,7 +25,8 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   is not shared between hosts. Tests: `test_budget.py` (reconciliation, exhaustion and the window, concurrent
   visitors and two sessions sharing one file, Groq's remaining-tokens header both ways, malformed headers and
   files, restarts, 429, capped holds and reset, a research step refused mid-request, the visitor's message).
-- Hosted app, Phase H1 (`docs/hosted-parity.md`; branch `hosted-parity`, not deployed): the public demo now has
+- Hosted app, Phase H1 (`docs/hosted-parity.md`; on the staging app from the `demo-staging` branch since
+  2026-11-02): the public demo now has
   the private app's features, on Groq, each visitor in their own temporary folder.
   - Memory per visitor: remember, recall, change and forget (with confirmations), chat history given to the
     model, `memory status`, `memory backup`/`backups`/`restore` inside the visitor's folder. Keyword search
@@ -67,7 +69,8 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
       visitors with separate copies.
     - Live streaming on Groq is tested offline only, with a faked stream: the demo key exists only in Community
       Cloud.
-- Public demo, staging build (Phase 2.3, `src/personal_agent/demo/`, entry `demo/streamlit_app.py`). Not deployed.
+- Public demo, staging build (Phase 2.3, `src/personal_agent/demo/`, entry `demo/streamlit_app.py`). Later
+  deployed to the staging app from the `demo-staging` branch; the Phase H1 entry above says what it runs now.
   - Groq `qwen/qwen3.8-27b` through `GROQ_DEMO_API_KEY` only (Streamlit Community Cloud secrets); never `.env` or
     the development key.
   - Each browser session gets its own temporary copy of made-up to-dos and notes (`demo/seed.json`), with a

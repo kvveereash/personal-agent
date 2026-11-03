@@ -187,8 +187,10 @@ message box (it goes back to **Local (private)** after each message), or in the 
 
 `demo/streamlit_app.py` is a separate entry point for a hosted demo on Streamlit Community Cloud, with the same
 page design as this app (`ui/page.py`, shared by both) and the same chat logic (`ChatSession`), on Groq
-(Qwen 3.8 27B) through the `GROQ_DEMO_API_KEY` secret only. Since Phase H1 (branch `hosted-parity`, not deployed
-yet; staging still runs `demo-staging`) each visitor gets, in their own temporary folder:
+(Qwen 3.8 27B) through the `GROQ_DEMO_API_KEY` secret only. The staging app runs the `demo-staging` branch, which
+has Phase H1 and the G0.3 work (checked live on 2026-11-03, see
+[docs/g0.3-staging-research-test.md](docs/g0.3-staging-research-test.md)). Each visitor gets, in their own
+temporary folder:
 
 - **To-dos and notes**, starting from made-up samples, with the same confirmations (delete asks first).
 - **Memory**: "remember that ...", recall, change and forget (asks first), `memory status`, backups and restore,
@@ -213,8 +215,9 @@ Limits and privacy boundaries:
 - **Never the owner's data**: the demo does not load `.env`, `config/providers.toml`, `workspace/` or the owner's
   keys and contact. There is no Local/Cloud switch, and `/cloud` only replies that everything already runs in the
   cloud.
-- **Limits**: messages per session, per day and at the same time, a length limit, and a personal-data check;
-  refused when the limits cannot be checked. The daily limit is not durable on that host.
+- **Limits**: messages per session, per day and at the same time, a length limit, a personal-data check, and a
+  per-minute model token budget shared by all visitors ([docs/g0.3-token-budget.md](docs/g0.3-token-budget.md));
+  refused when the limits cannot be checked. The daily limit and the token budget are not durable on that host.
 
 See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
 [docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.
