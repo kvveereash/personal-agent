@@ -6,8 +6,10 @@ that streams the fast chat route from local Ollama), so a provider change never 
 
 from __future__ import annotations
 
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 
@@ -19,6 +21,82 @@ from personal_agent.failures import message as failure_message
 
 class ProviderUnavailable(Exception):
     """A free provider could not serve the request (quota, network, auth)."""
+
+
+# --- benchmark-only instrumentation (benchmark.py, G0.6) ------------------------------------------------------
+# Off unless benchmark.benchmark_run() turns it on for its own run; the app never does, so with no probe every hook
+# below does nothing and what is sent, shown and kept is unchanged. While a probe is on it sees each model request
+# just before it is sent (it may refuse it by raising: then nothing is sent), the token usage each request reports
+# (for the local model, Ollama's prompt_eval_count and eval_count, which its OpenAI-compatible endpoint and LiteLLM
+# report as prompt_tokens and completion_tokens), and each failure. It is one process-wide setting rather than a
+# context variable because replies run in worker threads.
+
+_probe = None
+_probe_lock = threading.Lock()
+
+
+@contextmanager
+def benchmark_probe(probe) -> Iterator:
+    """Turn the probe on for the block (one at a time). For benchmark.py only."""
+    global _probe
+    with _probe_lock:
+        if _probe is not None:
+            raise RuntimeError("a benchmark probe is already on")
+        _probe = probe
+    try:
+        yield probe
+    finally:
+        with _probe_lock:
+            _probe = None
+
+
+def probe_active() -> bool:
+    return _probe is not None
+
+
+def _probe_request(model: str, local: bool, messages, tools, kind: str) -> None:
+    probe = _probe
+    if probe is not None:
+        probe.request(model=str(model or ""), local=local, messages=messages, tools=len(tools or []), kind=kind)
+
+
+def _probe_usage(model: str, usage, finish_reason: str | None = None) -> None:
+    probe = _probe
+    if probe is None or usage is None:
+        return
+    get = usage.get if isinstance(usage, Mapping) else (lambda name: getattr(usage, name, None))
+    prompt = get("prompt_tokens") if get("prompt_tokens") is not None else get("prompt_eval_count")
+    completion = get("completion_tokens") if get("completion_tokens") is not None else get("eval_count")
+    probe.usage(model=str(model or ""), prompt_tokens=prompt if isinstance(prompt, int) else None,
+                completion_tokens=completion if isinstance(completion, int) else None, finish_reason=finish_reason)
+
+
+def _probe_failure(model: str, exc: BaseException) -> None:
+    probe = _probe
+    if probe is not None:
+        probe.failure(model=str(model or ""), exc=exc)
+
+
+@cache
+def _probed_native_class(base: type) -> type:
+    """CrewAI's native client for the local model (OpenAI-compatible, to Ollama), with the probe's hooks. Used only
+    for a client built while a probe is on."""
+
+    class ProbedNativeLLM(base):
+        def call(self, messages, *args, **kwargs):
+            tools = kwargs.get("tools", args[0] if args else None)
+            _probe_request(self.model, True, messages, tools, "agent")
+            try:
+                return super().call(messages, *args, **kwargs)
+            except BaseException as exc:
+                _probe_failure(self.model, exc)
+                raise
+
+        def _track_token_usage_internal(self, usage_data):
+            _probe_usage(self.model, usage_data)
+            super()._track_token_usage_internal(usage_data)
+
+    return ProbedNativeLLM
 
 
 def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> dict:
@@ -64,12 +142,18 @@ def _litellm_client_class():
         # token budget (budget.py) must allow it before it is sent, and diagnostics.py records it; in the private app
         # both are off and do nothing.
         def _handle_non_streaming_response(self, params, *args, **kwargs):
-            with budget.guarded(params), diagnostics.observe("agent", params):
-                return super()._handle_non_streaming_response(params, *args, **kwargs)
+            _probe_request(params.get("model"), False, params.get("messages"), params.get("tools"), "agent")
+            try:
+                with budget.guarded(params), diagnostics.observe("agent", params):
+                    return super()._handle_non_streaming_response(params, *args, **kwargs)
+            except BaseException as exc:
+                _probe_failure(params.get("model"), exc)
+                raise
 
         def _track_token_usage_internal(self, usage_data):
             diagnostics.note_usage(usage_data)
             budget.note_usage(usage_data)
+            _probe_usage(self.model, usage_data)
             super()._track_token_usage_internal(usage_data)
 
     return LiteLLMWithoutCacheMarker
@@ -88,6 +172,8 @@ def build_crewai_llm(provider: ProviderConfig, env: Mapping[str, str] | None = N
         # Personal Agent never uses LiteLLM's MCP gateway, so the handler is skipped; CrewAI passes this through
         # to litellm.completion. Remove it once test_litellm_tool_call_without_skip_still_fails starts failing.
         llm = _litellm_client_class()(**kwargs, _skip_mcp_handler=True)
+    elif _probe is not None and provider.is_local:  # benchmark only: the same client, with the probe's hooks
+        llm.__class__ = _probed_native_class(type(llm))
     return llm
 
 
@@ -118,6 +204,7 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
     start = time.perf_counter()
     try:
         params = {**kwargs, "messages": messages, "max_tokens": max_tokens}
+        _probe_request(kwargs["model"], provider.is_local, messages, None, "single")
         with budget.guarded(params), diagnostics.observe("single", params) as seen:
             response = litellm.completion(
                 messages=messages,
@@ -130,7 +217,10 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
             budget.note_response(response)
             if seen is not None:
                 seen.response(response)
+        choices = getattr(response, "choices", None) or [None]
+        _probe_usage(kwargs["model"], getattr(response, "usage", None), getattr(choices[0], "finish_reason", None))
     except Exception as exc:  # every failure classified once (failures.py), with its message; never retried
+        _probe_failure(kwargs.get("model"), exc)
         raise ProviderUnavailable(failure_message(classify(exc, provider), provider, exc)) from exc
     latency = time.perf_counter() - start
 
@@ -187,14 +277,22 @@ def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int
     client = openai.OpenAI(base_url=provider.base_url.rstrip("/") + "/v1", api_key="ollama",
                            timeout=provider.timeout_s, max_retries=0)
     extra = {"reasoning_effort": provider.reasoning_effort} if provider.reasoning_effort else {}
+    if _probe is not None:  # benchmark only: Ollama then reports the usage in the last chunk
+        extra["stream_options"] = {"include_usage": True}
     deadline = time.monotonic() + provider.timeout_s
     parts: list[str] = []
-    stream = client.chat.completions.create(model=provider.model, messages=messages, max_tokens=max_tokens,
-                                            stream=True, **extra)
+    _probe_request(provider.model, True, messages, None, "stream")
+    try:
+        stream = client.chat.completions.create(model=provider.model, messages=messages, max_tokens=max_tokens,
+                                                stream=True, **extra)
+    except BaseException as exc:
+        _probe_failure(provider.model, exc)
+        raise
     try:
         for chunk in stream:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timed out)")
+            _probe_usage(provider.model, getattr(chunk, "usage", None))
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
                 parts.append(delta)
@@ -209,15 +307,26 @@ def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: i
                    on_text: Callable[[str], None] | None, env: Mapping[str, str] | None) -> str:
     """The same streamed request to a remote provider (Groq in the public demo): exactly these messages, no
     tools, no retries; the key comes from the provider's own variable (connection_kwargs)."""
-    import litellm
-
     kwargs = connection_kwargs(provider, env)
     kwargs["api_base"] = kwargs.pop("base_url", None)
     deadline = time.monotonic() + provider.timeout_s
     parts: list[str] = []
     params = {**kwargs, "messages": messages, "max_tokens": max_tokens}
+    _probe_request(kwargs["model"], False, messages, None, "stream")
+    try:
+        return _stream_remote_call(provider, params, kwargs, max_tokens, deadline, parts, on_text)
+    except BaseException as exc:
+        _probe_failure(kwargs["model"], exc)
+        raise
+
+
+def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, max_tokens: int, deadline: float,
+                        parts: list[str], on_text: Callable[[str], None] | None) -> str:
+    import litellm
+
+    messages = params["messages"]
     with budget.guarded(params), diagnostics.observe("stream", params) as seen:
-        counting = seen is not None or budget.active() is not None
+        counting = seen is not None or budget.active() is not None or _probe is not None
         extra = {"stream_options": {"include_usage": True}} if counting else {}  # usage in the last chunk
         stream = litellm.completion(messages=messages, max_tokens=max_tokens, stream=True, num_retries=0,
                                     max_retries=0, **kwargs, **extra)
@@ -230,6 +339,7 @@ def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: i
             if seen is not None:
                 seen.usage(getattr(chunk, "usage", None))
             budget.note_usage(getattr(chunk, "usage", None))
+            _probe_usage(kwargs["model"], getattr(chunk, "usage", None))
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
                 parts.append(delta)

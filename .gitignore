@@ -21,6 +21,8 @@ data/
 
 # Live evaluation results (python -m personal_agent eval)
 evals/results/
+# Benchmark results (python -m personal_agent benchmark)
+benchmarks/results/
 
 # Streamlit secrets (the demo key lives only in Streamlit Community Cloud secrets)
 .streamlit/secrets.toml

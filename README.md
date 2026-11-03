@@ -392,6 +392,24 @@ memory, instruction following and honesty), through the real chat path:
 
 See [evals/README.md](evals/README.md) for the cases, the criteria and a sample report.
 
+### Model benchmark
+
+An opt-in benchmark compares the three models on 20 synthetic cases.
+- Track A: all three, through the cloud gateway's text-only path.
+- Track B: Qwen 2B and Qwen 27B, in a real chat session with tools and memory.
+- Track G: two gates that need no model.
+
+It reports quality separately from rate limits, timeouts and other infrastructure failures:
+
+```powershell
+.\.venv\Scripts\python.exe -m personal_agent benchmark              # dry run: the plan and token estimates; sends nothing
+.\.venv\Scripts\python.exe -m personal_agent benchmark --track G    # the gates: no model, no network
+```
+
+A live run names one track and one provider. A Groq model also needs `--cloud NAME` and its name typed at a
+prompt. There is never a fallback to another model, and every request is audited before it is sent. See
+[benchmarks/README.md](benchmarks/README.md).
+
 ## Response times
 
 Measured on this laptop (CPU only, no GPU) with the shipped configuration (`qwen3.5:2b`, model kept loaded),
@@ -470,10 +488,12 @@ src/personal_agent/
   web.py, search.py, research.py   read-only web client, search, evidence selection, citation checks
   doctor.py                    the setup report
   evals.py                     the opt-in live evaluation runner (python -m personal_agent eval)
+  benchmark.py                 the opt-in model benchmark (python -m personal_agent benchmark)
   style.py                     the rule-based style check shared by the tests and the evaluation
   ui/                          optional web UI: app.py (Streamlit page), worker.py (chat thread), launch.py
 tests/                         offline tests (and opt-in live tests)
 evals/                         live evaluation cases (cases.json) and how to run them
+benchmarks/                    benchmark cases (cases.json, synthetic) and how to run them
 ```
 
 ## License

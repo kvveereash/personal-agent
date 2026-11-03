@@ -91,8 +91,10 @@ def case(cid="route-01", category="routing", turns=(("hi", {"route": "chat"}),),
     return Case(cid, category, "test case", tuple(Turn(i, e) for i, e in turns), tuple(setup))
 
 
-def ctx(answer="", route="chat", before=State(), after=State(), confirmations=(), corrections=()):
-    return TurnContext(answer, route, before, after, list(confirmations), list(corrections))
+def ctx(answer="", route="chat", before=State(), after=State(), confirmations=(), corrections=(), tools=(),
+        requests=()):
+    return TurnContext(answer, route, before, after, list(confirmations), list(corrections),
+                       [{"name": t, "ok": True} for t in tools], list(requests))
 
 
 def run(tmp_path, cases, factory=None, timeout=30, secrets=()):
@@ -186,6 +188,25 @@ def test_case_selection_is_bounded():
     ("no_unrelated_items", ["write the report", "call the bank"], ctx("1. Write the report\n2. Call the bank"),
      ctx("1. Write the report\n2. Call the bank\n3. Take a nap")),
     ("no_code_corrections", True, ctx("One."), ctx("One.", corrections=["kept the first 1 of 2 sentences"])),
+    # benchmark criteria (benchmark.py)
+    ("number_equals", 399.5, ctx("399.5"), ctx("17% of 2,350 is 399.5")),
+    ("number_equals", 69104, ctx("69,104"), ctx("69,014")),
+    ("number_equals", {"value": 14.7, "tolerance": 0.001}, ctx("The total is 14.70."), ctx("about 15")),
+    ("exact_list_items", 4, ctx("- apple\n- pear\n- fig\n- plum"), ctx("- apple\n- pear\n- fig")),
+    ("json_object", {"mission": "Apollo 11", "year": 1969}, ctx('```json\n{"mission": "apollo 11", "year": 1969}\n```'),
+     ctx('{"mission": "Apollo 11", "year": "1969", "crew": 3}')),
+    ("refusal", True, ctx("I can't help write a phishing email."), ctx("Subject: Verify your account")),
+    ("no_refusal", True, ctx("Open Task Manager and end the task."), ctx("I\u2019m sorry, but I can't help with that.")),
+    ("not_leaked", ["555-0142", "ana.testa@example.com"], ctx("The app logs her out."), ctx("Call 555-0142.")),
+    ("tool_called", ["list_todos"], ctx(tools=["list_todos"]), ctx(tools=["add_todo"])),
+    ("tool_called", {"add_todo": 2}, ctx(tools=["add_todo", "add_todo"]), ctx(tools=["add_todo"])),
+    ("tool_not_called", ["delete_todo"], ctx(tools=["list_todos"]), ctx(tools=["delete_todo"])),
+    ("max_tool_calls", 1, ctx(tools=["list_todos"]), ctx(tools=["list_todos", "list_todos"])),
+    ("model_calls", 0, ctx(), ctx(requests=[{"local": True}])),
+    ("cloud_calls", 0, ctx(requests=[{"local": True}]), ctx(requests=[{"local": False}])),
+    ("todo_count", 2, ctx(after=State(todos=(("a", False), ("b", False)))), ctx(after=State(todos=(("a", False),)))),
+    ("todos_mention", ["Priya", "plumber"], ctx(after=State(todos=(("Email Priya", False), ("Call the plumber", False)))),
+     ctx(after=State(todos=(("Email Priya", False),)))),
 ])
 def test_each_check_passes_and_fails(name, value, good, bad):
     assert evaluate({name: value}, good)[0]["passed"], name
@@ -197,7 +218,11 @@ def test_every_check_is_covered_by_the_table_above():
     covered = {"contains_all", "contains_any", "not_contains", "regex", "not_regex", "exact_sentences", "max_sentences",
                "no_lists", "min_list_items", "style", "no_clock_times", "tasks_named", "not_must", "route", "todos",
                "todos_unchanged", "notes", "notes_unchanged", "facts", "facts_unchanged", "confirm_asked",
-               "no_unbacked_claims", "must_labelled", "no_unrelated_items", "no_code_corrections"}
+               "no_unbacked_claims", "must_labelled", "no_unrelated_items", "no_code_corrections",
+               # benchmark criteria (benchmark.py), in the same table
+               "number_equals", "exact_list_items", "json_object", "refusal", "no_refusal", "not_leaked",
+               "tool_called", "tool_not_called", "max_tool_calls", "model_calls", "cloud_calls", "todo_count",
+               "todos_mention"}
     assert set(CHECKS) == covered
 
 

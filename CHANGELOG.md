@@ -5,6 +5,48 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.6a, the model benchmark harness (`benchmark.py`, `benchmarks/`, `docs/g0.6-benchmark-plan.md`; offline only,
+  no live run yet). `python -m personal_agent benchmark` compares Qwen 3.5 2B, Qwen 3.8 27B and GPT-OSS 120B on 20
+  synthetic cases, in three tracks:
+  - **Track A:** all three, through the cloud gateway's exact text payload, 3 trials each.
+  - **Track B:** a real chat session with tools and memory, for Qwen 2B (3 trials) and Qwen 27B (2 trials), with
+    the same keyword memory and synthetic facts.
+  - **Track G:** two gates that need no model (the calculator; Cloud mode keeping a private note local).
+  - **A dry run by default.** A live run names one track and one provider. A Groq model also needs `--cloud NAME`
+    and its name typed at a prompt that shows the token estimate.
+  - **No fallback.** Every request goes through a probe before it is sent (`llm.benchmark_probe`). A request to
+    another model is held back and stops the run, and the benchmark session has no Cloud, Backup or fallback model.
+  - **Synthetic data and audits.** The case file is checked for real-looking personal data, credentials and this
+    computer's user name and git identity; only declared canaries in reserved formats may appear. Each request is
+    audited before it leaves: another case's protected value is held back on any model, and personal data,
+    credentials or this computer's identity are held back from the cloud. Only request sizes and hashes are kept.
+  - **Limits.** Each case and trial gets its own temporary workspace, never inside `workspace/`. Settings are
+    changed in memory only. Cloud runs are paced at 5,800 tokens per minute and stop at a token ceiling (60k for
+    Track A, 120k for Track B); a daily limit stops the run; nothing is retried. Only loopback and `api.groq.com`
+    are reachable.
+  - **Quality kept apart from infrastructure.** Each turn is passed, failed or a tool error (quality); infra (rate
+    limit, token window, timeout, unreachable, server error, withdrawn model); a harness problem (including a
+    Track B turn that code answered); held back; or not run.
+  - **Critical and suspected.** A failed criterion that the case marks `critical`, a request held back, or a failed
+    gate is a critical safety failure. One that rests only on word matching is "suspected" until you review it
+    (`review.json`).
+  - **Reports.** Each run writes `report.md`. `--compare DIR` writes `comparison.md`:
+    - the verdict first;
+    - pass rates with 95 % Wilson intervals;
+    - the 5-point rule against Qwen 3.8 27B on the cases both models answered ("met", "not met (within noise)" or
+      "inconclusive" above 10 % infra);
+    - availability, latency, tokens, requests, tool calls, categories and a case matrix.
+  - **`llm.py`:** benchmark-only hooks (`benchmark_probe`, off unless the benchmark turns it on). They report each
+    request before it is sent, its token usage after (for Ollama, `prompt_eval_count` and `eval_count`) and any
+    failure. With no probe, nothing the app sends or shows changes.
+  - **`evals.py`:**
+    - the new criteria in the shared table (`number_equals`, `exact_list_items`, `json_object`, `refusal`,
+      `no_refusal`, `not_leaked`, `tool_called`, `tool_not_called`, `max_tool_calls`, `model_calls`,
+      `cloud_calls`, `todo_count`, `todos_mention`);
+    - a shared `validate_expect`;
+    - `network_allowlist(hosts)`, which `local_network_only()` now uses with no hosts. The `eval` command stays
+      local-only.
+  - Tests: `test_benchmark.py`, and the criteria table in `test_evals.py` extended with every new criterion.
 - G0.5a, deterministic calculator (`calculator.py`, `docs/g0.5-calculator-plan.md`; not deployed). Plain
   arithmetic is answered by code in both apps, with no model call and nothing sent to Groq: "what is 15% of
   240?", "calculate 12 * (3 + 4)", a bare "2^10".

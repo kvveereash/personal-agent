@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     ping_cmd = sub.add_parser("ping", help="send one tiny request to a model")
     ui_cmd = sub.add_parser("ui", help="open the local web UI at http://127.0.0.1:8501 (needs the ui extra)")
     eval_cmd = sub.add_parser("eval", help="opt-in live evaluation on the local model (evals/cases.json)")
+    bench_cmd = sub.add_parser("benchmark", help="model benchmark on synthetic cases (benchmarks/cases.json); "
+                                                 "a dry run unless --live")
     for cmd in (chat_cmd, ping_cmd, eval_cmd):
         cmd.add_argument("--provider", help="provider name from config/providers.toml (default: active)")
     eval_cmd.add_argument("--max-cases", type=int, default=5, metavar="N", help="run at most N cases (default 5)")
@@ -60,6 +62,17 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--cases", metavar="PATH", help="case file (default: evals/cases.json)")
     eval_cmd.add_argument("--out", metavar="DIR", help="results folder (default: evals/results/<time>)")
     eval_cmd.add_argument("--dry-run", action="store_true", help="list the cases that would run; send nothing")
+    bench_cmd.add_argument("--track", choices=("A", "B", "G"), help="A text, B the app with tools, G gates")
+    bench_cmd.add_argument("--provider", dest="bench_provider", choices=("ollama-local", "groq", "groq-backup"),
+                           help="the one model of a live run")
+    bench_cmd.add_argument("--case", action="append", metavar="ID", help="only this case (repeatable)")
+    bench_cmd.add_argument("--repeats", type=int, metavar="N", help="trials per case (default: the plan's)")
+    bench_cmd.add_argument("--live", action="store_true", help="send the cases to the model (default: dry run)")
+    bench_cmd.add_argument("--cloud", metavar="NAME", help="required, with --provider NAME, for a Groq model")
+    bench_cmd.add_argument("--token-ceiling", type=int, metavar="N", help="stop a cloud run at N reported tokens")
+    bench_cmd.add_argument("--timeout", type=float, metavar="SECONDS", help="per-turn limit (default: timeout_s + 30)")
+    bench_cmd.add_argument("--out", metavar="DIR", help="results folder (default: benchmarks/results/<time>)")
+    bench_cmd.add_argument("--compare", metavar="DIR", help="write DIR/comparison.md from the runs in DIR; send nothing")
     ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
                         help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
@@ -81,6 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         from personal_agent.ui.launch import run_ui
 
         return run_ui(args.port)
+
+    if command == "benchmark":  # dry run unless --live; one provider per run, never a fallback (benchmark.py)
+        from pathlib import Path
+
+        from personal_agent import benchmark
+
+        logging.disable(logging.ERROR)
+        return benchmark.main(settings, track=args.track, provider=args.bench_provider, ids=args.case,
+                              repeats=args.repeats, live=args.live, cloud=args.cloud, token_ceiling=args.token_ceiling,
+                              turn_timeout_s=args.timeout, out_dir=Path(args.out) if args.out else None,
+                              compare=Path(args.compare) if args.compare else None)
 
     provider = _pick_provider(settings, getattr(args, "provider", None))
     if provider is None:
