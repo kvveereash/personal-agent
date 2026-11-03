@@ -62,6 +62,11 @@ def _remote_name(status: Status) -> str:
     return status.label or status.provider_name
 
 
+CALCULATOR = ("- **Calculator:** add, subtract, multiply, divide, powers and percentages (\"what is 15% of 240?\"), "
+              "worked out exactly by code and shown step by step, never by the model. Word problems still go to "
+              "the model.")
+
+
 def about_reply(kind: str, status: Status) -> str:
     if status.local:
         where = f"a local model on this computer ({status.model})"
@@ -84,6 +89,7 @@ def about_reply(kind: str, status: Status) -> str:
         "- **To-dos:** add, list, complete and delete to-dos. Deleting asks you to confirm first.",
         "- **Notes:** create, read and list notes. An existing note is never overwritten, and notes can't be "
         "edited or deleted from the chat.",
+        CALCULATOR,
         _planning_line(status),
         _memory_line(status),
         _research_line(status),

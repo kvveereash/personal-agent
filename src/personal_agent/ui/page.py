@@ -37,6 +37,7 @@ PREVIEW_CHARS = 70
 # beautifului.dev's AI-interface primitives (MIT), redrawn in this app's own style with Streamlit and CSS.
 ROUTE_CHIPS = {
     "code": ("bolt", "Handled by code", "Handled by code"),
+    "calc": ("calculate", "Calculated by code", "Calculated by code"),
     "chat": ("chat_bubble", "Local model", "Hosted model"),
     "plan": ("event_note", "Planner, local model", "Planner, hosted model"),
     "agent": ("handyman", "Agent with tools", "Agent with tools"),

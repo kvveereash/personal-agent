@@ -16,6 +16,7 @@ from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
+from personal_agent.calculator import calculation_reply, parse_calculation
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
     BACKUP_PREFIX,
@@ -105,6 +106,7 @@ HELP = """Type a question or a request and press Enter.
 Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
            delete #1 (asks you first)    |   save a note called ideas: ...   |   read note ideas
            remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
+           what is 15% of 240?           |   calculate 12 * (3 + 4)          |   2^10
 Commands:  help                  show this message
            memory status         where memory is stored and whether semantic search is on
            memory backup         save a copy of memory_backup.db in workspace/backups
@@ -132,6 +134,7 @@ RESEARCH_OFF_REPLY = "I can't research that right now: web search is off, so not
 # the route, the memory lookup ("context_s"), the model call ("model_s"), everything else ("other_s") and
 # the total. Never the request or the answer. The file is renamed to timings.1.jsonl when it gets large.
 TIMINGS_FILE = Path("logs") / "timings.jsonl"
+CODE_ROUTES = ("code", "calc")  # answered by code, with no model: "calc" is arithmetic (calculator.py)
 MAX_TIMINGS_BYTES = 1_000_000
 # After these failures of the usual cloud model, the reply offers the backup (manual mode only): it has its own
 # per-minute budget and may answer. An offer the person may take with a new approval, never a switch.
@@ -524,7 +527,7 @@ class ChatSession:
         cloud = self._cloud_used or self.cloud  # the model the cloud route sent to: the backup when chosen
         line = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "route": self._route,
                 "model": (cloud.model if self._route == "cloud" and cloud else
-                          self.provider.model if self._route != "code" else None), "ok": ok,
+                          self.provider.model if self._route not in CODE_ROUTES else None), "ok": ok,
                 **{f"{name}_s": round(seconds, 3) for name, seconds in self._timings.items()},
                 "other_s": round(max(0.0, total - sum(self._timings.values())), 3), "total_s": round(total, 3)}
         try:
@@ -555,6 +558,11 @@ class ChatSession:
         kind = about_kind(request)
         if kind is not None:  # "who are you?" / "what can you do?": a fixed, accurate answer, no model call
             answer = about_reply(kind, self._status())
+            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+            return answer
+        answer = calculation_reply(request)
+        if answer is not None:  # plain arithmetic: worked out exactly by code (calculator.py), no model call
+            self._route = "calc"
             _save_exchange(service, self.session_id, request, answer, self.secrets, write)
             return answer
         todo = parse_todo_request(request, self.todos)
@@ -649,7 +657,7 @@ class ChatSession:
         """The model behind this request's answer, in readable words; "" when code answered. Shown under each reply, so
         a change of model is never silent. Same rule as the timings log: the cloud model on the cloud route, else this
         session's provider."""
-        if self._route == "code":
+        if self._route in CODE_ROUTES:
             return ""
         if self._route == "cloud":
             used = self._cloud_used or self.cloud
@@ -920,7 +928,8 @@ class ChatSession:
         return bool(command == "help" or command in EXIT_WORDS or _match_command(command, message, self.commands)
                     or parse_remember_that(message) or about_kind(message) or parse_todo_request(message, self.todos)
                     or parse_note_request(message) or verification_request(message) or is_research_request(message)
-                    or is_planning_request(message) or parse_research_task(message))
+                    or is_planning_request(message) or parse_research_task(message)
+                    or parse_calculation(message) is not None)
 
     def _private_context(self, message: str) -> PrivateContext:
         """What the stores hold, for the overlap check, read locally. If they cannot be read, the message counts

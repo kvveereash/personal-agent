@@ -31,7 +31,7 @@ class Result:
     reply: Reply
     seconds: float
     notes: tuple[str, ...]  # warnings the chat wrote while answering (e.g. history not saved)
-    route: str = ""  # how it was answered: "code", "chat", "plan", "agent" or "research" (ChatSession._route)
+    route: str = ""  # how it was answered: "code", "calc", "chat", "plan", "agent" or "research" (ChatSession._route)
     corrections: tuple[str, ...] = ()  # what code changed in the model's answer (ChatSession._corrections)
     sources: tuple[dict, ...] = ()  # pages the research tools read: title, url, chars, excerpt (context cards)
     facts: tuple[dict, ...] = ()  # saved facts given to the model: id, category, text (context cards)

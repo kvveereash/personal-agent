@@ -5,6 +5,37 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.5a, deterministic calculator (`calculator.py`, `docs/g0.5-calculator-plan.md`; not deployed). Plain
+  arithmetic is answered by code in both apps, with no model call and nothing sent to Groq: "what is 15% of
+  240?", "calculate 12 * (3 + 4)", a bare "2^10".
+  - **Exact:** each number is a `Fraction` made from the digits typed (`ast.get_source_segment`), never from a
+    float, so `0.1 + 0.2` is 0.3 and `1 / 3` is "0.333333333333 (exactly 1/3)". Whole numbers get thousands
+    separators; other values show 12 significant digits, with the exact fraction when it is short or "rounded"
+    when it is not.
+  - **Transparent:** the expression as read ("12x(3+4)" is shown as "12 × (3 + 4)"), one working line per step
+    (at most 12), how anything was read, and "Worked out by code, not by the model.". The web UI chip says
+    **Calculated by code** and no model is named; the timings log records no model.
+  - **Percentages, with stated semantics:** `15% of 240` is 36; `240 + 15%` is 276 (the calculator convention,
+    and the reply says so: "240 + 15% is read as 240 plus 15% of 240"); `240 × 15%` is 36; `15%` alone is 0.15;
+    `what percent of 120 is 30`, `percentage change from 80 to 100`, `increase/decrease 80 by 25%`. `%` between
+    two numbers is the remainder, and the reply says that too.
+  - **Safe:** read with `ast.parse` only; just numbers, `+ - * / // % **` and signs are allowed. Names, calls,
+    attributes, subscripts, strings, booleans, complex numbers and every other node are refused, and there is no
+    `eval()`, `exec()` or `compile()`. Limits: 200 characters, 60 numbers and operators, 20 levels of brackets, 32
+    levels in the parsed expression, an exponent of at most 1,000 (checked before the power is worked out), and
+    any numerator or denominator of at most 3,322 bits (about 1,000 digits) at every step.
+  - **Routing:** `calculate / compute / evaluate / work out ...` is explicit. `what is ...`, `how much is ...` and a
+    bare expression need an operator, and dates, times, phone numbers, versions, scores and ranges are rejected
+    before anything is parsed, so they keep their usual route. Requests with other words (`what is 2 + 2 in
+    binary?`, `add 2 + 2 to my to-dos`, word problems) are unchanged. It runs after the "who are you?" answers and
+    before the to-do and note parsers ("remember that ..." still comes first).
+  - **Privacy:** a calculation counts as handled on this computer, so Cloud and Backup mode keep it local with the
+    existing reason, and **Answer on this computer** works it out. No provider, default or key changed.
+  - Help (`help` in both apps) has a calculator example, and "what can you do?" a **Calculator** line.
+  - Tests: `test_calculator.py` (operations, exactness, percentages, formatting, working, errors, limits with
+    timing, the AST whitelist, hostile input, no eval/exec/compile, 3,000 random inputs) and `test_calc_route.py`
+    (what is and is not intercepted, no model call, history, timings, order with "remember that" and to-dos, the
+    hosted app with no Groq call, Cloud and Backup mode, the chip, help and capability text).
 - G0.4b, manual backup model in the private app (`docs/g0.4-backup-model-plan.md`; not deployed). GPT-OSS 120B
   (`[providers.groq-backup]`) is used only for a message the person chooses for it: `/backup <message>` in the
   command line, or **Backup** next to Local and Cloud in the web UI (one message, then back to Local).

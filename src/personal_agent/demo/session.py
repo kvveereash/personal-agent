@@ -47,6 +47,7 @@ Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
            delete #1 (asks you first)    |   save a note called ideas: ...   |   read note trip ideas
            remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
            research the history of tea   |   verify that the Moon has no air   |   plan my day: gym, groceries
+           what is 15% of 240?           |   calculate 12 * (3 + 4)          |   2^10
 Commands:  help                  show this message
            memory status         how much is saved and how memory search works here
            memory backup         save a copy of your memory in your hosted storage

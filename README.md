@@ -88,6 +88,31 @@ sentences"), are left as written. Sentences are found by a rule, not a parser (s
 lists only what Personal Agent implements and says what is switched off (for example web search without a
 contact).
 
+### Calculator
+
+Plain arithmetic is worked out by code (`calculator.py`), never by the model: exactly, the same way every time,
+with the working shown and "Worked out by code, not by the model." at the end. No model is called and nothing is
+sent anywhere, in the private and the hosted app alike; the web UI marks the reply **Calculated by code**.
+
+- `what is 15% of 240?`, `calculate 12 * (3 + 4)`, `2^10`, `84 ÷ 12`, `12x(3+4)`, `1,234 + 1`, `0.1 + 0.2` (exactly
+  0.3), `1 / 3` (0.333333333333, exactly 1/3).
+- Operators: `+ - * / // % **` (also `× ÷ − ^`, and `x` between numbers), brackets, signs. `%` between two numbers
+  is the remainder and the reply says so.
+- Percentages: `15% of 240` is 36; `240 + 15%` is 276, the way a calculator reads it (15% of 240 added), and the
+  reply says how it was read; `240 × 15%` is 36; `what percent of 120 is 30`, `percentage change from 80 to 100`,
+  `increase 80 by 25%`.
+- `calculate`, `compute`, `evaluate` and `work out` are explicit: `calculate 3-2` is 1. `what is ...`, `how much
+  is ...` and a bare expression are worked out only when they cannot be something else: dates (`2026-11-03`,
+  `3/11/2026`), times (`10:30`), phone numbers, versions (`1.2.3`), scores and ranges (`3-2`, `10-12`) keep their
+  usual route. Anything with other words (`what is 2 + 2 in binary?`, `add 2 + 2 to my to-dos`, word problems)
+  goes where it went before.
+- Refused in words, with nothing guessed: division by zero, fractional powers (`2 ** 0.5`), ambiguous commas
+  (`1,5`), unreadable input, and anything too large (over 200 characters, 60 numbers and operators, 20 levels of
+  brackets, an exponent above 1,000, or a number over about 1,000 digits). The text is read with Python's `ast`
+  parser and only numbers and arithmetic operators are allowed; it is never run as code.
+- In Cloud or Backup mode a calculation stays on this computer ("a command or a request about your own data,
+  which this computer handles"); **Answer on this computer** works it out by code.
+
 ### To-dos and notes
 
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
@@ -203,6 +228,8 @@ temporary folder:
 - **Memory**: "remember that ...", recall, change and forget (asks first), `memory status`, backups and restore,
   and chat history the model can use. Search is by keywords: the host has no embedding model.
 - **Daily planning**: "plan my day: ..." on Groq, checked by code like the private app's planner.
+- **Calculator**: plain arithmetic and percentages worked out by code, with no Groq call (see
+  [Calculator](#calculator)).
 - **Web research and verification**: Wikipedia search and page reads with the same source, link and quote checks,
   and research saved to notes or to-dos. Search needs the hosted app's own contact secret,
   `PA_DEMO_WEB_CONTACT` (a project email or URL for Wikimedia's User-Agent rule, never the owner's); without it,
@@ -409,6 +436,10 @@ web or in your data gets every tool. An answer that says it searched when no sea
   names and numbers inside sentences, not a name that starts a sentence or a paraphrase, and the model may
   list what you did not ask for (cons for "pros").
 - To-dos and notes cannot be edited in place, and notes cannot be deleted from the chat.
+- The calculator has no functions (`sqrt`, `abs`, `round`) and does not read word problems ("3 items at 4.50
+  plus tax"), which still go to the model. Without "calculate", a dash between two numbers with no spaces
+  (`5-3`) is left alone as a possible score, range or phone number; write `5 - 3` or `calculate 5-3`. Currency
+  signs and units (`$240`, `15 kg`) are not read.
 - The daily planner checks the model's plan with rules: a task counts as present when at least half its key
   words appear, and "must-do" and "optional" are read from each task's line or the heading above it. When a
   plan drops your must-do label, a note restores it; when it leaves out half your tasks or more, or lists more
@@ -432,6 +463,7 @@ src/personal_agent/
   chat.py                      ChatSession (one chat), chat loop, routing, confirmations, memory commands
   routing.py                   which requests may take the fast chat route (no tools)
   about.py                     the fixed "who are you?" / "what can you do?" answers
+  calculator.py                arithmetic worked out by code: exact, with the working shown
   tools.py                     the allowlisted tools
   todos.py, notes.py           to-do database and notes folder
   memory.py, memory_service.py, semantic.py, memory_answers.py   memory
