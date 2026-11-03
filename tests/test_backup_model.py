@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import litellm
 import pytest
+from test_cloud_gateway import GENERIC, cloud  # noqa: F401  (cloud is a fixture)
 from test_demo import env, make  # noqa: F401  (env is a fixture)
 from test_hosted_parity import stream_of
 
@@ -273,6 +274,41 @@ def test_answered_by_names_the_model_or_nothing():
     assert ChatSession.answered_by(session_like("chat", local)) == "qwen3.5:2b"
     assert ChatSession.answered_by(session_like("cloud", local, cloud=groq())) == "Qwen 3.8 27B"
     assert ChatSession.answered_by(session_like("research", groq(), label=MODEL_LABEL)) == MODEL_LABEL
+
+
+def test_the_private_app_cannot_load_with_manual_mode_yet(tmp_path):
+    """Manual mode (choosing the backup for one approved message) is G0.4b, not built: asking for it stops loading
+    rather than being ignored."""
+    text, changed = re.subn(r'^backup_mode = "off"', 'backup_mode = "manual"',
+                            DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"), flags=re.M)
+    assert changed == 1  # the setting itself, not the comment above it
+    path = tmp_path / "providers.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match='must be "off"'):
+        load_settings(path, env={})
+
+
+@pytest.mark.parametrize("error", [
+    litellm.RateLimitError("rate limited", llm_provider="groq", model="qwen/qwen3.8-27b"),
+    litellm.Timeout("timed out", model="qwen/qwen3.8-27b", llm_provider="groq"),
+])
+def test_a_failed_approved_cloud_message_never_reaches_the_backup(cloud, error):
+    """The private app's cloud path with the real providers.toml (backup configured, off): the approval names only
+    the cloud model, one request goes to it, and its failure is reported, never passed to GPT-OSS."""
+    assert cloud.cloud.model == "qwen/qwen3.8-27b"
+    cloud.answers[:] = ["yes"]
+    cloud.replies[:] = [error]
+    result = cloud.reply(GENERIC, cloud=True)
+    assert result.kind == "error"
+    assert [k["model"] for k in cloud.sent] == ["groq/qwen/qwen3.8-27b"]
+    assert "qwen/qwen3.8-27b" in cloud.asked[-1] and "gpt-oss" not in " ".join(cloud.asked).lower()
+
+
+def test_an_approved_cloud_answer_names_the_cloud_model(cloud):
+    cloud.answers[:] = ["yes"]
+    result = cloud.reply(GENERIC, cloud=True)
+    assert result.kind == "answer" and cloud.answered_by() == "Qwen 3.8 27B"
+    assert [k["model"] for k in cloud.sent] == ["groq/qwen/qwen3.8-27b"]
 
 
 def test_the_hosted_app_names_its_model_after_a_model_answer_and_not_after_code(env):
