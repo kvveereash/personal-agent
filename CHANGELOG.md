@@ -5,6 +5,24 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.2b, what a failed request had already shown and done (`failures.py`, `docs/g0.2-failure-handling-plan.md`;
+  not deployed).
+  - **Text already shown is kept.** When a streamed reply fails partway, the text the person already saw stays,
+    followed by "(Cut off: <the failure> The text above is incomplete and was not checked.)". It is redacted like
+    any reply. Before this change the error replaced it. The command line shows nothing while streaming, so it
+    reports only the failure.
+  - **Actions already done are named.** If a request changed to-dos, notes or memories before a later model call
+    failed, the reply says so first, for example "Already done before the failure: added the to-do "buy milk".
+    Sending the same message again will not do them twice." This compares the to-dos, note names and saved
+    memories from before and after the request (`ChatSession._snapshot`). If a store cannot be read, nothing is
+    claimed. Requests handled by code, and requests refused before the model, read as before.
+  - **No duplicate on resend.** The agent's `add_todo` does not add an open to-do that is already on the list
+    (case and spacing ignored). `create_note` does not save the same text again under another name. Each says
+    so. A finished to-do may be added again. Saved memories, completed to-dos, deletions and forgetting were
+    already safe to repeat. Explicit to-do commands handled by code are unchanged.
+  - Confirmations (delete, forget, update) and privacy rules are unchanged.
+  - Tests: `test_failure_recovery.py`. `test_research_save.py`'s "never overwrites" test now uses a different
+    summary for the second note, and a new test checks that the same research note is not saved twice.
 - G0.2a failure handling (`failures.py`, `docs/g0.2-failure-handling-plan.md`; not deployed).
   - **One classification:** every failed model call gets one kind: per-minute rate limit, daily rate limit, the
     hosted budget, timeout, unreachable, key rejected, model withdrawn, request too large, server error, empty

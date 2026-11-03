@@ -71,6 +71,11 @@ class NoteNameArgs(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_CHARS + 3, description="The note name, as shown by list_notes.")
 
 
+def _same_text(text: str) -> str:
+    """For telling an exact repeat: case and runs of whitespace do not count."""
+    return " ".join(str(text).split()).casefold()
+
+
 # --- to-do tools ---
 
 class AddTodoTool(_Tool):
@@ -80,6 +85,12 @@ class AddTodoTool(_Tool):
     store: TodoStore
 
     def _run(self, title: str) -> str:
+        # The same open to-do is never added twice: a message sent again after a failure, or a model that calls the
+        # tool twice, must not duplicate it (G0.2b). A to-do that is done may be added again.
+        wanted = _same_text(title)
+        existing = next((t for t in self.store.list() if _same_text(t.title) == wanted), None)
+        if existing is not None:
+            return f"Already on the list, not added again: {existing.line()}"
         try:
             return f"Added {self.store.add(title).line()}"
         except TodoError as exc:
@@ -145,6 +156,15 @@ class CreateNoteTool(_Tool):
     store: NoteStore
 
     def _run(self, name: str, content: str) -> str:
+        # The same text is never saved twice under another name: after a failure, a message sent again could make the
+        # model pick a new name for a note that already exists (G0.2b).
+        wanted = _same_text(content) if isinstance(content, str) else None
+        for existing in self.store.list() if wanted else ():
+            try:
+                if _same_text(self.store.read(existing)) == wanted:
+                    return f"A note with the same text already exists, not saved again: '{existing}'."
+            except NoteError:
+                continue
         try:
             return f"Saved note '{self.store.create(name, content)}'."
         except NoteError as exc:

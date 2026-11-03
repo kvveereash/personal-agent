@@ -247,12 +247,25 @@ def test_web_off_means_no_search_no_model_and_nothing_saved(tmp_path):
     s.close()
 
 
-def test_a_note_never_overwrites_an_earlier_one(tmp_path):
+def test_a_note_never_overwrites_an_earlier_one(tmp_path, monkeypatch):
     s = session(tmp_path, web_for("sleep", ["Sleep"], {"Sleep": "Sleep is a state of rest."}))
     s.ask(FOUR[0][0])
+    first = (tmp_path / "notes" / "research-sleep.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(Scripted, "summary", "A newer summary.")
     answer = s.ask(FOUR[0][0])
     assert set(notes(tmp_path)) == {"research-sleep", "research-sleep-2"}
     assert "Saved note 'research-sleep-2'." in answer
+    assert (tmp_path / "notes" / "research-sleep.md").read_text(encoding="utf-8") == first
+    s.close()
+
+
+def test_the_same_research_note_is_not_saved_twice(tmp_path):
+    """G0.2b: a request sent again (for example after a failure) must not save a second copy of the same text."""
+    s = session(tmp_path, web_for("sleep", ["Sleep"], {"Sleep": "Sleep is a state of rest."}))
+    s.ask(FOUR[0][0])
+    answer = s.ask(FOUR[0][0])
+    assert set(notes(tmp_path)) == {"research-sleep"}
+    assert "A note with the same text already exists, not saved again: 'research-sleep'." in answer
     s.close()
 
 

@@ -92,6 +92,55 @@ def classify(exc: BaseException, provider: ProviderConfig) -> ProviderFailure:
     return ProviderFailure(FailureKind.UNKNOWN, provider.name)
 
 
+# --- G0.2b: what a failed request had already shown and done ---
+
+@dataclass(frozen=True)
+class DataSnapshot:
+    """The person's data at one moment, to tell what a request changed before it failed: to-dos by id (title, done),
+    note names, and saved memories by id (status, text)."""
+    todos: dict
+    notes: frozenset
+    facts: dict
+
+
+def completed_actions(before: DataSnapshot, after: DataSnapshot) -> list[str]:
+    """What the request did to the person's data, in plain words, in a stable order."""
+    done = []
+    for todo_id, (title, finished) in sorted(after.todos.items()):
+        if todo_id not in before.todos:
+            done.append(f'added the to-do "{title}"')
+        elif finished and not before.todos[todo_id][1]:
+            done.append(f'completed the to-do "{title}"')
+    done += [f'deleted the to-do "{before.todos[i][0]}"' for i in sorted(before.todos) if i not in after.todos]
+    done += [f'saved the note "{name}"' for name in sorted(after.notes - before.notes)]
+    for fact_id, (status, text) in sorted(after.facts.items()):
+        if fact_id not in before.facts:
+            done.append(f'remembered "{text[:80]}"')
+        elif status != before.facts[fact_id][0] and status != "active":
+            done.append(f"forgot memory #{fact_id}")
+        elif text != before.facts[fact_id][1]:
+            done.append(f"changed memory #{fact_id}")
+    return done
+
+
+CUT_OFF = "(Cut off: {error} The text above is incomplete and was not checked.)"
+# Resending is safe: the agent's to-do and note tools refuse an exact repeat (tools.py), memory refuses a fact it
+# already has, completing a completed to-do changes nothing, and a deleted or forgotten item is gone (and deleting
+# or forgetting asks first anyway).
+ALREADY_DONE = "Already done before the failure: {actions}. Sending the same message again will not do them twice."
+
+
+def failure_report(error: str, streamed: str = "", done: tuple[str, ...] | list[str] = ()) -> str:
+    """A failed request's reply: the text already shown, kept and marked as cut off; then what it already did, so the
+    person knows not to do it again; then the failure itself."""
+    parts = []
+    if done:
+        parts.append(ALREADY_DONE.format(actions="; ".join(done)))
+    if streamed.strip():
+        return "\n\n".join([streamed.rstrip(), *parts, CUT_OFF.format(error=error)])
+    return "\n\n".join([*parts, error])
+
+
 def _seconds(wait: float | None) -> int:
     return max(1, round(wait)) if wait is not None else UNKNOWN_WAIT_S
 

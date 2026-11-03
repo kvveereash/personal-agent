@@ -33,7 +33,7 @@ from personal_agent.cloud_gateway import (
 from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
                                    get_api_key, model_display_name)
 from personal_agent.doctor import ollama_models
-from personal_agent.failures import classify
+from personal_agent.failures import DataSnapshot, classify, completed_actions, failure_report
 from personal_agent.failures import message as failure_message
 from personal_agent.llm import connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
@@ -439,11 +439,33 @@ class ChatSession:
         self._asked = False
         # a command answered here never reaches ask(): nothing from the previous request may carry over to it
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
-        result = reply(request, lambda r: self.ask(r, on_text), self.provider, self.secrets, self.commands,
-                       before_model, hosted=self.hosted)
+        before, shown = self._snapshot(), [""]
+
+        def streamed(text: str) -> None:  # what the person has already seen of a streamed reply
+            shown[0] = text
+            on_text(text)
+
+        result = reply(request, lambda r: self.ask(r, streamed if on_text is not None else None), self.provider,
+                       self.secrets, self.commands, before_model, hosted=self.hosted)
         if not self._asked:  # help, a command or a refused message: a pending plan offer lapses
             self._plan_offer = None
+        elif result.kind == "error":  # a model request failed: keep what was shown, say what was already done
+            after = self._snapshot()
+            done = completed_actions(before, after) if before is not None and after is not None else []
+            text = failure_report(result.text, redact(shown[0], self.secrets), [redact(d, self.secrets) for d in done])
+            result = Reply("error", text)
         return result
+
+    def _snapshot(self) -> DataSnapshot | None:
+        """The to-dos, note names and saved memories now (None if a store cannot be read: then nothing is claimed)."""
+        try:
+            todos = {t.id: (t.title, t.done) for t in self.todos.list(include_done=True)}
+            facts = {}
+            if self.service is not None:
+                facts = {f.id: (f.status, f.content) for f in self.service.backup.all_facts()}
+            return DataSnapshot(todos, frozenset(self.notes.list()), facts)
+        except Exception:  # an unreadable store must never turn a reply into a crash
+            return None
 
     def _context(self, request: str, turns: int, max_chars: int) -> MemoryContext:
         """Recent history and related saved facts for the model, as labelled data."""
