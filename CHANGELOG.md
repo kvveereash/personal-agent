@@ -5,6 +5,23 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.2a failure handling (`failures.py`, `docs/g0.2-failure-handling-plan.md`; not deployed).
+  - **One classification:** every failed model call gets one kind: per-minute rate limit, daily rate limit, the
+    hosted budget, timeout, unreachable, key rejected, model withdrawn, request too large, server error, empty
+    answer, bad request or unknown. The command line, the web UI, `ping` and the cloud gateway all use it
+    (`describe_error` and `single_request` call it). The per-minute or daily limit and the wait come from Groq's
+    429 text and retry-after header.
+  - **Messages say what failed and how long to wait**, for example "groq: rate limit reached (per-minute token
+    limit), not retried. Try again in about 20 s." The hosted app speaks to visitors, with no internal provider
+    name, key name or `.env`, for example "The model is busy right now (rate limit, per-minute token limit), so
+    this was not retried. Try again in about 20 s." The private app's chat keeps its other messages word for word;
+    `ping` and the cloud gateway now use the same words as the chat (a timeout there used to read "could not reach
+    the model (Timeout)").
+  - **One try per model call, everywhere.** CrewAI's own rate-limit retry (up to 3 tries with 1 to 8 s sleeps) is
+    switched off for every crew run (`agent.one_try_per_call`; it was off on the hosted app only), and
+    `[providers.groq]` now has `max_retries = 0`. Nothing waits, and nothing is answered by another model.
+  - Tests: `test_failures.py`. Seven tests that pinned the old rate-limit wording or the old retries were updated
+    to the new behaviour.
 - G0.4a backup model, configured and off (`docs/g0.4-backup-model-plan.md`; not deployed). GPT-OSS 120B on Groq
   is the backup in both apps: `[providers.groq-backup]` with `cloud_backup` and `backup_mode = "off"` in
   `config/providers.toml`, and `groq-demo-backup` on the hosted app. Nothing sends it a request, and there is no

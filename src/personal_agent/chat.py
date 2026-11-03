@@ -33,7 +33,9 @@ from personal_agent.cloud_gateway import (
 from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
                                    get_api_key, model_display_name)
 from personal_agent.doctor import ollama_models
-from personal_agent.llm import ProviderUnavailable, connection_kwargs, keep_model_loaded, single_request
+from personal_agent.failures import classify
+from personal_agent.failures import message as failure_message
+from personal_agent.llm import connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
 from personal_agent.memory_answers import answer_from_memory
 from personal_agent.memory_service import MemoryService
@@ -182,37 +184,14 @@ def redact(text: str, secrets: Iterable[str | None]) -> str:
     return text
 
 
-def describe_error(exc: BaseException, provider: ProviderConfig, secrets: Iterable[str | None] = ()) -> str:
-    """A short, secret-free explanation of a failed request."""
-    names, texts, chain = set(), [], []
-    cur: BaseException | None = exc
-    while cur is not None:
-        names.add(type(cur).__name__)
-        texts.append(str(cur).lower())
-        chain.append(cur)
-        cur = cur.__cause__ or cur.__context__
-
-    if "BudgetExhausted" in names:  # the hosted app's shared token budget (budget.py): nothing was sent
-        message = str(next(e for e in chain if type(e).__name__ == "BudgetExhausted"))
-    elif "EmptyResponse" in names:
-        message = "The model returned an empty answer. Try rephrasing, or check reasoning_effort in config/providers.toml."
-    elif "RateLimitError" in names:
-        # The agent's client retries max_retries times first (a Groq check on 2026-10-30 saw 3 calls before this)
-        retried = "even after retrying" if provider.max_retries else "not retried"
-        message = f"{provider.name}: rate limit or free quota reached ({retried}). Wait a minute and try again."
-    elif names & {"APITimeoutError", "Timeout", "TimeoutError"} or any("timed out" in t for t in texts):
-        message = f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timeout_s in config/providers.toml)."
-    elif "AuthenticationError" in names:
-        message = f"{provider.name}: the API key was rejected. Check {provider.api_key_env} in .env."
-    elif names & {"APIConnectionError", "ConnectError", "ConnectionError"}:
-        hint = " Is Ollama running? Start it with: ollama serve" if provider.is_local else ""
-        message = f"{provider.name}: could not reach the model.{hint}"
-    elif isinstance(exc, (ProviderUnavailable, ConfigError)):
-        message = str(exc)
-    else:
-        message = f"{type(exc).__name__}: {exc}"
-    message = redact(message, secrets)
-    return message if len(message) <= MAX_ERROR_CHARS else message[: MAX_ERROR_CHARS - 3] + "..."
+def describe_error(exc: BaseException, provider: ProviderConfig, secrets: Iterable[str | None] = (),
+                   hosted: bool = False) -> str:
+    """A short, secret-free explanation of a failed request: its kind and words come from failures.py (one
+    classification for the command line, the web UI and the hosted app). hosted: a visitor's words, with no
+    internal provider or key name."""
+    text = failure_message(classify(exc, provider), provider, exc, hosted=hosted)
+    text = redact(text, secrets)
+    return text if len(text) <= MAX_ERROR_CHARS else text[: MAX_ERROR_CHARS - 3] + "..."
 
 
 def chat_loop(
@@ -269,6 +248,7 @@ def reply(
     secrets: Iterable[str | None] = (),
     commands: Mapping[str, Command] | None = None,
     before_model: Callable[[], None] = lambda: None,
+    hosted: bool = False,
 ) -> Reply:
     """One request: help, a command handled by code, the length limit, or the agent. Never raises
     for a failed request: a failed request must not end the session (CLI) or the page (web UI)."""
@@ -286,7 +266,7 @@ def reply(
     except KeyboardInterrupt:
         return Reply("error", "Cancelled.")
     except Exception as exc:
-        return Reply("error", describe_error(exc, provider, secrets))
+        return Reply("error", describe_error(exc, provider, secrets, hosted=hosted))
 
 
 def _match_command(command: str, request: str, commands: Mapping[str, Command]):
@@ -427,6 +407,9 @@ class ChatSession:
         # private app, whose research agent can still read a page the user names; the hosted app turns it on, as its
         # help promises ("research and verify say so instead of searching").
         self.research_needs_search = False
+        # Failure messages in a visitor's words, with no internal provider or key name (failures.py). The hosted
+        # app turns it on.
+        self.hosted = False
         # After each local model answer: keep the model loaded (provider.keep_alive), in the background.
         self.keep_warm: Callable[[ProviderConfig], bool] = keep_model_loaded
         self._warm_thread: threading.Thread | None = None
@@ -457,7 +440,7 @@ class ChatSession:
         # a command answered here never reaches ask(): nothing from the previous request may carry over to it
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
         result = reply(request, lambda r: self.ask(r, on_text), self.provider, self.secrets, self.commands,
-                       before_model)
+                       before_model, hosted=self.hosted)
         if not self._asked:  # help, a command or a refused message: a pending plan offer lapses
             self._plan_offer = None
         return result
@@ -863,7 +846,7 @@ class ChatSession:
             with self._stage("model"):
                 result = single_request(provider, cloud_messages(message), CLOUD_MAX_TOKENS)
         except Exception as exc:  # rate limit, timeout, rejected key, anything: reported, never retried elsewhere
-            return Reply("error", failed_reply(describe_error(exc, provider, self.secrets)))
+            return Reply("error", failed_reply(describe_error(exc, provider, self.secrets, hosted=self.hosted)))
         finally:
             self.using_model = False
         if not result.text:

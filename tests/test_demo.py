@@ -351,7 +351,7 @@ def test_two_workers_in_parallel_keep_their_copies_apart(env):
 
 @pytest.mark.parametrize("error,says", [
     (litellm.RateLimitError("Rate limit reached for " + DEMO_KEY, model="groq/x", llm_provider="groq"),
-     "rate limit or free quota reached (not retried)"),
+     "The model is busy right now (rate limit), so this was not retried."),
     (litellm.Timeout("timed out", model="groq/x", llm_provider="groq"), "no answer within 30s"),
     (litellm.AuthenticationError("bad key " + DEMO_KEY, model="groq/x", llm_provider="groq"), "API key was rejected"),
 ])
@@ -455,8 +455,8 @@ def test_the_private_app_does_not_load_the_demo():
 
 
 def test_crewai_still_retries_rate_limits_outside_the_demo():
-    """Documents what the demo switches off (session._no_crewai_rate_limit_retry). If this fails after an upgrade,
-    CrewAI changed its retry: check that the demo still makes one call per rate limit."""
+    """Documents what both apps switch off (agent.one_try_per_call). If this fails after an upgrade, CrewAI changed
+    its retry: check that every model call is still tried once."""
     from crewai.llms.retry import run_with_rate_limit_retry
 
     calls = []

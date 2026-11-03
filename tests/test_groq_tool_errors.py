@@ -165,18 +165,22 @@ def test_a_timeout_is_reported_and_nothing_runs(groq):
     assert len(groq.sent) == 1 and todos(groq) == ["#1 [ ] buy stamps"]
 
 
-def test_a_rate_limit_is_retried_then_reported_honestly(groq):
+def test_a_rate_limit_is_tried_once_and_reported_honestly(groq):
+    """G0.2: one try per call (max_retries 0 for groq, CrewAI's own retry off): no extra calls, no hidden waits."""
     groq.script[:] = [litellm.RateLimitError("Rate limit reached", model=GROQ.litellm_model, llm_provider="groq")]
     reply = groq.reply("tick off the stamps on my to-do list")
     assert reply.kind == "error"
-    assert reply.text == "groq: rate limit or free quota reached (even after retrying). Wait a minute and try again."
-    assert 2 <= len(groq.sent) <= 3  # the configured retry (and CrewAI's own), never an endless loop
+    assert reply.text == "groq: rate limit reached, not retried. Try again in about 60 s."
+    assert len(groq.sent) == 1
     assert KEY not in reply.text and todos(groq) == ["#1 [ ] buy stamps"]
 
 
-def test_a_rate_limit_that_clears_gives_the_answer(groq):
+def test_after_a_rate_limit_the_next_message_is_answered(groq):
+    """Nothing is retried behind the person's back; the next message they send is answered normally."""
     groq.script[:] = [litellm.RateLimitError("Rate limit reached", model=GROQ.litellm_model, llm_provider="groq"),
                       tool_calls(("list_todos", "{}")), text("You have one open to-do: #1 buy stamps.")]
+    assert groq.reply("what is still open on my list of things to do?").kind == "error"
+    assert len(groq.sent) == 1
     reply = groq.reply("what is still open on my list of things to do?")
     assert reply.kind == "answer" and reply.text == "You have one open to-do: #1 buy stamps."
     assert tool_results(groq) == ["#1 [ ] buy stamps"]

@@ -13,6 +13,8 @@ from functools import cache
 
 from personal_agent import budget, diagnostics
 from personal_agent.config import ConfigError, ProviderConfig, get_api_key
+from personal_agent.failures import classify
+from personal_agent.failures import message as failure_message
 
 
 class ProviderUnavailable(Exception):
@@ -128,15 +130,8 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
             budget.note_response(response)
             if seen is not None:
                 seen.response(response)
-    except litellm.RateLimitError as exc:
-        raise ProviderUnavailable(f"{provider.name}: rate limit or free quota reached. Not retrying.") from exc
-    except litellm.AuthenticationError as exc:
-        raise ProviderUnavailable(f"{provider.name}: the API key was rejected. Check {provider.api_key_env} in .env.") from exc
-    except (litellm.Timeout, litellm.APIConnectionError) as exc:
-        hint = " Is Ollama running? Start it with: ollama serve" if provider.is_local else ""
-        raise ProviderUnavailable(f"{provider.name}: could not reach the model ({type(exc).__name__}).{hint}") from exc
-    except litellm.NotFoundError as exc:
-        raise ProviderUnavailable(f"{provider.name}: model '{provider.model}' was not found. Check config/providers.toml.") from exc
+    except Exception as exc:  # every failure classified once (failures.py), with its message; never retried
+        raise ProviderUnavailable(failure_message(classify(exc, provider), provider, exc)) from exc
     latency = time.perf_counter() - start
 
     usage = getattr(response, "usage", None)

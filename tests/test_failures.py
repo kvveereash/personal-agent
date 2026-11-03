@@ -1,0 +1,183 @@
+"""G0.2a (failures.py): every failed model call is classified once and explained in one message per kind, in the
+private app's and the hosted app's words. Nothing is retried, nothing waits, nothing switches model. Offline: LiteLLM
+exceptions are built locally; nothing is sent (docs/g0.2-failure-handling-plan.md)."""
+import time
+
+import httpx
+import litellm
+import pytest
+from test_demo import DEMO_KEY, env, make  # noqa: F401  (env is a fixture)
+
+from personal_agent.agent import EmptyResponse, one_try_per_call
+from personal_agent.budget import BudgetExhausted
+from personal_agent.chat import MAX_ERROR_CHARS, describe_error
+from personal_agent.config import ProviderConfig
+from personal_agent.demo.config import demo_provider
+from personal_agent.failures import FailureKind, classify
+from personal_agent.llm import ProviderUnavailable
+
+GROQ = ProviderConfig(name="groq", kind="groq", model="qwen/qwen3.8-27b", hosting="remote", cost="free",
+                      timeout_s=60.0, max_retries=0, api_key_env="GROQ_API_KEY")
+HOSTED = demo_provider()
+KEY = "gsk_FAKE_FAILURE_KEY_0123456789"
+REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+TPM = ("Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01SECRET` service tier `on_demand` on "
+       "tokens per minute (TPM): Limit 8000, Used 6785, Requested 3927. Please try again in 20.1s.")
+RPD = ("Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01SECRET` service tier `on_demand` on "
+       "requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again in 2m59.56s.")
+
+
+def response(status, headers=None):
+    return httpx.Response(status, headers=headers or {}, request=REQUEST)
+
+
+def rate_limited(text="Rate limit reached", headers=None):
+    return litellm.RateLimitError(text, llm_provider="groq", model="qwen/qwen3.8-27b",
+                                  response=response(429, headers))
+
+
+ERRORS = {
+    "tpm": (rate_limited(TPM), FailureKind.RATE_MINUTE),
+    "rpm": (rate_limited(TPM.replace("tokens per minute (TPM)", "requests per minute (RPM)")), FailureKind.RATE_MINUTE),
+    "tpd": (rate_limited(TPM.replace("tokens per minute (TPM)", "tokens per day (TPD)")), FailureKind.RATE_DAY),
+    "rpd": (rate_limited(RPD), FailureKind.RATE_DAY),
+    "429 with no type": (rate_limited("Too many requests"), FailureKind.RATE_MINUTE),
+    "budget": (BudgetExhausted(12.0), FailureKind.BUDGET),
+    "timeout": (litellm.Timeout("timed out", model="groq/x", llm_provider="groq"), FailureKind.TIMEOUT),
+    "connection": (litellm.APIConnectionError("connection reset", model="groq/x", llm_provider="groq"),
+                   FailureKind.UNREACHABLE),
+    "401": (litellm.AuthenticationError("invalid api key " + KEY, model="groq/x", llm_provider="groq"),
+            FailureKind.AUTH),
+    "403": (litellm.PermissionDeniedError("forbidden", model="groq/x", llm_provider="groq", response=response(403)),
+            FailureKind.AUTH),
+    "404": (litellm.NotFoundError("model not found", model="groq/x", llm_provider="groq"), FailureKind.MODEL_GONE),
+    "context": (litellm.ContextWindowExceededError("too long", model="groq/x", llm_provider="groq"),
+                FailureKind.TOO_LARGE),
+    "400": (litellm.BadRequestError("bad request", model="groq/x", llm_provider="groq"), FailureKind.BAD_REQUEST),
+    "500": (litellm.InternalServerError("boom", llm_provider="groq", model="groq/x"), FailureKind.SERVER),
+    "503": (litellm.ServiceUnavailableError("down", llm_provider="groq", model="groq/x", response=response(503)),
+            FailureKind.SERVER),
+    "empty": (EmptyResponse("The model returned an empty answer."), FailureKind.EMPTY),
+    "other": (RuntimeError("boom " + KEY), FailureKind.UNKNOWN),
+}
+
+
+@pytest.mark.parametrize("name", list(ERRORS))
+def test_every_failure_has_one_kind(name):
+    error, kind = ERRORS[name]
+    assert classify(error, GROQ).kind is kind
+
+
+def test_a_wrapped_failure_keeps_its_kind():
+    try:
+        try:
+            raise ERRORS["tpm"][0]
+        except Exception as inner:
+            raise ProviderUnavailable("groq: ...") from inner
+    except ProviderUnavailable as outer:
+        assert classify(outer, GROQ).kind is FailureKind.RATE_MINUTE
+
+
+def test_the_classification_holds_no_message_text_and_no_key():
+    failure = classify(ERRORS["tpm"][0], GROQ)
+    assert (failure.provider, failure.limit_type, failure.retry_after_s, failure.status) == ("groq", "TPM", 20.1, 429)
+    assert "org_" not in repr(failure) and KEY not in repr(failure)
+
+
+# --- waits ---
+
+def test_the_retry_after_header_wins_over_groqs_text():
+    failure = classify(rate_limited(TPM, {"retry-after": "21"}), GROQ)
+    assert failure.retry_after_s == 21.0
+    assert describe_error(rate_limited(TPM, {"retry-after": "21"}), GROQ).endswith("Try again in about 21 s.")
+
+
+def test_without_a_wait_a_minute_limit_says_60_s_and_a_day_limit_says_tomorrow():
+    assert describe_error(rate_limited("Too many requests"), GROQ) == (
+        "groq: rate limit reached, not retried. Try again in about 60 s.")
+    day = describe_error(rate_limited(RPD), GROQ)
+    assert day == "groq: today's limit is used up (rate limit, daily request limit), not retried. Try again tomorrow."
+
+
+# --- messages ---
+
+PRIVATE_WORDS = {
+    "tpm": "groq: rate limit reached (per-minute token limit), not retried. Try again in about 20 s.",
+    "rpm": "groq: rate limit reached (per-minute request limit), not retried. Try again in about 20 s.",
+    "timeout": "groq: no answer within 60s (timeout_s in config/providers.toml).",
+    "connection": "groq: could not reach the model.",
+    "401": "groq: the API key was rejected. Check GROQ_API_KEY in .env.",
+    "404": "groq: model 'qwen/qwen3.8-27b' was not found or has been withdrawn. Check config/providers.toml.",
+    "context": "groq: that request is too large for the model. Try a shorter message.",
+    "503": "groq: the model's service had an error (HTTP 503), not retried. Try again shortly.",
+    "budget": ("The hosted app's shared model budget for this minute is used up, so nothing was sent. Try again in "
+               "about 12 s."),
+}
+
+
+@pytest.mark.parametrize("name", list(PRIVATE_WORDS))
+def test_the_private_app_names_the_provider_and_what_to_check(name):
+    assert describe_error(ERRORS[name][0], GROQ) == PRIVATE_WORDS[name]
+
+
+@pytest.mark.parametrize("name", list(ERRORS))
+def test_the_hosted_app_never_shows_a_provider_key_or_setting_name(name):
+    text = describe_error(ERRORS[name][0], HOSTED, secrets=[KEY, DEMO_KEY], hosted=True)
+    for internal in ("groq-demo", "GROQ_DEMO_API_KEY", ".env", "providers.toml", "timeout_s", "reasoning_effort",
+                     "org_", KEY, "Rate limit reached for model"):
+        assert internal not in text, (name, internal, text)
+    assert text and text[0].isupper()
+
+
+def test_hosted_messages_say_what_happened_in_plain_words():
+    words = {name: describe_error(ERRORS[name][0], HOSTED, hosted=True) for name in ERRORS}
+    assert words["tpm"] == ("The model is busy right now (rate limit, per-minute token limit), so this was not "
+                            "retried. Try again in about 20 s.")
+    assert words["rpd"] == ("Today's model limit for this demo is used up (rate limit, daily request limit). Please "
+                            "try again tomorrow.")
+    assert words["401"] == "The app's API key was rejected, so nothing was answered: the app is not configured correctly."
+    assert words["timeout"] == "The model gave no answer within 30s. Try again in a moment."
+    assert words["other"] == "Something went wrong while answering, so nothing was answered."
+
+
+def test_messages_are_redacted_and_capped():
+    text = describe_error(RuntimeError(KEY + " " + "x" * 2000), GROQ, secrets=[KEY])
+    assert KEY not in text and len(text) <= MAX_ERROR_CHARS
+
+
+# --- one try, no wait, no switch ---
+
+@pytest.mark.parametrize("name", ["tpm", "rpd", "timeout", "503", "404", "400", "context", "connection"])
+def test_the_hosted_app_tries_once_and_never_switches_model(env, name):
+    s = make(env)
+    env["replies"].append(ERRORS[name][0])
+    result = s.reply("Tell me a fun fact about octopuses")
+    assert result.kind == "error"
+    assert [k["model"] for k in env["sent"]] == ["groq/qwen/qwen3.8-27b"]
+    assert "groq-demo" not in result.text and DEMO_KEY not in result.text
+    s.close()
+
+
+def test_crewai_makes_one_call_and_does_not_sleep_inside_the_guard(monkeypatch):
+    from crewai.llms import retry
+
+    calls, sleeps = [], []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+
+    def limited():
+        calls.append(1)
+        raise rate_limited()
+
+    with one_try_per_call(), pytest.raises(litellm.RateLimitError):
+        retry.run_with_rate_limit_retry(limited, sleep=lambda s: sleeps.append(s))
+    assert calls == [1] and sleeps == []
+
+
+def test_the_guard_is_on_for_every_crew_run_in_both_apps():
+    import inspect
+
+    from personal_agent import agent
+    from personal_agent.demo import session
+
+    assert "with one_try_per_call():" in inspect.getsource(agent._kickoff)
+    assert "_no_crewai_rate_limit_retry" not in inspect.getsource(session)  # one guard, in agent.py

@@ -190,7 +190,7 @@ def test_a_message_that_says_it_is_approved_still_needs_the_persons_yes(cloud):
 
 @pytest.mark.parametrize("error,says", [
     (litellm.RateLimitError("Rate limit reached for key " + KEY, model="groq/x", llm_provider="groq"),
-     "rate limit or free quota reached"),
+     "rate limit reached, not retried"),
     (litellm.Timeout("timed out", model="groq/x", llm_provider="groq"), "no answer within 60s"),
     (litellm.AuthenticationError("invalid api key " + KEY, model="groq/x", llm_provider="groq"),
      "the API key was rejected"),

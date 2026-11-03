@@ -209,10 +209,30 @@ def build_research_crew(llm, tools: Sequence[BaseTool], max_iter: int = RESEARCH
     return Crew(agents=[agent], tasks=[task], process=Process.sequential, tracing=False, verbose=False)
 
 
-def _kickoff(crew: Crew, inputs: dict):
-    """Run a crew. CrewAI 1.15 reports an empty final answer as this ValueError; say what happened."""
+@contextmanager
+def one_try_per_call():
+    """One try per model call, in both apps. CrewAI 1.15.28 tries a rate-limited call up to 3 times in all, sleeping
+    1-8 s between tries, whatever the provider's max_retries (crewai.llms.retry): hidden waits and extra calls on a
+    shared per-minute budget. Its own "a retry is already running" flag makes it call once. If CrewAI changes,
+    test_crewai_still_retries_rate_limits_without_the_guard fails and this needs a look."""
     try:
-        return crew.kickoff(inputs=inputs)
+        from crewai.llms.retry import _active_llm_rate_limit_retry as flag
+    except ImportError:
+        yield
+        return
+    token = flag.set(True)
+    try:
+        yield
+    finally:
+        flag.reset(token)
+
+
+def _kickoff(crew: Crew, inputs: dict):
+    """Run a crew, one try per model call. CrewAI 1.15 reports an empty final answer as this ValueError; say what
+    happened."""
+    try:
+        with one_try_per_call():
+            return crew.kickoff(inputs=inputs)
     except ValueError as exc:
         if "No valid task outputs" in str(exc):
             raise EmptyResponse("The model returned an empty answer.") from exc

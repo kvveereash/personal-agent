@@ -77,7 +77,7 @@ hosting = "remote"
 cost = "free"                      # free plan, rate limited
 api_key_env = "GROQ_API_KEY"
 timeout_s = 60
-max_retries = 1
+max_retries = 0                    # one try per call: a failure is reported, never retried (G0.2)
 
 [providers.groq-backup]
 kind = "groq"

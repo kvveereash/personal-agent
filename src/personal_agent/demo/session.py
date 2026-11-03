@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import re
-from contextlib import contextmanager
 from pathlib import Path
 
 from personal_agent.agent import CHAT_SYSTEM_PROMPT
@@ -110,6 +109,7 @@ class DemoChatSession(ChatSession):
             self.assistant.research_max_iter = HOSTED_RESEARCH_MAX_ITER
         self.coverage_notes = True  # one page per research request: answers say what they rest on
         self.research_needs_search = True  # search off: research says so, as the help promises, with no Groq call
+        self.hosted = True  # failure messages in a visitor's words: no provider name, no key name, no .env
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:
@@ -140,8 +140,7 @@ class DemoChatSession(ChatSession):
                 return Reply("command", BUDGET_USED)
             if not self.quota.take():
                 return Reply("command", SESSION_USED.format(limit=self.quota.limit))
-            with _no_crewai_rate_limit_retry():
-                return super().reply(request, before_model, on_text)
+            return super().reply(request, before_model, on_text)  # one try per call: agent.one_try_per_call
         finally:
             self.concurrency.release()
 
@@ -172,21 +171,3 @@ class DemoChatSession(ChatSession):
             f"Backups:  {len(backups)}" + (f" (latest {backups[-1]})" if backups else ""),
             "Kept:     for this browser session; Download my data under Settings and help saves a copy",
         ))
-
-
-@contextmanager
-def _no_crewai_rate_limit_retry():
-    """One Groq try per model call. CrewAI 1.15.28 retries a rate limit up to 3 times with 1-8 s waits whatever the
-    provider's max_retries (crewai.llms.retry); on a shared host that triples the cost of a busy minute. Its own
-    "a retry is already running" flag makes it call once. If CrewAI changes, test_crewai_still_retries_rate_limits
-    fails and this needs a look; until then nothing else changes."""
-    try:
-        from crewai.llms.retry import _active_llm_rate_limit_retry as flag
-    except ImportError:
-        yield
-        return
-    token = flag.set(True)
-    try:
-        yield
-    finally:
-        flag.reset(token)

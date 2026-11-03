@@ -205,7 +205,8 @@ class ChatWorker:
                     else:
                         result = self._session.reply(request, on_text=self._stream)
                 except Exception as exc:  # a command handler failed: report it, keep the session
-                    result = Reply("error", describe_error(exc, self._session.provider, self._session.secrets))
+                    result = Reply("error", describe_error(exc, self._session.provider, self._session.secrets,
+                                                           hosted=getattr(self._session, "hosted", False)))
                 with self._lock:  # the result is queued before the page can see the worker as idle
                     notes, self._notes = tuple(self._notes), []
                     session = self._session

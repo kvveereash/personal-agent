@@ -142,9 +142,8 @@ def test_rate_limit_message_says_to_wait():
         raise RateLimitError("429")
 
     _, out = run(["hello", "exit"], limited, provider=GROQ)
-    # Groq allows 1 retry, and the agent's client used it (and CrewAI one more) before giving up: no "Not retrying"
-    assert "free quota reached (even after retrying). Wait a minute and try again." in out
-    assert "Not retrying" not in out
+    # G0.2: every call is tried once (max_retries 0 for groq, CrewAI's retry off): the message says so and how long
+    assert "groq: rate limit reached, not retried. Try again in about 60 s." in out
 
 
 def test_secrets_are_redacted_from_errors():

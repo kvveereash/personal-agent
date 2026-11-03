@@ -17,9 +17,9 @@ def fake_response(text="pong"):
     return type("R", (), {"choices": [choice], "usage": usage})()
 
 
-def test_groq_config_still_allows_one_retry_for_chat():
-    # ping must override this; the chat agent keeps it.
-    assert GROQ.max_retries == 1
+def test_groq_config_tries_each_call_once():
+    # G0.2: no retries anywhere; a failure is reported (ping also forces 0 on its own).
+    assert GROQ.max_retries == 0
 
 
 def test_ping_disables_retries_and_targets_configured_model(monkeypatch):
@@ -43,7 +43,7 @@ def test_ping_rate_limit_is_one_attempt_and_clear(monkeypatch):
         raise litellm.RateLimitError("429", llm_provider="groq", model=kw["model"])
 
     monkeypatch.setattr(litellm, "completion", limited)
-    with pytest.raises(llm.ProviderUnavailable, match="Not retrying"):
+    with pytest.raises(llm.ProviderUnavailable, match="rate limit reached, not retried"):
         llm.ping(GROQ, env=ENV)
     assert len(calls) == 1
 
