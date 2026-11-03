@@ -22,6 +22,15 @@ def test_groq_config_tries_each_call_once():
     assert GROQ.max_retries == 0
 
 
+def test_every_configured_provider_tries_each_call_once():
+    """The one-try policy across providers: OpenRouter's client (CrewAI's OpenAI-compatible one) would otherwise retry
+    a failed call once after a short wait, outside CrewAI's own rate-limit retry that agent.one_try_per_call stops."""
+    settings = load_settings(DEFAULT_CONFIG_PATH, env={})
+    assert {name: p.max_retries for name, p in settings.providers.items()} == dict.fromkeys(settings.providers, 0)
+    openrouter = llm.build_crewai_llm(settings.providers["openrouter"], env={"OPENROUTER_API_KEY": "sk-or-FAKE"})
+    assert openrouter.max_retries == 0
+
+
 def test_ping_disables_retries_and_targets_configured_model(monkeypatch):
     calls = []
     monkeypatch.setattr(litellm, "completion", lambda **kw: calls.append(kw) or fake_response())

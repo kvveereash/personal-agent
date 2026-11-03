@@ -496,6 +496,10 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   Everything else keeps its route; when in doubt, the full agent answers.
 
 ### Fixed
+- One try per call for OpenRouter too: `[providers.openrouter]` had `max_retries = 1`, so CrewAI's
+  OpenAI-compatible client retried a failed call once after a short wait. That is outside the rate-limit retry
+  `agent.one_try_per_call` stops. It is now 0, like every provider. A test checks that every configured provider,
+  and the OpenRouter client, try once. OpenRouter is used only when chosen (`--provider openrouter`).
 - Hosted research with web search off (staging, 2026-11-02, `PA_DEMO_WEB_CONTACT` not set;
   `docs/g0.3-staging-research-test.md`, run 1). Three problems, one live research request:
   - `research ...` ran the research agent and spent 4 Groq calls (3,611 tokens), although the hosted help says

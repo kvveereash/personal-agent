@@ -97,7 +97,7 @@ cost = "free"                      # 50 requests/day without purchased credits
 api_key_env = "OPENROUTER_API_KEY"
 base_url = "https://openrouter.ai/api/v1"
 timeout_s = 60
-max_retries = 1
+max_retries = 0                    # one try per call, as for every provider (G0.2)
 
 [providers.ollama-local]
 kind = "ollama"
