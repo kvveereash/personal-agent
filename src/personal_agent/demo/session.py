@@ -19,7 +19,7 @@ from pathlib import Path
 from personal_agent.agent import CHAT_SYSTEM_PROMPT
 from personal_agent.chat import ChatSession, Reply
 from personal_agent.cloud_gateway import personal_data
-from personal_agent.cloud_gateway import OFF_REPLY
+from personal_agent.cloud_gateway import BACKUP_OFF_REPLY, OFF_REPLY
 from personal_agent.config import CONTACT_ENV
 from personal_agent.demo.config import (
     DEMO_MODEL_NAME,
@@ -62,6 +62,8 @@ RESEARCH_OFF_HELP = (f"\nResearch: web search is off on this server until its {W
 MODEL_LABEL = f"{DEMO_MODEL_NAME} on Groq"
 SEARCH_SETTING = f"this server's {WEB_CONTACT_ENV} setting"
 NO_CLOUD_MODE = "Everything here already runs in the cloud on Groq, so there is no separate cloud mode. Nothing was sent."
+NO_BACKUP_MODEL = ("There is no backup model to choose on this demo: every answer comes from the model shown under it. "
+                   "Nothing was sent.")
 # Replies keep their meaning but speak about the hosted app, not the private app's config files and folders.
 SEARCH = "keyword search on the hosted app"
 NO_REINDEX = "Memory search here is keyword search, so there is no index to rebuild. Your memories are unchanged."
@@ -73,6 +75,7 @@ HOSTED_WORDING = (
      "Web search is off on this server: Wikipedia asks every app for contact details, and this server's "
      f"{WEB_CONTACT_ENV} setting is not set yet."),
     (re.compile(re.escape(OFF_REPLY)), NO_CLOUD_MODE),
+    (re.compile(re.escape(BACKUP_OFF_REPLY)), NO_BACKUP_MODEL),
     (re.compile(r'engine = "sqlite" in \[memory\]'), SEARCH),
     (re.compile(r"the local backup"), "your hosted storage"),
     # A model can paraphrase a tool message that named the private app's setting (2026-11-02 staging): the
@@ -112,8 +115,9 @@ class DemoChatSession(ChatSession):
         self.hosted = True  # failure messages in a visitor's words: no provider name, no key name, no .env
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
-              on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:
-        """One visitor message, after the limits. cloud is ignored: everything here runs in the cloud."""
+              on_text: Callable[[str], None] | None = None, cloud: bool = False, backup: bool = False) -> Reply:
+        """One visitor message, after the limits. cloud and backup are ignored: everything here runs in the cloud,
+        and the hosted app has no backup model to choose ("/backup ..." gets NO_BACKUP_MODEL)."""
         result = self._limited_reply(request, before_model, on_text)
         return Reply(result.kind, self._hosted(result.text))
 

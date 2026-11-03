@@ -120,6 +120,9 @@ class Diagnosis:
 def _backup_line(settings: Settings) -> str:
     if settings.backup is None:
         return "none"
+    if settings.backup_mode == "manual":
+        return (f"{settings.backup.label()}, mode manual (only a message you choose for it and approve; never "
+                "automatic)")
     return f"{settings.backup.label()}, mode {settings.backup_mode} (never sent a request)"
 
 

@@ -5,6 +5,29 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.4b, manual backup model in the private app (`docs/g0.4-backup-model-plan.md`; not deployed). GPT-OSS 120B
+  (`[providers.groq-backup]`) is used only for a message the person chooses for it: `/backup <message>` in the
+  command line, or **Backup** next to Local and Cloud in the web UI (one message, then back to Local).
+  `config/providers.toml` now has `backup_mode = "manual"`. Local stays the default and Qwen 3.8 27B the cloud
+  model.
+  - **The same gateway as cloud mode:** the same privacy checks (personal or unclear messages stay local, and no
+    one is asked), the same payload (the generic instruction and the approved text only: no memories, notes,
+    to-dos, history, files or tools), one request, never retried.
+  - **The approval names the model and shows the exact text:** "Send this message to the backup model GPT-OSS
+    120B (groq-backup, openai/gpt-oss-120b) in the cloud, instead of the usual cloud model? ... "<text>"".
+    Declining sends nothing.
+  - **Never a silent switch.** A failed backup request is reported, and it is not answered by Qwen or the local
+    model. When the usual cloud model fails with a rate limit, timeout, server error or withdrawn model, the reply
+    may suggest `/backup`; nothing is sent until the person chooses it and approves again. A rejected key gets no
+    suggestion, because the backup uses the same key.
+  - **Text only:** a message with image data is refused before any check or approval.
+  - **Attribution:** the answer note, the model chip under the reply ("GPT-OSS 120B"), the timings log and
+    `doctor` name the backup.
+  - **The hosted app stays off:** `PA_DEMO_BACKUP_MODE` accepts only `off`, and `/backup` there answers that there
+    is no backup model to choose. There is no automatic fallback anywhere (`BACKUP_MODES` is `off` and `manual`).
+  - Tests: `test_manual_backup.py` (approval, cancellation, privacy, text only, failures with no switch, the
+    suggestion, attribution, mode off, the hosted app, the web UI). G0.4a tests that pinned mode `off` now check
+    `manual` and that there is no automatic mode.
 - G0.2b, what a failed request had already shown and done (`failures.py`, `docs/g0.2-failure-handling-plan.md`;
   not deployed).
   - **Text already shown is kept.** When a streamed reply fails partway, the text the person already saw stays,

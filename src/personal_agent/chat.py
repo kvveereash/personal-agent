@@ -17,6 +17,8 @@ from pathlib import Path
 from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
 from personal_agent.cloud_gateway import (
+    BACKUP_OFF_REPLY,
+    BACKUP_PREFIX,
     CLOUD_MAX_TOKENS,
     NOT_APPROVED_REPLY,
     OFF_REPLY,
@@ -24,16 +26,21 @@ from personal_agent.cloud_gateway import (
     Verdict,
     answered_note,
     approval_question,
+    backup_answered_note,
+    backup_approval_question,
+    backup_failed_reply,
+    backup_hint,
     check,
     cloud_messages,
     failed_reply,
     kept_local_reply,
     strip_prefix,
+    text_only_problem,
 )
 from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
                                    get_api_key, model_display_name)
 from personal_agent.doctor import ollama_models
-from personal_agent.failures import DataSnapshot, classify, completed_actions, failure_report
+from personal_agent.failures import DataSnapshot, FailureKind, classify, completed_actions, failure_report
 from personal_agent.failures import message as failure_message
 from personal_agent.llm import connection_kwargs, keep_model_loaded, single_request
 from personal_agent.memory import BackupStore, MemoryContext, MemoryStoreError, fit_context, looks_like_secret
@@ -126,6 +133,10 @@ RESEARCH_OFF_REPLY = "I can't research that right now: web search is off, so not
 # the total. Never the request or the answer. The file is renamed to timings.1.jsonl when it gets large.
 TIMINGS_FILE = Path("logs") / "timings.jsonl"
 MAX_TIMINGS_BYTES = 1_000_000
+# After these failures of the usual cloud model, the reply offers the backup (manual mode only): it has its own
+# per-minute budget and may answer. An offer the person may take with a new approval, never a switch.
+BACKUP_OFFER_KINDS = {FailureKind.RATE_MINUTE, FailureKind.RATE_DAY, FailureKind.TIMEOUT, FailureKind.SERVER,
+                      FailureKind.MODEL_GONE}
 
 EXIT_WORDS = {"exit", "quit"}
 MAX_REQUEST_CHARS = 4000
@@ -364,6 +375,10 @@ class ChatSession:
         # The remote model one approved message may go to (cloud_gateway.py); None when cloud mode is off. Never
         # used unless the person chooses it for a message.
         self.cloud = settings.cloud
+        # The backup cloud model, only with backup_mode "manual": the person may choose it for one approved message
+        # (G0.4b). Nothing ever switches to it on its own. None with "off".
+        self.backup = settings.backup if settings.backup_mode == "manual" else None
+        self._cloud_used: ProviderConfig | None = None  # the model the cloud route sent this request to
         # Four routes run on the local model only: research run by code, the daily planner, the fast chat route
         # and the research route's fallback when its model never searched. They may run on a remote model only in
         # a session whose data already lives there: the hosted app (demo/session.py), never the private app.
@@ -430,9 +445,13 @@ class ChatSession:
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
-              on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:
+              on_text: Callable[[str], None] | None = None, cloud: bool = False, backup: bool = False) -> Reply:
         """One message. on_text receives the reply so far when the fast chat route streams it. cloud: the person
-        chose the cloud for this message (or typed "/cloud ..."): it goes through the privacy gateway instead."""
+        chose the cloud for this message (or typed "/cloud ..."): it goes through the privacy gateway instead.
+        backup: the person chose the backup cloud model for it (or typed "/backup ..."): the same gateway."""
+        message = request if backup else strip_prefix(request, BACKUP_PREFIX)
+        if message is not None:
+            return self.cloud_reply(message, backup=True)
         message = request if cloud else strip_prefix(request)
         if message is not None:
             return self.cloud_reply(message)
@@ -502,8 +521,9 @@ class ChatSession:
             self._timings[name] = self._timings.get(name, 0.0) + time.monotonic() - started
 
     def _log_timings(self, total: float, ok: bool) -> None:
+        cloud = self._cloud_used or self.cloud  # the model the cloud route sent to: the backup when chosen
         line = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "route": self._route,
-                "model": (self.cloud.model if self._route == "cloud" and self.cloud else
+                "model": (cloud.model if self._route == "cloud" and cloud else
                           self.provider.model if self._route != "code" else None), "ok": ok,
                 **{f"{name}_s": round(seconds, 3) for name, seconds in self._timings.items()},
                 "other_s": round(max(0.0, total - sum(self._timings.values())), 3), "total_s": round(total, 3)}
@@ -632,7 +652,8 @@ class ChatSession:
         if self._route == "code":
             return ""
         if self._route == "cloud":
-            return model_display_name(self.cloud.model) if self.cloud is not None else ""
+            used = self._cloud_used or self.cloud
+            return model_display_name(used.model) if used is not None else ""
         return self.model_label or model_display_name(self.provider.model)
 
     def _status(self) -> Status:
@@ -834,14 +855,15 @@ class ChatSession:
 
     # --- cloud mode: one approved message to the cloud model (cloud_gateway.py) ---
 
-    def cloud_reply(self, message: str) -> Reply:
+    def cloud_reply(self, message: str, backup: bool = False) -> Reply:
         """The privacy gateway for one message: the checks, the person's approval of the exact text, then one
-        stateless request with no tools. A failure is reported as such: nothing falls back to the local model."""
+        stateless request with no tools. A failure is reported as such: nothing falls back to the local model, and
+        nothing switches between the cloud model and the backup. backup: the backup model the person chose."""
         self._timings, self._route, self._corrections, self._sources, self._context_facts = {}, "cloud", [], [], []
-        self._plan_offer = None  # a pending plan offer is withdrawn by any other message
+        self._plan_offer, self._cloud_used = None, None  # a pending plan offer is withdrawn by any other message
         started, result = time.monotonic(), None
         try:
-            result = self._cloud(message)
+            result = self._cloud(message, backup)
             return result
         finally:
             self._log_timings(time.monotonic() - started, result is not None and result.kind == "answer")
@@ -851,31 +873,44 @@ class ChatSession:
         knows (how the app would route it, and what the stores hold)."""
         return check(message, self._private_context(message), handled_locally=self._handled_locally(message))
 
-    def _cloud(self, message: str) -> Reply:
-        provider = self.cloud
+    def _cloud(self, message: str, backup: bool = False) -> Reply:
+        provider = self.backup if backup else self.cloud
         if provider is None:
-            return Reply("command", OFF_REPLY)
+            return Reply("command", BACKUP_OFF_REPLY if backup else OFF_REPLY)
+        display = model_display_name(provider.model)
+        if backup and not provider.vision and (problem := text_only_problem(message, display)):
+            return Reply("command", problem)
         verdict = self.cloud_verdict(message)
         if not verdict.allowed:
             return Reply("command", kept_local_reply(verdict.reasons))
         if not get_api_key(provider):
             return Reply("error", f"{provider.api_key_env} is not set, so nothing was sent to {provider.name}. "
                                   "To answer it here, send it again in Local mode.")
-        if not self.confirm(approval_question(message, provider.name, provider.model)):
+        question = (backup_approval_question(message, provider.name, provider.model, display) if backup else
+                    approval_question(message, provider.name, provider.model))
+        if not self.confirm(question):
             return Reply("command", NOT_APPROVED_REPLY)
-        self.using_model = True
+        self._cloud_used, self.using_model = provider, True
         try:
             with self._stage("model"):
                 result = single_request(provider, cloud_messages(message), CLOUD_MAX_TOKENS)
         except Exception as exc:  # rate limit, timeout, rejected key, anything: reported, never retried elsewhere
-            return Reply("error", failed_reply(describe_error(exc, provider, self.secrets, hosted=self.hosted)))
+            detail = describe_error(exc, provider, self.secrets, hosted=self.hosted)
+            if backup:
+                return Reply("error", backup_failed_reply(detail, display))
+            offer = (backup_hint(model_display_name(self.backup.model))
+                     if self.backup is not None and classify(exc, provider).kind in BACKUP_OFFER_KINDS else "")
+            return Reply("error", failed_reply(detail) + offer)
         finally:
             self.using_model = False
         if not result.text:
-            return Reply("error", failed_reply("the model returned an empty answer."))
+            empty = "the model returned an empty answer."
+            return Reply("error", backup_failed_reply(empty, display) if backup else failed_reply(empty))
         answer = finalize_answer(result.text, RequestLog(request=message))  # links it gave are marked unverified
         answer = flag_unbacked_actions(flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
-        answer = f"{answer}\n\n{answered_note(provider.name, provider.model)}"
+        note = (backup_answered_note(provider.name, provider.model, display) if backup else
+                answered_note(provider.name, provider.model))
+        answer = f"{answer}\n\n{note}"
         _save_exchange(self.service, self.session_id, message, answer, self.secrets, self.write)  # kept locally only
         return Reply("answer", answer)
 

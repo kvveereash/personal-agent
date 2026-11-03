@@ -130,10 +130,13 @@ def test_the_hosted_qwen_sends_reasoning_effort_none_on_every_call_type(monkeypa
 
 # --- 2. the backup in the settings: same company and key, mode "off" only ---
 
-def test_the_private_app_has_the_backup_configured_and_off():
+def test_the_private_app_offers_the_backup_by_manual_choice_only():
+    """G0.4b: backup_mode "manual". Local stays the default and Qwen the cloud model; the backup only for a message
+    the person chooses for it (test_manual_backup.py)."""
     settings = load_settings(DEFAULT_CONFIG_PATH, env={})
     assert settings.backup.name == "groq-backup" and settings.backup.model == "openai/gpt-oss-120b"
-    assert settings.backup_mode == "off" and settings.active.is_local  # local stays the default
+    assert settings.backup_mode == "manual" and settings.active.is_local  # local stays the default
+    assert settings.cloud.model == "qwen/qwen3.8-27b"  # Qwen stays the cloud model
     assert (settings.backup.kind, settings.backup.api_key_env) == (settings.cloud.kind, settings.cloud.api_key_env)
     assert settings.backup.reasoning_effort == "low"
 
@@ -146,10 +149,20 @@ def test_the_hosted_app_has_the_backup_configured_and_off():
     assert demo_backup_provider().reasoning_effort == "low" and demo_provider().reasoning_effort == "none"
 
 
-@pytest.mark.parametrize("mode", ["manual", "auto", "on", "", None, True])
-def test_only_mode_off_is_accepted(mode):
-    with pytest.raises(ConfigError, match='must be "off"'):
+@pytest.mark.parametrize("mode", ["auto", "on", "", None, True])
+def test_there_is_no_automatic_mode(mode):
+    with pytest.raises(ConfigError, match='must be "off" or "manual": there is no automatic fallback'):
         check_backup(groq(), groq("openai/gpt-oss-120b", name="b"), mode, "backup_mode")
+
+
+@pytest.mark.parametrize("mode", ["off", "manual"])
+def test_the_private_app_accepts_off_and_manual(mode):
+    check_backup(groq(), groq("openai/gpt-oss-120b", name="b"), mode, "backup_mode")
+
+
+def test_manual_mode_needs_a_backup_model():
+    with pytest.raises(ConfigError, match="needs a backup model"):
+        check_backup(groq(), None, "manual", "backup_mode")
 
 
 @pytest.mark.parametrize("backup,says", [
@@ -215,19 +228,26 @@ def test_a_failing_primary_never_reaches_the_backup(env, status):
     s.close()
 
 
-def test_no_code_path_reads_the_backup():
-    """Besides config.py, which defines and checks it, only the hosted settings and doctor read the backup; nothing
-    that sends a request does."""
+def test_only_manual_mode_lets_anything_reach_the_backup():
+    """Besides config.py, which defines and checks it: the hosted settings and doctor read the backup, and the chat
+    session and the private web UI take it only with backup_mode "manual" (for a message the person chooses)."""
     readers = sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")
                      if re.search(r"\.backup_mode\b|settings\.backup\b|demo_backup_provider\(", p.read_text("utf-8")))
-    assert readers == ["demo/config.py", "doctor.py"]
+    assert readers == ["chat.py", "demo/config.py", "doctor.py", "ui/app.py"]
+    for name in ("chat.py", "ui/app.py"):
+        assert 'settings.backup if' in (SRC / name).read_text("utf-8")
+        assert 'backup_mode == "manual" else None' in (SRC / name).read_text("utf-8")
 
 
-def test_doctor_reports_the_backup_as_never_used():
+def test_doctor_reports_how_the_backup_may_be_used():
     from personal_agent.doctor import _backup_line
 
-    line = _backup_line(load_settings(DEFAULT_CONFIG_PATH, env={}))
-    assert "groq-backup" in line and "openai/gpt-oss-120b" in line and "mode off (never sent a request)" in line
+    settings = load_settings(DEFAULT_CONFIG_PATH, env={})
+    line = _backup_line(settings)
+    assert "groq-backup" in line and "openai/gpt-oss-120b" in line
+    assert "mode manual (only a message you choose for it and approve; never automatic)" in line
+    off = settings.__class__(**{**settings.__dict__, "backup_mode": "off"})
+    assert "mode off (never sent a request)" in _backup_line(off)
     assert _backup_line(demo_settings({}).__class__(**{**demo_settings({}).__dict__, "backup": None})) == "none"
 
 
@@ -263,8 +283,9 @@ def test_the_hosted_budget_names_its_primary_model():
 
 # --- 4. every reply says which model wrote it ---
 
-def session_like(route, provider=None, cloud=None, label=""):
-    return SimpleNamespace(_route=route, provider=provider or groq(), cloud=cloud, model_label=label)
+def session_like(route, provider=None, cloud=None, label="", used=None):
+    return SimpleNamespace(_route=route, provider=provider or groq(), cloud=cloud, model_label=label,
+                           _cloud_used=used)
 
 
 def test_answered_by_names_the_model_or_nothing():
@@ -276,15 +297,14 @@ def test_answered_by_names_the_model_or_nothing():
     assert ChatSession.answered_by(session_like("research", groq(), label=MODEL_LABEL)) == MODEL_LABEL
 
 
-def test_the_private_app_cannot_load_with_manual_mode_yet(tmp_path):
-    """Manual mode (choosing the backup for one approved message) is G0.4b, not built: asking for it stops loading
-    rather than being ignored."""
-    text, changed = re.subn(r'^backup_mode = "off"', 'backup_mode = "manual"',
+def test_the_private_app_cannot_load_with_an_automatic_mode(tmp_path):
+    """There is no automatic fallback: asking for one stops loading rather than being ignored."""
+    text, changed = re.subn(r'^backup_mode = "manual"', 'backup_mode = "auto"',
                             DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"), flags=re.M)
     assert changed == 1  # the setting itself, not the comment above it
     path = tmp_path / "providers.toml"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ConfigError, match='must be "off"'):
+    with pytest.raises(ConfigError, match="there is no automatic fallback"):
         load_settings(path, env={})
 
 

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 
 from personal_agent.config import (
+    HOSTED_BACKUP_MODES,
     ConfigError,
     MemorySettings,
     ProviderConfig,
@@ -99,7 +100,7 @@ def load_backup_mode(env: Mapping[str, str] | None = None) -> str:
     env = os.environ if env is None else env
     mode = (env.get(BACKUP_MODE_ENV) or "off").strip().lower()
     try:
-        check_backup(demo_provider(), demo_backup_provider(), mode, BACKUP_MODE_ENV)
+        check_backup(demo_provider(), demo_backup_provider(), mode, BACKUP_MODE_ENV, HOSTED_BACKUP_MODES)
     except ConfigError as exc:
         raise DemoConfigError(str(exc)) from None
     return mode

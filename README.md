@@ -182,9 +182,13 @@ message box (it goes back to **Local (private)** after each message), or in the 
   behind your back. In the web UI, **Answer on this computer** sends the same message to the local model.
 - The answer is labelled as coming from the cloud, links in it are marked `[unverified link]`, and the exchange
   is kept in your local history only. Turn cloud mode off with `cloud = ""`.
-- A backup cloud model, GPT-OSS 120B on the same Groq key (`cloud_backup = "groq-backup"`), is configured but
-  **off** (`backup_mode = "off"`): nothing ever sends it a request, and there is no automatic fallback. `doctor`
-  shows it. Every reply in the web UI names the model that wrote it.
+- A backup cloud model, GPT-OSS 120B on the same Groq key (`cloud_backup = "groq-backup"`,
+  `backup_mode = "manual"`), only when you choose it for one message: `/backup <message>` in the command line, or
+  **Backup** next to Local and Cloud in the web UI. It goes through the same privacy gateway. The approval names
+  GPT-OSS 120B and shows the exact text, and it is sent the same two messages, with no memories, notes, to-dos,
+  history, files or tools. Text only: image data is refused. Nothing switches to it on its own, and there is no
+  automatic fallback. After the usual cloud model fails (busy, slow, down), the reply may suggest `/backup`; you
+  choose. `backup_mode = "off"` removes the choice. Every reply in the web UI names the model that wrote it.
 
 ### Public demo (staging, separate from this app)
 

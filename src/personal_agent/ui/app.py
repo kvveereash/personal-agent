@@ -68,6 +68,8 @@ class PrivateProfile(page.Profile):
                 st.stop()
         self.settings = state.settings
         self.cloud = self.settings.cloud
+        # The backup for one chosen message, only with backup_mode "manual" (G0.4b); otherwise no Backup choice.
+        self.backup = self.settings.backup if self.settings.backup_mode == "manual" else None
 
     def start_worker(self, state) -> backend.ChatWorker:
         return backend.start_worker(self.settings)

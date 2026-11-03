@@ -19,10 +19,11 @@ allow_paid = false
 # the privacy check and your "yes". It gets only that message and a short generic instruction: no memories,
 # notes, to-dos, history, files or tools. "" turns cloud mode off. Chat still uses `active` (local) by default.
 cloud = "groq"
-# A second cloud model on the same Groq key: configured only. With backup_mode = "off" nothing ever sends it a
-# request; choosing it for one approved message is not built yet, and there is no automatic fallback.
+# A second cloud model on the same Groq key (GPT-OSS 120B). "manual": you may choose it for one message (/backup in
+# the command line, "Backup" in the web UI), and that message is checked and shown to you for approval first, like
+# cloud mode. Nothing ever switches to it on its own: there is no automatic fallback. "off": never used.
 cloud_backup = "groq-backup"
-backup_mode = "off"
+backup_mode = "manual"
 
 [memory]
 # "crewai": CrewAI Memory (local semantic search) + SQLite backup in workspace/memory_backup.db

@@ -448,17 +448,24 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
     )
 
 
-# "manual" (the person picks the backup for one message, approving it each time) is not built yet; automatic
-# fallback ("auto") waits for the failure policy (G0.2) and a benchmark of the backup (G0.6).
-BACKUP_MODES = {"off"}
+# "off": configured, never used. "manual" (private app only, G0.4b): the person chooses the backup for one message
+# and approves that message each time; nothing ever switches to it on its own. Automatic fallback ("auto") does not
+# exist: it would need the G0.6 benchmark and your decision.
+BACKUP_MODES = {"off", "manual"}
+HOSTED_BACKUP_MODES = {"off"}  # the hosted app has no cloud gateway, so nothing to choose the backup from
 
 
-def check_backup(primary: ProviderConfig | None, backup: ProviderConfig | None, mode: object, setting: str) -> None:
+def check_backup(primary: ProviderConfig | None, backup: ProviderConfig | None, mode: object, setting: str,
+                 modes: set[str] = frozenset(BACKUP_MODES)) -> None:
     """A backup model goes to the same company through the same key as the model it backs up, so choosing it never
-    sends anything to someone new. Only mode "off" exists: the backup is configured and never used."""
-    if mode not in BACKUP_MODES:
-        raise ConfigError(f'{setting} must be "off": choosing the backup for a message is not built yet, and '
-                          "automatic fallback stays off until the backup has been benchmarked.")
+    sends anything to someone new. modes: what this app accepts (the hosted app: "off" only)."""
+    if mode not in modes:
+        allowed = " or ".join(f'"{m}"' for m in sorted(modes, key=["off", "manual"].index))
+        raise ConfigError(f"{setting} must be {allowed}: there is no automatic fallback, and the backup can only be "
+                          "chosen by you for one message at a time" +
+                          (" (in the private app)." if modes == HOSTED_BACKUP_MODES else "."))
+    if mode == "manual" and backup is None:
+        raise ConfigError(f'{setting} = "manual" needs a backup model ([settings] cloud_backup).')
     if backup is None:
         return
     name = backup.name

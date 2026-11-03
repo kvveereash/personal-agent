@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import streamlit as st
 
 from personal_agent.chat import EXIT_WORDS
-from personal_agent.config import ProviderConfig
+from personal_agent.config import ProviderConfig, model_display_name
 from personal_agent.research import SNIPPET_QUOTE, UNCHECKED_QUOTE, UNVERIFIED, UNVERIFIED_QUOTE, WRONG_PAGE_QUOTE
 from personal_agent.ui import theme
 from personal_agent.ui import worker as backend
@@ -44,7 +44,7 @@ ROUTE_CHIPS = {
     "cloud": ("cloud", "Cloud model, this message only", "Cloud model, this message only"),
 }
 # Where one message is answered (cloud_gateway.py): local by default, the cloud only when chosen for that message.
-LOCAL_MODE, CLOUD_MODE = "Local (private)", "Cloud"
+LOCAL_MODE, CLOUD_MODE, BACKUP_MODE = "Local (private)", "Cloud", "Backup"
 _SOURCE_LINE = re.compile(r"- (.+): (https?://\S+)")  # research.finalize_answer: "- Title: URL"
 BADGE_TONES = 3  # .pa-tone-0 .. .pa-tone-2 in theme.py: the site's letter badge on a context card
 
@@ -65,6 +65,8 @@ class Profile:
     activity_caption = ""  # under a request a model is working on
     new_chat_help = "Start a fresh chat in this tab"
     cloud: ProviderConfig | None = None  # the remote model for the Local/Cloud switch, or None (no switch)
+    # The backup cloud model the person may choose for one message (backup_mode "manual"), or None: no Backup choice.
+    backup: ProviderConfig | None = None
     route_labels: dict = {}  # route -> chip label, replacing ROUTE_CHIPS' label (the demo says "Cloud model")
 
     def guard(self) -> None:
@@ -395,15 +397,17 @@ def render(profile: Profile) -> None:
         elif not worker.ready.is_set():
             st.info(profile.starting_text, icon=":material/hourglass_top:")
 
-    def send(text: str, cloud: bool = False) -> None:
+    def send(text: str, cloud: bool = False, backup: bool = False) -> None:
         """Show the person's message and hand it to the worker; an exit word is answered on the page. cloud: this
-        one message goes through the privacy gateway; the choice goes back to Local for the next one."""
+        one message goes through the privacy gateway; backup: the same, to the backup model. The choice goes back
+        to Local for the next one."""
         if " ".join(text.lower().split()) in EXIT_WORDS:
             state.messages += [{"role": "user", "text": text},
                                {"role": "assistant", "kind": "info", "text": profile.stop_help}]
-        elif worker.submit(text, cloud=True) if cloud else worker.submit(text):
-            state.messages.append({"role": "user", "text": text, "cloud": cloud})
-        if cloud:
+        elif (worker.submit(text, backup=True) if backup else
+              worker.submit(text, cloud=True) if cloud else worker.submit(text)):
+            state.messages.append({"role": "user", "text": text, "cloud": cloud or backup})
+        if cloud or backup:
             state.reset_mode = True  # applied before the selector is drawn again: one message at a time
 
     def prefill(text: str) -> None:
@@ -548,19 +552,28 @@ def render(profile: Profile) -> None:
             if cloud_provider is not None:
                 if state.pop("reset_mode", False):
                     state.mode = LOCAL_MODE  # the cloud is chosen per message, never left on
+                backup_provider = profile.backup
+                modes = [LOCAL_MODE, CLOUD_MODE] + ([BACKUP_MODE] if backup_provider is not None else [])
                 mode = st.segmented_control(
-                    "Where to answer", [LOCAL_MODE, CLOUD_MODE], default=LOCAL_MODE, key="mode", disabled=not idle,
+                    "Where to answer", modes, default=LOCAL_MODE, key="mode", disabled=not idle,
                     label_visibility="collapsed", help=f"Cloud sends only this message to {cloud_provider.name}, "
-                    "after a privacy check and your approval.") or LOCAL_MODE
+                    "after a privacy check and your approval." + (
+                        f" Backup sends it to {model_display_name(backup_provider.model)} instead, the same way."
+                        if backup_provider is not None else "")) or LOCAL_MODE
                 if mode == CLOUD_MODE:
                     st.caption(f"Cloud: only this message goes to {cloud_provider.name} ({cloud_provider.model}), "
                                "after a privacy check and your approval. No memories, notes, to-dos, earlier "
                                "messages, files or tools. Personal or unclear messages stay on this computer.")
+                elif mode == BACKUP_MODE and backup_provider is not None:
+                    st.caption(f"Backup: only this message goes to the backup model "
+                               f"{model_display_name(backup_provider.model)} ({backup_provider.name}, "
+                               f"{backup_provider.model}), not the usual cloud model, after a privacy check and your "
+                               "approval. Text only. No memories, notes, to-dos, earlier messages, files or tools.")
             elif profile.notice and state.messages:
                 st.caption(profile.notice)
             prompt = st.chat_input("Message Personal Agent", key="composer", disabled=not idle)
             st.caption(profile.composer_caption())
 
     if prompt:
-        send(prompt, cloud=mode == CLOUD_MODE)
+        send(prompt, cloud=mode == CLOUD_MODE, backup=mode == BACKUP_MODE)
         st.rerun()

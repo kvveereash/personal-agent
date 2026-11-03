@@ -69,7 +69,7 @@ class Progress:
 class ChatWorker:
     def __init__(self, session_factory: SessionFactory):
         self._factory = session_factory
-        self._jobs: queue.Queue[tuple[str, bool] | None] = queue.Queue()  # (request, cloud), or None to stop
+        self._jobs: queue.Queue[tuple[str, str] | None] = queue.Queue()  # (request, "local"/"cloud"/"backup") or None
         self._results: queue.Queue[Result] = queue.Queue()
         self._lock = threading.Lock()
         self._session: ChatSession | None = None
@@ -99,14 +99,15 @@ class ChatWorker:
         with self._lock:
             return self._job is not None or not self._jobs.empty()
 
-    def submit(self, request: str, cloud: bool = False) -> bool:
+    def submit(self, request: str, cloud: bool = False, backup: bool = False) -> bool:
         """Queue one request. Refused (False) while another one runs or the chat is unavailable. cloud: the person
-        chose the cloud for this message; it goes through the privacy gateway (cloud_gateway.py)."""
+        chose the cloud for this message; it goes through the privacy gateway (cloud_gateway.py). backup: the person
+        chose the backup cloud model for it; the same gateway."""
         if not self.ready.is_set() or self.unavailable or self.busy:
             return False
         with self._lock:
             self._job = (request, time.monotonic())
-        self._jobs.put((request, cloud))
+        self._jobs.put((request, "backup" if backup else "cloud" if cloud else "local"))
         return True
 
     def results(self) -> list[Result]:
@@ -166,8 +167,9 @@ class ChatWorker:
         session = self._session
         if session is None or not model:  # not started yet, or handled by code (help, commands, fixed answers)
             return "Handling your request..."
-        if getattr(session, "_route", "") == "cloud" and getattr(session, "cloud", None) is not None:
-            return f"Waiting for {session.cloud.name} in the cloud (only your approved message was sent)..."
+        cloud = getattr(session, "_cloud_used", None) or getattr(session, "cloud", None)
+        if getattr(session, "_route", "") == "cloud" and cloud is not None:
+            return f"Waiting for {cloud.name} in the cloud (only your approved message was sent)..."
         log = session.active_log  # set while the web tools may be used
         if log is not None and log.pages:
             return f"Writing the answer from {len(log.pages)} page(s) read: {log.pages[-1].url}"
@@ -197,10 +199,12 @@ class ChatWorker:
             return
         try:
             while (job := self._jobs.get()) is not None:
-                request, cloud = job
+                request, where = job
                 started = time.monotonic()
                 try:
-                    if cloud:  # only then: a session without cloud mode keeps its usual reply()
+                    if where == "backup":  # only then: a session without a backup keeps its usual reply()
+                        result = self._session.reply(request, on_text=self._stream, backup=True)
+                    elif where == "cloud":
                         result = self._session.reply(request, on_text=self._stream, cloud=True)
                     else:
                         result = self._session.reply(request, on_text=self._stream)

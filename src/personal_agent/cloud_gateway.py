@@ -203,11 +203,54 @@ def answered_note(provider_name: str, model: str) -> str:
     return f"(Answered in the cloud by {provider_name}, {model}; only this message was sent.)"
 
 
-def strip_prefix(request: str) -> str | None:
-    """The message after "/cloud " in the command line, or None when the line does not start with it."""
+def strip_prefix(request: str, prefix: str = CLOUD_PREFIX) -> str | None:
+    """The message after "/cloud " (or another prefix) in the command line, or None when the line does not start
+    with it."""
     text = (request or "").strip()
-    if text.lower() == CLOUD_PREFIX:
+    if text.lower() == prefix:
         return ""
-    if text.lower().startswith(CLOUD_PREFIX + " "):
-        return text[len(CLOUD_PREFIX):].strip()
+    if text.lower().startswith(prefix + " "):
+        return text[len(prefix):].strip()
     return None
+
+
+# --- the backup model, chosen by the person for one message (G0.4b; backup_mode = "manual") ---
+# The same gateway as cloud mode: the same privacy checks, the same payload (cloud_messages: the generic instruction
+# and the approved text, never memories, notes, to-dos, history, files or tools), one request, never retried, and
+# never answered by another model or the local model. Only the model and the words differ.
+
+BACKUP_PREFIX = "/backup"
+BACKUP_OFF_REPLY = ('There is no backup model to choose: backup_mode is "off" or no cloud_backup is set in '
+                    "config/providers.toml. Nothing was sent.")
+_IMAGE_DATA = re.compile(r"data:image/[a-z0-9.+-]+;base64,", re.I)
+
+
+def backup_approval_question(message: str, provider_name: str, model: str, display: str) -> str:
+    """Names the backup before anything is sent, so a yes is a yes to that model and that text only."""
+    return (f"Send this message to the backup model {display} ({provider_name}, {model}) in the cloud, instead of "
+            "the usual cloud model? Only this text and a short generic instruction are sent: no memories, notes, "
+            f"to-dos, earlier messages, files or tools.\n\"{' '.join(message.split())}\"")
+
+
+def text_only_problem(message: str, display: str) -> str | None:
+    """The backup reads text only (GPT-OSS takes no images): embedded image data is refused before any check or
+    approval, and nothing is sent."""
+    if _IMAGE_DATA.search(message or ""):
+        return f"Not sent: {display} reads text only, and this message contains image data. Nothing left this computer."
+    return None
+
+
+def backup_failed_reply(detail: str, display: str) -> str:
+    return (f"The backup model request failed: {detail} It was not answered by {display} or any other model instead: "
+            "not the usual cloud model, not this computer. To answer it here, send it again in Local mode.")
+
+
+def backup_answered_note(provider_name: str, model: str, display: str) -> str:
+    return f"(Answered in the cloud by the backup model {display} ({provider_name}, {model}); only this message was sent.)"
+
+
+def backup_hint(display: str) -> str:
+    """After the usual cloud model failed in a way the backup might not (busy, slow, down, withdrawn): an offer the
+    person may take, never a switch."""
+    return (f" To try the backup model {display} instead, send it again with \"{BACKUP_PREFIX} \" (or choose Backup in "
+            "the web UI); you will be asked first.")
