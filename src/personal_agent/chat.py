@@ -117,6 +117,7 @@ VERIFY_NO_TOPIC_REPLY = (
 VERIFY_OFF_REPLY = (
     "I can't verify that: web research is switched off (enabled = false under [web] in "
     "config/providers.toml), so nothing was looked up.")
+RESEARCH_OFF_REPLY = "I can't research that right now: web search is off, so nothing was looked up. {reason}"
 
 # One JSON line per request with how long each stage took, so slow answers can be explained from data:
 # the route, the memory lookup ("context_s"), the model call ("model_s"), everything else ("other_s") and
@@ -422,6 +423,10 @@ class ChatSession:
         # Research answers say when they rest on less than the search found (coverage_note). Off in the private app,
         # whose answers are unchanged; the hosted app reads one page per request and turns it on.
         self.coverage_notes = False
+        # A research request when search cannot run gets RESEARCH_OFF_REPLY instead of the research agent. Off in the
+        # private app, whose research agent can still read a page the user names; the hosted app turns it on, as its
+        # help promises ("research and verify say so instead of searching").
+        self.research_needs_search = False
         # After each local model answer: keep the model loaded (provider.keep_alive), in the background.
         self.keep_warm: Callable[[ProviderConfig], bool] = keep_model_loaded
         self._warm_thread: threading.Thread | None = None
@@ -544,6 +549,10 @@ class ChatSession:
         if task is not None:  # articles, sources, reviews...: code searches and reads first, then saves (if asked)
             return self._researched(request, task, on_text)
         if research is not None and is_research_request(request):
+            if self.research_needs_search and (reason := research.unavailable_reason()) is not None:
+                answer = RESEARCH_OFF_REPLY.format(reason=reason)  # no model call: there is nothing to research with
+                _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+                return answer
             with self._model_call("research"):
                 return self._research_answer(request)
         plan = getattr(self.assistant, "plan", None)

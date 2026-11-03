@@ -88,6 +88,7 @@ def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
     return Settings(active=provider, fallback=None, providers={provider.name: provider}, allow_paid=False,
                     memory=MemorySettings(engine="sqlite", local_provider=provider.name, share_with_remote=True),
                     web=WebSettings(enabled=True, contact=contact, contact_source="environment" if contact else "",
+                                    contact_setting=WEB_CONTACT_ENV,
                                     max_results=HOSTED_SEARCH_RESULTS, research_results=HOSTED_SEARCH_RESULTS,
                                     max_searches_per_request=HOSTED_SEARCHES,
                                     max_fetches_per_request=HOSTED_PAGE_READS,

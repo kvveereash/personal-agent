@@ -85,6 +85,9 @@ class WebSettings:
     # The PERSONAL_AGENT_WEB_CONTACT environment variable overrides [web] contact.
     contact: str = ""
     contact_source: str = ""  # "environment", "config" or "" -- never the value itself
+    # The hosted app's own name for the contact setting (PA_DEMO_WEB_CONTACT). Empty: the private app's wording,
+    # which names PERSONAL_AGENT_WEB_CONTACT and config/providers.toml.
+    contact_setting: str = ""
     max_results: int = 5
     max_searches_per_request: int = 2
     max_fetches_per_request: int = 3

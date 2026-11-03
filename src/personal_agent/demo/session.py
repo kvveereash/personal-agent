@@ -21,6 +21,7 @@ from personal_agent.agent import CHAT_SYSTEM_PROMPT
 from personal_agent.chat import ChatSession, Reply
 from personal_agent.cloud_gateway import personal_data
 from personal_agent.cloud_gateway import OFF_REPLY
+from personal_agent.config import CONTACT_ENV
 from personal_agent.demo.config import (
     DEMO_MODEL_NAME,
     HOSTED_RESEARCH_MAX_ITER,
@@ -75,6 +76,9 @@ HOSTED_WORDING = (
     (re.compile(re.escape(OFF_REPLY)), NO_CLOUD_MODE),
     (re.compile(r'engine = "sqlite" in \[memory\]'), SEARCH),
     (re.compile(r"the local backup"), "your hosted storage"),
+    # A model can paraphrase a tool message that named the private app's setting (2026-11-02 staging): the
+    # hosted app's own setting is the only one a visitor may be pointed at.
+    (re.compile(re.escape(CONTACT_ENV)), WEB_CONTACT_ENV),
 )
 # The private app's chat rules, word for word, except where it runs (a test checks the two stay in step).
 HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
@@ -105,6 +109,7 @@ class DemoChatSession(ChatSession):
         if hasattr(self.assistant, "research_max_iter"):  # fewer research steps under the shared per-minute limit
             self.assistant.research_max_iter = HOSTED_RESEARCH_MAX_ITER
         self.coverage_notes = True  # one page per research request: answers say what they rest on
+        self.research_needs_search = True  # search off: research says so, as the help promises, with no Groq call
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False) -> Reply:

@@ -437,6 +437,20 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   Everything else keeps its route; when in doubt, the full agent answers.
 
 ### Fixed
+- Hosted research with web search off (staging, 2026-11-02, `PA_DEMO_WEB_CONTACT` not set;
+  `docs/g0.3-staging-research-test.md`, run 1). Three problems, one live research request:
+  - `research ...` ran the research agent and spent 4 Groq calls (3,611 tokens), although the hosted help says
+    research "says so instead of searching". The hosted app now answers "I can't research that right now: web
+    search is off, so nothing was looked up." with the reason and no model call, as `verify` already did
+    (`ChatSession.research_needs_search`; off in the private app, whose research agent can still read a page the
+    user names).
+  - The answer told the visitor to set `PERSONAL_AGENT_WEB_CONTACT`, the private app's setting: the model had
+    paraphrased the search tool's error. The hosted app's search tool now names only `PA_DEMO_WEB_CONTACT`
+    (`WebSettings.contact_setting`), and the hosted wording filter replaces the private name anywhere in a reply.
+  - "Sources checked 1" listed a URL the model guessed, whose page had no readable text. A page with no readable
+    text is no longer a source, in either app: no source card or "Sources checked" line, the model is told it is
+    not a source, and a link to it in the answer is marked `[unverified]`.
+  Tests: `test_research_search_off.py`.
 - Hosted app: after the H1 push, Streamlit Community Cloud showed "ImportError: cannot import name
   'DEMO_MODEL_NAME' from 'personal_agent.demo.config'" although the commit had that name. The running server had
   pulled the new code and rerun the entry point, which ran the new page module afresh, but the page's imports came
