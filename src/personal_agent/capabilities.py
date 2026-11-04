@@ -11,7 +11,7 @@ example against the routing baseline (tests/baselines/routing_baseline.json).
 from __future__ import annotations
 
 import importlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 
@@ -81,6 +81,10 @@ class Capability:
     bad_tool_args: tuple[dict, ...] = ()  # tools only: arguments its input schema refuses
     hosted_handler: str | None = None  # where the hosted app answers it differently
     note: str = ""  # anything a reader of the registry should know
+    # G1b.5: a top-level route of ChatSession._ask, tried in route_order; capabilities that share one parser share
+    # one step (the four to-do routes are the step "todos"). None for commands, Cloud and Backup, and the tools.
+    route_step: str | None = None
+    route_order: int | None = None
 
 
 def ex(*requests: str, setup: tuple[str, ...] = ()) -> tuple[Example, ...]:
@@ -416,7 +420,33 @@ def help_body(app: str) -> str:
     return "\n".join(lines)
 
 
-REGISTRY: tuple[Capability, ...] = COMMANDS + CODE_ROUTES + RESEARCH_AND_PLANNER + MODEL_ROUTES + TOOLS
+# The top-level route steps, in the order ChatSession._ask tries them (the chain it had before G1b.5): the first
+# step whose matcher says yes answers. "agent" always does: it is the fallback for anything not matched above.
+TOP_LEVEL_ROUTES = {
+    "plan.offer_reply": (1, "plan_offer"),
+    "memory.remember": (2, "remember"),
+    "about.identity": (3, "about"), "about.capabilities": (3, "about"),
+    "calc.arithmetic": (4, "calculator"),
+    "todos.add": (5, "todos"), "todos.list": (5, "todos"), "todos.complete": (5, "todos"), "todos.delete": (5, "todos"),
+    "notes.save": (6, "notes"), "notes.read": (6, "notes"), "notes.list": (6, "notes"),
+    "verify.claim": (7, "verify"),
+    "research.task": (8, "research_task"),
+    "research.answer": (9, "research"),
+    "plan.day": (10, "planner"),
+    "memory.answer": (11, "memory_answer"),
+    "chat.fast": (12, "chat"),
+    "agent.general": (13, "agent"),
+}
+FALLBACK_STEP = "agent"
+
+
+def _routed(cap: Capability) -> Capability:
+    order_step = TOP_LEVEL_ROUTES.get(cap.id)
+    return replace(cap, route_order=order_step[0], route_step=order_step[1]) if order_step else cap
+
+
+REGISTRY: tuple[Capability, ...] = tuple(_routed(c) for c in COMMANDS + CODE_ROUTES + RESEARCH_AND_PLANNER
+                                         + MODEL_ROUTES + TOOLS)
 BY_ID = {c.id: c for c in REGISTRY}
 
 
@@ -431,6 +461,23 @@ def resolve(ref: str):
 
 def by_execution(execution: Execution) -> tuple[Capability, ...]:
     return tuple(c for c in REGISTRY if c.execution == execution)
+
+
+def route_steps() -> tuple[str, ...]:
+    """The top-level route steps in order, each once. Raises ValueError when the registry is inconsistent: a step
+    whose capabilities disagree on its order, two steps sharing an order, or a fallback that is not last."""
+    orders: dict[str, int] = {}
+    for cap in REGISTRY:
+        if cap.route_step is None:
+            continue
+        if orders.setdefault(cap.route_step, cap.route_order) != cap.route_order:
+            raise ValueError(f"step {cap.route_step!r} has two orders")
+    if len(set(orders.values())) != len(orders):
+        raise ValueError("two route steps share an order")
+    steps = tuple(sorted(orders, key=orders.get))
+    if not steps or steps[-1] != FALLBACK_STEP:
+        raise ValueError("the fallback step must come last")
+    return steps
 
 
 def gateway_matchers() -> tuple[Capability, ...]:

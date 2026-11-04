@@ -1,7 +1,7 @@
 # G1b: capability registry (plan)
 
-Status: **G1b.1-G1b.4 implemented** (2026-11-04, offline, not committed: waiting for your review). G1b.5 and G1b.6
-are not started. Part of G1 (`docs/g1-orchestrator-plan.md`). Decisions taken: G1b.1-4 first, research stays off the
+Status: **G1b.1-G1b.4 committed** (be5a35f). **G1b.5 implemented** (2026-11-04, offline, not committed: waiting
+for your review). G1b.6 is not started. Part of G1 (`docs/g1-orchestrator-plan.md`). Decisions taken: G1b.1-4 first, research stays off the
 cloud, about and help wording unchanged, the model role table moves to G1c. See "G1b.1-G1b.4 as built" at the end.
 
 ## Starting point
@@ -185,3 +185,59 @@ Findings, recorded in the registry and not changed (G1b keeps behaviour as it wa
   The gateway's own personal-data check still runs on them.
 - On the hosted app a bare date (`2026-11-03`) is refused as possible personal data before routing; in the private
   app it reaches the agent.
+
+## G1b.5 design (concrete, 2026-11-04)
+
+**Goal:** `ChatSession._ask` chooses the route by walking the registry's top-level route steps in order, instead of
+its hand-written chain. Same precedence, same matchers, same handlers, same results.
+
+**Registry (data only):** a capability that is a top-level route carries `route_step` (a step name) and
+`route_order` (its place in the chain). Capabilities that share one parser share one step: the four to-do routes
+are the step `todos`, the three note routes `notes`, the two about answers `about`. Commands, Cloud and Backup,
+and the 14 tools have no step: they are not top-level routes (commands and Cloud/Backup are handled before `_ask`,
+in `reply()`, exactly as now). `capabilities.route_steps()` returns the steps in order, and refuses a step whose
+capabilities disagree on its order.
+
+| Order | Step | Capabilities | Matches when (unchanged) |
+|---|---|---|---|
+| 1 | `plan_offer` | plan.offer_reply | a plan offered to add tasks on the previous message, and this one is yes or no |
+| 2 | `remember` | memory.remember | "remember that ..." |
+| 3 | `about` | about.identity, about.capabilities | `about_kind` |
+| 4 | `calculator` | calc.arithmetic | `calculation_reply` gives an answer |
+| 5 | `todos` | todos.add/list/complete/delete | `parse_todo_request` |
+| 6 | `notes` | notes.save/read/list | `parse_note_request` |
+| 7 | `verify` | verify.claim | `verification_request` |
+| 8 | `research_task` | research.task | `parse_research_task`, on a local model or with remote routes |
+| 9 | `research` | research.answer | research on and `is_research_request` |
+| 10 | `planner` | plan.day | the assistant plans, a local model or remote routes, and `is_planning_request` |
+| 11 | `memory_answer` | memory.answer | memory on and `answer_from_memory` answers (a store error: on to the next step) |
+| 12 | `chat` | chat.fast | the assistant chats, a local model or remote routes, and `is_chat_request` |
+| 13 | `agent` | agent.general | always: the fallback for anything not matched above |
+
+**Code:** each step's body moves verbatim from `_ask` into its own `ChatSession` method (`_route_<step>`), which
+returns the answer or `NOT_MINE` to pass to the next step. `_ask` takes the pending plan offer first (as now),
+then loops over `route_steps()`. A table maps step names to methods, and a test checks that it covers exactly the
+registry's steps. The router is code only: no model is asked which route to take, and the privacy gateway,
+confirmations and answer checks stay where they are.
+
+**Proof of equivalence:**
+- The 198 baseline observations.
+- A verbatim copy of today's `_ask` kept in the tests, compared with the new router on the corpus and on requests
+  that match several steps at once. It compares the route, the answer, model use, confirmations and the stores
+  after each request.
+- The existing route, Cloud, Backup, hosted and destructive-action suites.
+
+## G1b.5 as built (2026-11-04)
+
+- `capabilities.py`: `route_step` / `route_order` on `Capability`, set from `TOP_LEVEL_ROUTES` (19 capabilities, 13
+  steps); `route_steps()` checks the table (one order per step, no two steps on one order, `agent` last).
+- `chat.py`: `_ask` loops over `route_steps()`; the 13 old blocks are `_route_<step>` methods, moved verbatim, each
+  returning `NOT_MINE` when the request is not its own. `_ROUTE_METHODS` maps steps to methods.
+- `tests/legacy_router.py`: the old `_ask` from be5a35f, generated verbatim, as the reference.
+- `tests/test_registry_routing.py`: old and new compared on the 66 corpus requests and 20 multi-match requests, in
+  all 3 configurations (route, reply, model use, confirmations, to-dos, notes, facts, corrections, plan offer);
+  precedence, the step table, top-level eligibility, a malformed table refused, no model on code routes.
+- One mismatch seen in the full suite and investigated: "memory backup" names its file by the clock to the second,
+  and the two runs fell either side of a second. Not routing; the harness now replaces only that stamp.
+- Results: the 198 baseline observations unchanged; old and new identical on 258 request runs; offline suite 3,329
+  passed, 17 skipped.

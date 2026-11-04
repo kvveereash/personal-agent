@@ -19,7 +19,7 @@ from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
 from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
-from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve
+from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
     BACKUP_PREFIX,
@@ -556,69 +556,132 @@ class ChatSession:
             pass  # timings are for diagnosis only; never fail a request over them
 
     def _ask(self, request: str, on_text: Callable[[str], None] | None = None) -> str:
-        service, research, write = self.service, self.research, self.write
+        """One request, routed by the capability registry (G1b.5): its top-level route steps are tried in order
+        (capabilities.route_steps) and the first that takes the request answers it; "agent" takes anything left.
+        The order, the matchers and the handlers are the hand-written chain this replaced, step for step. Routing is
+        code only: no model chooses the route, and the privacy gateway, confirmations and answer checks are
+        unchanged."""
         self._asked = True
-        offer, self._plan_offer = self._plan_offer, None
-        answer_to_offer = confirmation(request) if offer else None
-        if answer_to_offer is not None:  # "yes" / "no" right after a plan offered to add its tasks
-            answer = self._add_planned(offer) if answer_to_offer == "yes" else DECLINED_REPLY
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        fact = parse_remember_that(request)
-        if fact is not None:  # explicit save: handled by code, no model call
-            if service is None:
-                return "Not saved: memory is unavailable (see the warning when the chat started)."
-            answer = service.remember(fact, "general", source="user typed 'remember that'").message
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        kind = about_kind(request)
-        if kind is not None:  # "who are you?" / "what can you do?": a fixed, accurate answer, no model call
-            answer = about_reply(kind, self._status())
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        answer = calculation_reply(request)
-        if answer is not None:  # plain arithmetic: worked out exactly by code (calculator.py), no model call
-            self._route = "calc"
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        todo = parse_todo_request(request, self.todos)
-        if todo is not None:  # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
-            answer = run_todo_request(todo, self.todos, self.confirm)
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        note = parse_note_request(request)
-        if note is not None:  # a plain save, read or list of notes: the note tools and store, no model call
-            answer = run_note_request(note, self.notes)
-            _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-            return answer
-        verify = verification_request(request)
-        if verify is not None:  # "verify ...", "... cite sources": checked on the web, or a fixed reply
-            return self._verify_answer(request, verify)
-        task = parse_research_task(request) if self.provider.is_local or self.remote_routes else None
-        if task is not None:  # articles, sources, reviews...: code searches and reads first, then saves (if asked)
-            return self._researched(request, task, on_text)
-        if research is not None and is_research_request(request):
-            if self.research_needs_search and (reason := research.unavailable_reason()) is not None:
-                answer = RESEARCH_OFF_REPLY.format(reason=reason)  # no model call: there is nothing to research with
-                _save_exchange(service, self.session_id, request, answer, self.secrets, write)
+        offer, self._plan_offer = self._plan_offer, None  # any message withdraws a pending plan offer
+        for step in route_steps():
+            answer = getattr(self, _ROUTE_METHODS[step])(request, on_text, offer)
+            if answer is not NOT_MINE:
                 return answer
-            with self._model_call("research"):
-                return self._research_answer(request)
+        raise AssertionError("the agent step takes every request")  # route_steps() always ends with it
+
+    # --- the top-level route steps (capabilities.TOP_LEVEL_ROUTES), in their order ---
+
+    def _route_plan_offer(self, request, on_text, offer):
+        answer_to_offer = confirmation(request) if offer else None
+        if answer_to_offer is None:
+            return NOT_MINE
+        # "yes" / "no" right after a plan offered to add its tasks
+        answer = self._add_planned(offer) if answer_to_offer == "yes" else DECLINED_REPLY
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_remember(self, request, on_text, offer):
+        fact = parse_remember_that(request)
+        if fact is None:
+            return NOT_MINE
+        # explicit save: handled by code, no model call
+        if self.service is None:
+            return "Not saved: memory is unavailable (see the warning when the chat started)."
+        answer = self.service.remember(fact, "general", source="user typed 'remember that'").message
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_about(self, request, on_text, offer):
+        kind = about_kind(request)
+        if kind is None:
+            return NOT_MINE
+        # "who are you?" / "what can you do?": a fixed, accurate answer, no model call
+        answer = about_reply(kind, self._status())
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_calculator(self, request, on_text, offer):
+        answer = calculation_reply(request)
+        if answer is None:
+            return NOT_MINE
+        # plain arithmetic: worked out exactly by code (calculator.py), no model call
+        self._route = "calc"
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_todos(self, request, on_text, offer):
+        todo = parse_todo_request(request, self.todos)
+        if todo is None:
+            return NOT_MINE
+        # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
+        answer = run_todo_request(todo, self.todos, self.confirm)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_notes(self, request, on_text, offer):
+        note = parse_note_request(request)
+        if note is None:
+            return NOT_MINE
+        # a plain save, read or list of notes: the note tools and store, no model call
+        answer = run_note_request(note, self.notes)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _route_verify(self, request, on_text, offer):
+        verify = verification_request(request)
+        if verify is None:
+            return NOT_MINE
+        # "verify ...", "... cite sources": checked on the web, or a fixed reply
+        return self._verify_answer(request, verify)
+
+    def _route_research_task(self, request, on_text, offer):
+        task = parse_research_task(request) if self.provider.is_local or self.remote_routes else None
+        if task is None:
+            return NOT_MINE
+        # articles, sources, reviews...: code searches and reads first, then saves (if asked)
+        return self._researched(request, task, on_text)
+
+    def _route_research(self, request, on_text, offer):
+        research = self.research
+        if research is None or not is_research_request(request):
+            return NOT_MINE
+        if self.research_needs_search and (reason := research.unavailable_reason()) is not None:
+            answer = RESEARCH_OFF_REPLY.format(reason=reason)  # no model call: there is nothing to research with
+            _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+            return answer
+        with self._model_call("research"):
+            return self._research_answer(request)
+
+    def _route_planner(self, request, on_text, offer):
         plan = getattr(self.assistant, "plan", None)
-        if plan is not None and (self.provider.is_local or self.remote_routes) and is_planning_request(request):
-            return self._plan_answer(request, plan, on_text)
-        if service is not None:  # simple question about saved facts: answered from them, no model call
-            try:
-                direct = answer_from_memory(request, service)
-            except (sqlite3.Error, MemoryStoreError):
-                direct = None  # fall through to the agent
-            if direct is not None:
-                _save_exchange(service, self.session_id, request, direct, self.secrets, write)
-                return direct
+        if plan is None or not (self.provider.is_local or self.remote_routes) or not is_planning_request(request):
+            return NOT_MINE
+        return self._plan_answer(request, plan, on_text)
+
+    def _route_memory_answer(self, request, on_text, offer):
+        service = self.service
+        if service is None:
+            return NOT_MINE
+        # simple question about saved facts: answered from them, no model call
+        try:
+            direct = answer_from_memory(request, service)
+        except (sqlite3.Error, MemoryStoreError):
+            direct = None  # fall through to the agent
+        if direct is None:
+            return NOT_MINE
+        _save_exchange(service, self.session_id, request, direct, self.secrets, self.write)
+        return direct
+
+    def _route_chat(self, request, on_text, offer):
         chat = getattr(self.assistant, "chat", None)
-        if chat is not None and (self.provider.is_local or self.remote_routes) and is_chat_request(request):
-            with self._model_call("chat"):
-                return self._chat_answer(request, chat, on_text)
+        if chat is None or not (self.provider.is_local or self.remote_routes) or not is_chat_request(request):
+            return NOT_MINE
+        with self._model_call("chat"):
+            return self._chat_answer(request, chat, on_text)
+
+    def _route_agent(self, request, on_text, offer):
+        """The fallback: the full agent with the tool groups the request names. Takes every request."""
+        research = self.research
         context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
         self.active_log = research.new_request(request) if research is not None else None
         if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
@@ -1048,6 +1111,16 @@ def _memory_commands(service: MemoryService, confirm) -> dict[str, Command]:
         "memory restore": restore,
         "memory reindex": lambda _arg: service.reindex().message,
     }
+
+
+NOT_MINE = object()  # a route step's answer when the request is not for it: the next step is tried
+# Each top-level route step of the registry (capabilities.TOP_LEVEL_ROUTES) and the ChatSession method that runs it.
+_ROUTE_METHODS = {
+    "plan_offer": "_route_plan_offer", "remember": "_route_remember", "about": "_route_about",
+    "calculator": "_route_calculator", "todos": "_route_todos", "notes": "_route_notes", "verify": "_route_verify",
+    "research_task": "_route_research_task", "research": "_route_research", "planner": "_route_planner",
+    "memory_answer": "_route_memory_answer", "chat": "_route_chat", "agent": "_route_agent",
+}
 
 
 @cache
