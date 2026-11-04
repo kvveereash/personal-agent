@@ -129,7 +129,9 @@ def test_the_model_s_tool_calls_are_counted_by_name(groq):  # noqa: F811
     assert record["model"] == {"status": "measured", "provider": "groq", "model": groq.provider.model, "local": False}
     assert record["tools"]["calls"] == {"add_todo": 2} and record["tools"]["by_code"] == {}
     assert record["tools"]["stores_changed"] == ["todos"] and record["checks"]["status"] == "measured"
-    assert record["latency_ms"]["in_tools"] >= 0 and record["tokens"] == {"status": "unavailable"}
+    assert record["latency_ms"]["in_tools"] >= 0
+    # two scripted Groq replies of 10 + 5 tokens each, read from the CrewAI model object's own counters
+    assert record["tokens"] == {"status": "measured", "prompt": 20, "completion": 10, "calls": 2}
     assert CANARY not in all_bytes(groq.decisions.path.parent)
 
 

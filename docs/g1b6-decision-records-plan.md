@@ -1,8 +1,8 @@
 # G1b.6: decision records (plan)
 
 Status: **design approved** with the recommended decisions (2026-11-04). **G1b.6a committed** (67ff6b8).
-**G1b.6b.1 committed** (213596a). **G1b.6c implemented** (offline, not committed: waiting for review).
-G1b.6b.2 (tokens) waits for G0.3 to be committed. See the "as built" sections at the end. Builds on G1b.5 (c92b370): routing by the
+**G1b.6b.1 committed** (213596a). **G1b.6c committed** (4c94f35). G0.3b committed (96792d8). **G1b.6b.2
+implemented** (offline, not committed: waiting for review). See the "as built" sections at the end. Builds on G1b.5 (c92b370): routing by the
 capability registry. Part of G1 (`docs/g1-orchestrator-plan.md`, `docs/g1b-capability-registry-plan.md`).
 
 **Goal:** one structured record per request saying how Personal Agent handled it — which capability, route and
@@ -436,4 +436,49 @@ The G0.3 session confirmed `demo/session.py` is outside its work, with two condi
   - three concurrent visitors.
 - **Results:** hosted suites and routing baselines 310 passed, 2 skipped; offline suite 3,431 passed, 17
   skipped.
+
+## G1b.6b.2 as built (2026-11-04)
+
+Started after G0.3b was committed (96792d8). The G0.3 session confirmed `llm.py` and `budget.py` are free, with
+these conditions:
+- the hook must never raise inside `budget.guarded`;
+- `counting` is left alone, and a local stream with no usage is recorded as unknown, not 0;
+- numbers only.
+It also suggested hooks at the single-call and agent sites. Those are covered without hooks (below), so nothing
+is counted twice.
+
+- **One source per path, never an estimate:**
+  - **agent and research crew** (CrewAI, local or Groq): a snapshot of the model object's own counters
+    (`get_token_usage_summary`) before and after each `_stage("model")`. The object is per session;
+  - **hosted streams** (chat, planner, summary on Groq): one guarded line in `llm._stream_remote_call`,
+    `decisions.note_usage(...)`, beside `budget.note_usage`, into a per-thread sink opened for the stage;
+  - **Cloud and Backup:** `single_request`'s result tokens, into the same sink, inside the model stage;
+  - **local streams:** no usage is requested (unchanged), so `not_reported`.
+- **`tokens` in the record:**
+  - `not_applicable` when no model ran;
+  - `measured` (prompt, completion, calls that reported) when every stage reported;
+  - `partial` with `unreported_stages` when some did not;
+  - `not_reported` when none did;
+  - `unavailable` when the stage's usage could not be read;
+  - measured zeros for a token-budget refusal before the first call, when nothing was sent.
+- **`decisions.py`:** the sink (`begin_usage` / `end_usage`), `note_usage` (objects, dicts, Ollama's names; whole
+  numbers only; never raises), `counters_delta`, `Recorder.usage`, the status rules and the validator.
+- **`chat.py`:** `_stage("model")` opens and closes the sink and takes the snapshots; `_cloud` notes the result's
+  tokens.
+- **Compatibility:** schema v1; `tokens` gained keys and two statuses (`partial`, `not_reported`).
+- **Tests:** `tests/test_decision_tokens.py` (18). They cover:
+  - the readers and the status rules;
+  - a hosted stream, a hosted agent turn, Cloud and Backup;
+  - what is sent and the budget's accounting, identical with recording on and off;
+  - a reader failure that changes nothing;
+  - a refusal before the first call;
+  - three visitors streaming at once;
+  - an unchanged local stream request;
+  - a failure partway that keeps the tokens already reported.
+  Two earlier tests now expect measured tokens: Cloud 40/20 with 1 call; a real CrewAI agent turn 20/10 with 2
+  calls.
+- **Results:**
+  - G0.3 tests, decision tests and token tests: 240 passed;
+  - hosted, baseline, cloud, backup and benchmark suites: 293 passed, 2 skipped;
+  - offline suite: 3,449 passed, 17 skipped.
 

@@ -303,7 +303,8 @@ def test_a_cloud_message_sent_and_answered(cloud):  # noqa: F811
     assert last["tools"] == {"status": "not_applicable"}  # the cloud model has no tools
     assert last["confirmation"]["by_subject"] == {"cloud.send": {"approved": 1, "declined": 0, "timed_out": 0,
                                                                  "interrupted": 0}}
-    assert last["checks"]["status"] == "measured" and last["tokens"] == {"status": "unavailable"}
+    assert last["checks"]["status"] == "measured"
+    assert last["tokens"] == {"status": "measured", "prompt": 40, "completion": 20, "calls": 1}  # the fake's usage
 
 
 def test_a_cloud_message_kept_local_not_approved_and_failed(cloud, monkeypatch):  # noqa: F811

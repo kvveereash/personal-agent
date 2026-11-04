@@ -693,14 +693,45 @@ class ChatSession:
 
     @contextmanager
     def _stage(self, name: str):
-        if name == "model":  # every model call runs in this stage: record which model it goes to
+        usage = None
+        if name == "model":  # every model call runs in this stage: record which model it goes to, and its tokens
             cloud = self._cloud_used if self._route == "cloud" else None
             self._decide("model", cloud if cloud is not None else self.provider)
+            usage = self._usage_begin()
         started = time.monotonic()
         try:
             yield
         finally:
             self._timings[name] = self._timings.get(name, 0.0) + time.monotonic() - started
+            if usage is not None:
+                self._usage_end(usage)
+
+    def _model_counters(self):
+        """The CrewAI model object's cumulative token counters (agent, research crew), or None."""
+        try:
+            summary = getattr(getattr(self.assistant, "llm", None), "get_token_usage_summary", None)
+            return summary() if callable(summary) else None
+        except Exception:
+            return None
+
+    def _usage_begin(self):
+        """Before a model stage, while a record is open: the counters now, and this thread's usage sink opened."""
+        if self._recorder is None:
+            return None
+        return self._model_counters(), decisions.begin_usage()
+
+    def _usage_end(self, usage) -> None:
+        """After it: the counters' difference plus what the sink collected (the remote stream, the cloud), as one
+        stage's tokens. Never an estimate: a stage that reported nothing is recorded as such."""
+        before, previous = usage
+        collected = decisions.end_usage(previous)
+        try:
+            prompt, completion, calls = decisions.counters_delta(before, self._model_counters()) \
+                if before is not None else (0, 0, 0)
+            self._decide("usage", prompt + collected["prompt"], completion + collected["completion"],
+                         calls + collected["calls"])
+        except Exception:
+            pass
 
     def _log_timings(self, total: float, ok: bool) -> None:
         cloud = self._cloud_used or self.cloud  # the model the cloud route sent to: the backup when chosen
@@ -1182,6 +1213,7 @@ class ChatSession:
         try:
             with self._stage("model"):
                 result = single_request(provider, cloud_messages(message), CLOUD_MAX_TOKENS)
+                decisions.note_usage_counts(result.prompt_tokens, result.completion_tokens)  # for the record
         except Exception as exc:  # rate limit, timeout, rejected key, anything: reported, never retried elsewhere
             self.note_decision("failed", exc, provider)
             detail = describe_error(exc, provider, self.secrets, hosted=self.hosted)

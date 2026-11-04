@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 
-from personal_agent import budget, diagnostics
+from personal_agent import budget, decisions, diagnostics
 from personal_agent.config import ConfigError, ProviderConfig, get_api_key
 from personal_agent.failures import classify
 from personal_agent.failures import message as failure_message
@@ -340,6 +340,7 @@ def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, ma
             if seen is not None:
                 seen.usage(getattr(chunk, "usage", None))
             budget.note_usage(getattr(chunk, "usage", None))
+            decisions.note_usage(getattr(chunk, "usage", None))  # decision record: numbers only; never raises
             _probe_usage(kwargs["model"], getattr(chunk, "usage", None))
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:

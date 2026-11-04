@@ -14,8 +14,10 @@ files older than DECISION_RETENTION_DAYS are removed. PA_DECISIONS=off turns rec
 G1b.6a records the capability, step, route, execution type, reason, outcome, failure kind and latency. G1b.6b.1
 adds the model and provider, the tools that ran (by name and count: the model's calls and code's own), the web
 search and page-read counts, which stores changed, each confirmation and how it ended, the answer-check codes, and
-the time spent in tools and waiting for the person. Tokens say "unavailable" when a model ran until G1b.6b.2
-records them, and "not_applicable" when none did.
+the time spent in tools and waiting for the person. G1b.6b.2 adds the tokens each model stage reported: from the
+CrewAI model object's own counters (agent, research crew), the remote stream's last chunk (llm.py, beside the
+budget's own note) and the cloud request's result. A stage that reported nothing is never estimated: "partial" or
+"not_reported" say so.
 
 Imports only the standard library and the data-only registry and failure kinds, so it has no side effect on import
 and no import cycle.
@@ -117,6 +119,7 @@ CONFIRM_NOTES = frozenset({"timed_out", "interrupted"})
 # What a confirmation was for: the tool that asked, or the capability (a command, the cloud approval).
 SUBJECTS = TOOL_NAMES | frozenset(CAPABILITIES)
 MAX_COUNT = 10_000
+MAX_TOKENS = 100_000_000
 
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _CLASS_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,79}$")
@@ -218,6 +221,66 @@ class code_tools:
         return False
 
 
+def begin_usage():
+    """Open this thread's usage sink for one model stage; returns what end_usage needs. Never raises."""
+    try:
+        previous = getattr(_local, "usage", None)
+        _local.usage = {"prompt": 0, "completion": 0, "calls": 0}
+        return previous
+    except Exception:
+        return None
+
+
+def end_usage(previous) -> dict:
+    """Close the sink: what was noted in it, and the sink before it restored."""
+    try:
+        collected = getattr(_local, "usage", None) or {"prompt": 0, "completion": 0, "calls": 0}
+        _local.usage = previous
+        return collected
+    except Exception:
+        return {"prompt": 0, "completion": 0, "calls": 0}
+
+
+def _whole(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TOKENS else None
+
+
+def note_usage_counts(prompt, completion) -> None:
+    """One model call's reported tokens, into this thread's open sink (none open: dropped). Never raises."""
+    try:
+        sink = getattr(_local, "usage", None)
+        prompt, completion = _whole(prompt), _whole(completion)
+        if sink is None or (prompt is None and completion is None):
+            return
+        sink["prompt"] += prompt or 0
+        sink["completion"] += completion or 0
+        sink["calls"] += 1
+    except Exception:
+        pass
+
+
+def note_usage(usage) -> None:
+    """A provider's usage (an object or a dict; Ollama's names too), as note_usage_counts. None: nothing."""
+    try:
+        if usage is None:
+            return
+        get = usage.get if isinstance(usage, dict) else (lambda name: getattr(usage, name, None))
+        prompt = get("prompt_tokens")
+        completion = get("completion_tokens")
+        note_usage_counts(prompt if prompt is not None else get("prompt_eval_count"),
+                          completion if completion is not None else get("eval_count"))
+    except Exception:
+        pass
+
+
+def counters_delta(before, after) -> tuple[int, int, int]:
+    """Prompt, completion and reported calls between two snapshots of a CrewAI model object's counters."""
+    def diff(name):
+        a, b = getattr(after, name, None), getattr(before, name, None)
+        return max(0, a - b) if _whole(a) is not None and _whole(b) is not None else 0
+    return diff("prompt_tokens"), diff("completion_tokens"), diff("successful_requests")
+
+
 def code_tool_watch(name: str):
     """The current thread's sink for a tool code runs itself: a context manager, or None. Never raises."""
     try:
@@ -279,6 +342,8 @@ class Recorder:
         self.checks_ran = False
         self.check_codes: list[str] = []
         self.in_tools = self.in_confirm = 0.0
+        self.tokens = {"prompt": 0, "completion": 0, "calls": 0}
+        self.stages_reported = self.stages_unreported = 0
 
     @_safe
     def capability(self, capability_id: str) -> None:
@@ -409,6 +474,33 @@ class Recorder:
             self.in_confirm += max(0.0, seconds)
 
     @_safe
+    def usage(self, prompt: int, completion: int, calls: int) -> None:
+        """One model stage's reported tokens: calls is how many of its model calls reported usage (0: none did)."""
+        if not all(_whole(v) is not None for v in (prompt, completion, calls)):
+            return
+        with self._lock:
+            if calls > 0:
+                self.stages_reported += 1
+                self.tokens["prompt"] += prompt
+                self.tokens["completion"] += completion
+                self.tokens["calls"] += calls
+            else:
+                self.stages_unreported += 1
+
+    def _tokens(self) -> dict:
+        if not self.model_info:
+            return _status_only(Status.NOT_APPLICABLE)
+        if self.refused_in_reply and not self.partial_work and self.tokens["calls"] == 0:
+            return {"status": Status.MEASURED.value, "prompt": 0, "completion": 0, "calls": 0}  # nothing was sent
+        if self.stages_reported + self.stages_unreported == 0:
+            return _status_only(Status.UNAVAILABLE)  # the stage's usage could not be read
+        if self.stages_reported == 0:
+            return _status_only(Status.NOT_REPORTED)
+        if self.stages_unreported:
+            return {"status": Status.PARTIAL.value, **self.tokens, "unreported_stages": self.stages_unreported}
+        return {"status": Status.MEASURED.value, **self.tokens}
+
+    @_safe
     def checks(self, codes=()) -> None:
         """The answer checks ran on this message's answer; codes for what they changed."""
         self.checks_ran = True
@@ -499,7 +591,7 @@ class Recorder:
             "failure": self.failure_info,
             "checks": {"status": measured, "codes": list(self.check_codes)} if self.checks_ran else not_applicable,
             "latency_ms": latency,
-            "tokens": unavailable if self.model_info else not_applicable,  # G1b.6b.2 records them
+            "tokens": self._tokens(),
         }
 
 
@@ -519,9 +611,9 @@ def _valid_group(value, measured: Callable[[dict], dict] | None = None) -> dict 
     if not isinstance(value, dict):
         return None
     status = value.get("status")
-    if status == Status.MEASURED.value and measured is not None:
+    if status in (Status.MEASURED.value, Status.PARTIAL.value) and measured is not None:
         return {"status": status, **measured(value)}
-    if status in (Status.NOT_APPLICABLE.value, Status.UNAVAILABLE.value):
+    if status in (Status.NOT_APPLICABLE.value, Status.UNAVAILABLE.value, Status.NOT_REPORTED.value):
         return {"status": status}
     return None
 
@@ -555,8 +647,15 @@ def _checks_parts(value: dict) -> dict:
     return {"codes": list(dict.fromkeys(c for c in codes if c in CHECK_CODES)) if isinstance(codes, list) else []}
 
 
+def _tokens_parts(value: dict) -> dict:
+    out = {k: value[k] if _whole(value.get(k)) is not None else 0 for k in ("prompt", "completion", "calls")}
+    if value.get("status") == Status.PARTIAL.value:
+        out["unreported_stages"] = value["unreported_stages"] if _whole(value.get("unreported_stages")) else 0
+    return out
+
+
 _GROUP_PARTS = {"model": _model_parts, "tools": _tools_parts, "confirmation": _confirmation_parts,
-                "checks": _checks_parts, "tokens": None}
+                "checks": _checks_parts, "tokens": _tokens_parts}
 
 
 def _valid_latency(value) -> dict | None:
@@ -695,5 +794,6 @@ class DecisionLog:
 
 
 __all__ = ["CHECK_CODES", "DECISIONS_FILE", "DecisionLog", "NOTE_ACTIONS", "Outcome", "REASONS", "Recorder",
-           "Status", "code_tool_watch", "code_tools", "enabled", "note_confirmation", "reset_confirmation_note",
+           "Status", "begin_usage", "code_tool_watch", "code_tools", "counters_delta", "enabled", "end_usage",
+           "note_confirmation", "note_usage", "note_usage_counts", "reset_confirmation_note",
            "take_confirmation_note", "to_line", "validate"]
