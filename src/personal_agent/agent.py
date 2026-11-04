@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from crewai import Agent, Crew, Process, Task
 from crewai.tools import BaseTool
 
+from personal_agent import budget
 from personal_agent.config import ProviderConfig
 from personal_agent.llm import build_crewai_llm, stream_reply
 from personal_agent.planner import PLAN_MAX_OUTPUT_TOKENS, plan_messages
@@ -228,10 +229,11 @@ def one_try_per_call():
 
 
 def _kickoff(crew: Crew, inputs: dict):
-    """Run a crew, one try per model call. CrewAI 1.15 reports an empty final answer as this ValueError; say what
-    happened."""
+    """Run a crew, one try per model call, as one agent run of the shared token budget (budget.run: on the hosted
+    app its first call holds room for its second). CrewAI 1.15 reports an empty final answer as this ValueError; say
+    what happened."""
     try:
-        with one_try_per_call():
+        with one_try_per_call(), budget.run():
             return crew.kickoff(inputs=inputs)
     except ValueError as exc:
         if "No valid task outputs" in str(exc):

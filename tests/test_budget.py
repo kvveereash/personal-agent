@@ -84,8 +84,10 @@ def test_calls_are_counted_until_the_budget_is_used_up_then_refused_with_the_wai
     clock.t += 10
     with pytest.raises(BudgetExhausted) as refused:
         window.reserve(2_000)  # 6,000 > 5,800
-    assert refused.value.wait_s == pytest.approx(40.0)  # the first call leaves the window 60 s after it started
-    assert "Try again in about 40 s" in str(refused.value)
+    # Both calls are still running: each is counted from when it finishes, so neither leaves before 60 s from now
+    # (counting from when the first started, 40 s, would promise room too early)
+    assert refused.value.wait_s == pytest.approx(60.0)
+    assert "Try again in about 60 s" in str(refused.value)
     assert window.used() == 4_000  # the refused call was not counted
 
 
@@ -264,7 +266,7 @@ def test_a_streamed_reply_is_settled_from_its_final_usage(key, window, monkeypat
 
 def test_the_visitor_is_told_nothing_was_sent_and_how_long_to_wait():
     text = describe_error(BudgetExhausted(12.2), GROQ)
-    assert text == ("The hosted app's shared model budget for this minute is used up, so nothing was sent. "
+    assert text == ("The hosted app's shared per-minute model budget is used up, so nothing was sent. "
                     "Try again in about 13 s.")
 
 
@@ -282,7 +284,7 @@ def test_a_visitor_is_refused_without_a_model_call_when_another_used_the_minute(
     shared.reserve(5_500)  # what another visitor's research used in this minute
     visitor = make(env)
     result = visitor.reply("Tell me a fun fact about octopuses")
-    assert result.kind == "error" and "shared model budget for this minute is used up" in result.text
+    assert result.kind == "error" and "shared per-minute model budget is used up" in result.text
     assert env["sent"] == []  # nothing reached Groq
     clock.t += 60
     env["replies"].append(stream_of("Octopuses have three hearts."))
@@ -475,6 +477,8 @@ def test_a_research_step_refused_mid_request_stops_it_and_sends_nothing_more(env
 
     monkeypatch.setattr(litellm, "completion", completion)
     result = s.reply("Research the history of tea.")
-    assert result.kind == "error" and "shared model budget for this minute is used up" in result.text
+    # the first step was sent, so the visitor is not told that nothing was
+    assert result.kind == "error" and "budget ran out partway through this answer" in result.text
+    assert "the rest of this answer was not sent" in result.text and "nothing was sent" not in result.text
     assert len(sent) == 1  # the second step was never sent, and nothing was retried
     s.close()

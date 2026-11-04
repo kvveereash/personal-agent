@@ -110,7 +110,7 @@ PRIVATE_WORDS = {
     "404": "groq: model 'qwen/qwen3.8-27b' was not found or has been withdrawn. Check config/providers.toml.",
     "context": "groq: that request is too large for the model. Try a shorter message.",
     "503": "groq: the model's service had an error (HTTP 503), not retried. Try again shortly.",
-    "budget": ("The hosted app's shared model budget for this minute is used up, so nothing was sent. Try again in "
+    "budget": ("The hosted app's shared per-minute model budget is used up, so nothing was sent. Try again in "
                "about 12 s."),
 }
 
@@ -179,5 +179,5 @@ def test_the_guard_is_on_for_every_crew_run_in_both_apps():
     from personal_agent import agent
     from personal_agent.demo import session
 
-    assert "with one_try_per_call():" in inspect.getsource(agent._kickoff)
+    assert "with one_try_per_call(), budget.run():" in inspect.getsource(agent._kickoff)
     assert "_no_crewai_rate_limit_retry" not in inspect.getsource(session)  # one guard, in agent.py

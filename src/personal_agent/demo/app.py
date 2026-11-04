@@ -58,7 +58,7 @@ def _token_budget(root: str, tokens_per_minute: int) -> TokenBudget:
     the file, so it is turned on afresh on every run rather than cached: a cached object would outlive a code update
     that reloads budget.py (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
     return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute,
-                                           primary_model=demo_provider().litellm_model))
+                                           primary_model=demo_provider().litellm_model, admission=True))
 
 
 class DemoProfile(page.Profile):

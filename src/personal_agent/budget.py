@@ -14,6 +14,14 @@ it on, can make the budget stricter, never looser. A 429 releases the refused ca
 call until Groq's retry-after (or a minute) has passed: Groq stays the final authority. Nothing is retried, nothing
 waits for the budget, and nothing is sent to another model.
 
+Agent runs (G0.3b). One agent turn is several calls: a call that picks a tool, then a call that answers with the
+tool's result. Checked one call at a time, a turn whose first call fits can have its second refused after the tool
+has already run (the hosted app's 14-tool turn reserved 3,874 tokens, settled at about 2,500, and its second call
+asked for 3,945 more: 6,430 > 5,800, on an empty window, at every retry). With admission on, a run's first call also
+holds room for its expected second call (run_hold), so a turn that cannot fit is refused before anything is sent or
+done, and one that fits is not cut short by another visitor taking that room. The hold is replaced by the second
+call's own reservation, or released when the run ends. A refusal later in a run says the rest was not sent.
+
 What this is NOT: a durable, organisation-wide quota system. The file lives on the hosted server's own disk: it
 survives a Streamlit rerun or process restart on that disk, but not a redeploy, reboot or sleep that wipes the disk,
 and it is not shared with other hosts. It cannot see tokens spent by the account's other keys (local development
@@ -50,19 +58,30 @@ UNKNOWN_WAIT_S = 60.0  # after a 429 without retry-after
 # refuses again), so a damaged or huge retry-after cannot stop the app for days.
 MAX_HOLD_S = 15 * 60.0
 LOCK_TIMEOUT_S = 5  # the only wait: another visitor's read or write of the file; after that the call is refused
+# What a run's second call may add to its first call's prompt: the first call's own answer (a tool call) and the
+# tool's result. Short tool results are a few hundred characters; a long one is caught when the second call reserves.
+RUN_STEP_MARGIN = 300
+SHORTER = "Try a shorter or more specific request."
 
 
 class BudgetExhausted(Exception):
-    """A model call was not sent because it does not fit the shared budget. wait_s: None when it never can."""
+    """A model call was not sent because it does not fit the shared budget. wait_s: None when it never can.
+    partial: an earlier call of the same agent run was sent, so the message must not say that nothing was."""
 
-    def __init__(self, wait_s: float | None, reason: str = "full"):
-        self.wait_s, self.reason = wait_s, reason
+    def __init__(self, wait_s: float | None, reason: str = "full", partial: bool = False):
+        self.wait_s, self.reason, self.partial = wait_s, reason, partial
+        not_sent = "so the rest of this answer was not sent" if partial else "so nothing was sent"
         if reason == "unavailable":
-            text = "The hosted app could not check its shared model budget, so nothing was sent. Try again shortly."
+            text = f"The hosted app could not check its shared model budget, {not_sent}. Try again shortly."
         elif wait_s is None:
-            text = "That request is too large for the hosted app's per-minute model budget, so nothing was sent."
+            if partial:
+                text = (f"That request became too large for the hosted app's per-minute model budget partway "
+                        f"through, {not_sent}. {SHORTER}")
+            else:
+                text = f"That request is too large for the hosted app's per-minute model budget, {not_sent}. {SHORTER}"
         else:
-            text = (f"The hosted app's shared model budget for this minute is used up, so nothing was sent. "
+            ran_out = "ran out partway through this answer" if partial else "is used up"
+            text = (f"The hosted app's shared per-minute model budget {ran_out}, {not_sent}. "
                     f"Try again in about {max(1, math.ceil(wait_s))} s.")
         super().__init__(text)
 
@@ -102,9 +121,10 @@ class TokenBudget:
     stops the app for a minute, not for good."""
 
     def __init__(self, path: Path, tokens_per_minute: int = DEFAULT_TOKENS_PER_MINUTE, window_s: float = WINDOW_S,
-                 now: Callable[[], float] = time.time, primary_model: str | None = None):
+                 now: Callable[[], float] = time.time, primary_model: str | None = None, admission: bool = False):
         self.path, self.limit, self.window_s, self._now = Path(path), int(tokens_per_minute), window_s, now
         self.primary_model = primary_model
+        self.admission = admission  # agent runs hold room for their second call (the hosted app turns it on)
         self._lock = FileLock(str(self.path) + ".lock", timeout=LOCK_TIMEOUT_S)
 
     def for_model(self, model: str | None) -> TokenBudget:
@@ -115,7 +135,7 @@ class TokenBudget:
             return self
         slug = re.sub(r"[^A-Za-z0-9.]+", "-", model).strip("-")
         return TokenBudget(self.path.with_name(f"{self.path.stem}-{slug}{self.path.suffix}"), self.limit,
-                           self.window_s, self._now, primary_model=model)
+                           self.window_s, self._now, primary_model=model, admission=self.admission)
 
     def _read(self, now: float) -> dict:
         empty = {"entries": [], "blocked_until": 0.0, "groq": None}
@@ -168,11 +188,14 @@ class TokenBudget:
         wait = max(0.0, data["blocked_until"] - now)
         used = sum(e[2] for e in data["entries"])
         need = used + tokens - self.limit
-        for _i, t, n, _finished in sorted(data["entries"], key=lambda e: e[1]):
+        # A call still running is counted from when it finishes (settle), so it leaves the window no sooner than
+        # window_s from now: waiting for it from when it started would promise room too early.
+        leaves = [((t if finished else max(t, now)) + self.window_s, n) for _i, t, n, finished in data["entries"]]
+        for at, n in sorted(leaves):
             if need <= 0:
                 break
             need -= n
-            wait = max(wait, t + self.window_s - now)
+            wait = max(wait, at - now)
         groq = data["groq"]
         if groq is not None:  # Groq said how many tokens it had left; calls it had not seen yet come off that
             included = set(groq["included"])
@@ -189,13 +212,26 @@ class TokenBudget:
     def reserve(self, tokens: int) -> Reservation:
         """Count a call before it is sent, or raise BudgetExhausted with the wait. Check and count happen under one
         lock, so concurrent calls cannot both take the last tokens."""
+        return self.admit(tokens)[0]
+
+    def admit(self, tokens: int, hold: int = 0, replaces: Reservation | None = None,
+              partial: bool = False) -> tuple[Reservation, Reservation | None]:
+        """reserve(), for a call of an agent run: `hold` more tokens are counted too (room for the run's next call,
+        returned as a second reservation), and `replaces` (the hold an earlier call of the run left) is given back
+        first. Check and count happen under one lock. Refused: nothing is counted (a replaced hold is still given
+        back: the run is over); partial says an earlier call of the run was sent."""
         with self._state() as (data, now):
-            wait = self._wait(data, now, tokens)
+            if replaces is not None:
+                data["entries"] = [e for e in data["entries"] if e[0] != replaces.id]
+            wait = self._wait(data, now, tokens + hold)
             if wait is None or wait > 0:
-                raise BudgetExhausted(wait)
+                raise BudgetExhausted(wait, partial=partial)
             reservation = Reservation(uuid.uuid4().hex, tokens)
             data["entries"].append([reservation.id, now, tokens, False])
-            return reservation
+            held = Reservation(uuid.uuid4().hex, hold) if hold > 0 else None
+            if held is not None:
+                data["entries"].append([held.id, now, hold, False])
+            return reservation, held
 
     def settle(self, reservation: Reservation, tokens: int | None) -> None:
         """The call finished: count it from now (Groq counts it when processed) with the tokens Groq reported, or with
@@ -237,6 +273,7 @@ class TokenBudget:
 _active: TokenBudget | None = None
 _enable_lock = threading.Lock()
 _call: ContextVar[dict | None] = ContextVar("pa_budget_call", default=None)
+_run: ContextVar[dict | None] = ContextVar("pa_budget_run", default=None)
 
 
 def enable(token_budget: TokenBudget) -> TokenBudget:
@@ -280,17 +317,60 @@ def _after_call(step: Callable[[], None]) -> None:
         pass
 
 
+def run_hold(tokens: int) -> int:
+    """The room a run's first call holds for its second: the first call's prompt again (the second call resends it
+    with the tool's result), plus RUN_STEP_MARGIN. The output allowance is already counted in the first call."""
+    return max(0, tokens - DEFAULT_OUTPUT_ALLOWANCE) + RUN_STEP_MARGIN
+
+
+@contextmanager
+def run() -> Iterator[None]:
+    """One agent run (a CrewAI turn: several calls). Inside it, guarded() knows which call of the run it is: with
+    admission on, the first holds room for the second; a refusal after the first says the rest was not sent. A hold
+    left at the end (the run stopped after one call) is released. Does nothing when the budget is off."""
+    state = {"calls": 0, "hold": None, "budget": None}
+    token = _run.set(state)
+    try:
+        yield
+    finally:
+        _run.reset(token)
+        held, owner = state["hold"], state["budget"]
+        if held is not None and owner is not None:
+            _after_call(lambda: owner.release(held))
+
+
+def _reserve(token_budget: TokenBudget, params: Mapping) -> Reservation:
+    """This call's reservation, with the run's hold handled (see run())."""
+    tokens = estimate_tokens(params)
+    state = _run.get()
+    if state is None:
+        return token_budget.reserve(tokens)
+    first = state["calls"] == 0
+    state["calls"] += 1
+    if not token_budget.admission:
+        try:
+            return token_budget.reserve(tokens)
+        except BudgetExhausted as exc:
+            raise BudgetExhausted(exc.wait_s, exc.reason, partial=not first) from None
+    hold = run_hold(tokens) if first else 0
+    replaces, state["hold"] = state["hold"], None
+    reservation, state["hold"] = token_budget.admit(tokens, hold, replaces, partial=not first)
+    state["budget"] = token_budget
+    return reservation
+
+
 @contextmanager
 def guarded(params: Mapping) -> Iterator[None]:
     """Reserve one call's tokens before it is sent (raises BudgetExhausted when it does not fit: nothing is sent);
     after a successful call settle them to Groq's reported usage and note Groq's remaining tokens; on a 429 release
-    them and refuse every call until Groq's retry-after. Never retries and never waits. Does nothing when off."""
+    them and refuse every call until Groq's retry-after. Never retries and never waits. Does nothing when off.
+    Inside run(), the call is one step of an agent run (see run())."""
     token_budget = _active
     if token_budget is None:
         yield
         return
     token_budget = token_budget.for_model(params.get("model"))  # each Groq model has its own per-minute budget
-    reservation = token_budget.reserve(estimate_tokens(params))
+    reservation = _reserve(token_budget, params)
     call = {"usage": None, "headers": {}}
     token = _call.set(call)
     try:
