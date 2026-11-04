@@ -11,9 +11,11 @@ Where it is written: <workspace>/logs/decisions.jsonl, next to timings.jsonl (th
 visitor's own folder, deleted with it). Rotated at MAX_DECISIONS_BYTES to at most KEEP_DECISION_FILES files, and
 files older than DECISION_RETENTION_DAYS are removed. PA_DECISIONS=off turns recording off.
 
-G1b.6a records the capability, step, route, execution type, reason, outcome, failure kind and latency. The model,
-tools, confirmations, answer checks and tokens say "not_applicable" when nothing of that kind can have happened
-(for example no model on a code route) and "unavailable" otherwise, until G1b.6b records them.
+G1b.6a records the capability, step, route, execution type, reason, outcome, failure kind and latency. G1b.6b.1
+adds the model and provider, the tools that ran (by name and count: the model's calls and code's own), the web
+search and page-read counts, which stores changed, each confirmation and how it ended, the answer-check codes, and
+the time spent in tools and waiting for the person. Tokens say "unavailable" when a model ran until G1b.6b.2
+records them, and "not_applicable" when none did.
 
 Imports only the standard library and the data-only registry and failure kinds, so it has no side effect on import
 and no import cycle.
@@ -24,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -92,11 +95,28 @@ STEPS = frozenset(STEP_CAPABILITIES)
 TOOL_NAMES = frozenset(c.key for c in REGISTRY if c.execution == Execution.TOOL)
 NOTE_ACTIONS = {"create": "notes.save", "missing_name": "notes.save", "missing_content": "notes.save",
                 "read": "notes.read", "list": "notes.list"}
+# What the answer checks and shaping did to a model's answer (G1a, research.py, action_claims.py). Codes only: the
+# correction sentences and any memory id in them are never recorded.
+CHECK_CODES = frozenset({
+    "phishing_replaced", "fact_conflict_warning", "unknown_todos_flagged",  # answer_checks.check_answer
+    "extra_structure_dropped", "sentences_trimmed",  # the fast chat route's shaping
+    "plan_replaced", "plan_notes_added",  # the planner's checks
+    "links_unverified", "quotes_flagged",  # research.finalize_answer's markers
+    "unsearched_sources_flagged", "unbacked_claim_flagged", "unbacked_action_flagged",  # action_claims, todo_commands
+    "unsupported_terms_noted", "coverage_noted",  # research run by code
+})
+STORES = ("todos", "notes", "memory")
+CONFIRM_RESULTS = ("approved", "declined", "timed_out", "interrupted")
+CONFIRM_NOTES = frozenset({"timed_out", "interrupted"})
+# What a confirmation was for: the tool that asked, or the capability (a command, the cloud approval).
+SUBJECTS = TOOL_NAMES | frozenset(CAPABILITIES)
+MAX_COUNT = 10_000
 
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _CLASS_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,79}$")
 _AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)$")
-_STAGE = re.compile(r"^[a-z]{1,20}$")
+_STAGE = re.compile(r"^[a-z_]{1,20}$")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")  # a provider or model name from configuration
 FIELDS = ("v", "id", "session", "at", "app", "entry", "capability", "capability_name", "step", "route",
           "execution", "reason", "model", "tools", "confirmation", "outcome", "failure", "checks", "latency_ms",
           "tokens")
@@ -123,6 +143,86 @@ def _status_only(status: Status) -> dict:
     return {"status": status.value}
 
 
+# --- what code outside the session tells the current message's record, per thread ---
+# A confirm implementation that knows more than yes/no (the web worker's wait timed out, the command line's input
+# ended) says so here just before it returns False; ChatSession's confirm wrapper reads it in the same thread.
+# Tools that code runs itself (not the model) report to the sink the session sets for its own thread.
+_local = threading.local()
+
+
+def note_confirmation(outcome: str) -> None:
+    """Called by a confirm implementation: "timed_out" or "interrupted". Never raises."""
+    try:
+        if outcome in CONFIRM_NOTES:
+            _local.confirmation = outcome
+    except Exception:
+        pass
+
+
+def reset_confirmation_note() -> None:
+    try:
+        _local.confirmation = None
+    except Exception:
+        pass
+
+
+def take_confirmation_note() -> str | None:
+    try:
+        outcome, _local.confirmation = getattr(_local, "confirmation", None), None
+        return outcome if outcome in CONFIRM_NOTES else None
+    except Exception:
+        return None
+
+
+class code_tools:
+    """While open, tools run by code in this thread (no on_run of their own) report to watch(name), a context
+    manager or None. Restores the previous sink on exit."""
+
+    def __init__(self, watch: Callable[[str], object] | None):
+        self.watch, self.previous = watch, None
+
+    def __enter__(self):
+        self.previous = getattr(_local, "code_sink", None)
+        _local.code_sink = self.watch
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        _local.code_sink = self.previous
+        return False
+
+
+def code_tool_watch(name: str):
+    """The current thread's sink for a tool code runs itself: a context manager, or None. Never raises."""
+    try:
+        sink = getattr(_local, "code_sink", None)
+        return sink(name) if sink is not None else None
+    except Exception:
+        return None
+
+
+class _ToolWatch:
+    """One tool run, counted when it starts and timed until it ends. Never raises; never swallows the tool's own
+    exception."""
+
+    def __init__(self, recorder: "Recorder", name: str, by_code: bool):
+        self.recorder, self.name, self.by_code, self.started = recorder, name, by_code, None
+
+    def __enter__(self):
+        try:
+            self.started = time.monotonic()
+            self.recorder._tool_started(self.name, self.by_code)
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        try:
+            self.recorder._tool_finished(time.monotonic() - self.started if self.started is not None else 0.0)
+        except Exception:
+            pass
+        return False
+
+
 class Recorder:
     """What one message did, filled in as it is handled. finish() returns the record as a validated dict."""
 
@@ -139,6 +239,18 @@ class Recorder:
         self.failure_info: dict | None = None
         self.partial_work = False
         self.stages: dict[str, float] = {}
+        self._lock = threading.Lock()  # tools may run on CrewAI's own threads
+        self._subjects = threading.local()  # the tool running in this thread, for its confirmations
+        self.model_info: dict | None = None
+        self.tool_calls: dict[str, int] = {}
+        self.code_calls: dict[str, int] = {}
+        self.web = {"searches": 0, "fetches": 0}
+        self.stores_changed: list[str] | None = None
+        self.confirm_counts = dict.fromkeys(("requested",) + CONFIRM_RESULTS, 0)
+        self.confirm_subjects: dict[str, dict[str, int]] = {}
+        self.checks_ran = False
+        self.check_codes: list[str] = []
+        self.in_tools = self.in_confirm = 0.0
 
     @_safe
     def capability(self, capability_id: str) -> None:
@@ -194,8 +306,83 @@ class Recorder:
 
     @_safe
     def partial(self, done: bool) -> None:
-        """An error reply: True when something was done or part of the answer was shown first."""
-        self.partial_work = bool(done)
+        """An error reply: True when something was done or part of the answer was shown first. Once partial, a
+        message stays partial."""
+        self.partial_work = self.partial_work or done is True
+
+    @_safe
+    def model(self, provider) -> None:
+        """The model a model call went to: the provider's configured name and model, and whether it is local."""
+        name, model = getattr(provider, "name", None), getattr(provider, "model", None)
+        if isinstance(name, str) and isinstance(model, str):
+            self.model_info = {"provider": name, "model": model, "local": bool(getattr(provider, "is_local", False))}
+
+    def tool_watch(self, name: str, by_code: bool = False):
+        """A context manager for one tool run (tools.py calls it around the tool's _run): the name only."""
+        return _ToolWatch(self, name, by_code)
+
+    def _tool_started(self, name: str, by_code: bool) -> None:
+        if name not in TOOL_NAMES:
+            return
+        with self._lock:
+            counts = self.code_calls if by_code else self.tool_calls
+            counts[name] = counts.get(name, 0) + 1
+        stack = getattr(self._subjects, "stack", None)
+        if stack is None:
+            stack = self._subjects.stack = []
+        stack.append(name)
+
+    def _tool_finished(self, seconds: float) -> None:
+        stack = getattr(self._subjects, "stack", None)
+        if stack:
+            stack.pop()
+        with self._lock:
+            self.in_tools += max(0.0, seconds)
+
+    @_safe
+    def confirmation(self, approved, note: str | None, seconds: float) -> None:
+        """One confirmation: approved, declined, or (said by the confirm implementation) timed out or interrupted;
+        for the tool running in this thread, else this message's capability."""
+        # read as the callers read it (they test truthiness); a note only explains a "no"
+        result = "approved" if approved else (note if note in CONFIRM_NOTES else "declined")
+        stack = getattr(self._subjects, "stack", None)
+        subject = stack[-1] if stack else self.capability_id
+        with self._lock:
+            self.confirm_counts["requested"] += 1
+            self.confirm_counts[result] += 1
+            if subject in SUBJECTS:
+                counts = self.confirm_subjects.setdefault(subject, dict.fromkeys(CONFIRM_RESULTS, 0))
+                counts[result] += 1
+            self.in_confirm += max(0.0, seconds)
+
+    @_safe
+    def checks(self, codes=()) -> None:
+        """The answer checks ran on this message's answer; codes for what they changed."""
+        self.checks_ran = True
+        for code in codes:
+            self.check_code(code)
+
+    @_safe
+    def check_code(self, code: str) -> None:
+        if code in CHECK_CODES and code not in self.check_codes:
+            self.check_codes.append(code)
+
+    @_safe
+    def web_counts(self, log) -> None:
+        """A research log's search and page-read counts (never its queries, URLs or text)."""
+        for key in ("searches", "fetches"):
+            value = getattr(log, key, 0)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                self.web[key] += value
+
+    @_safe
+    def stores(self, before, after) -> None:
+        """Which stores this message changed, from two failures.DataSnapshot values (None: unknown)."""
+        if before is None or after is None:
+            self.stores_changed = None
+            return
+        self.stores_changed = [name for name, attr in (("todos", "todos"), ("notes", "notes"), ("memory", "facts"))
+                               if getattr(before, attr) != getattr(after, attr)]
 
     @_safe
     def timings(self, stages: dict[str, float]) -> None:
@@ -219,15 +406,22 @@ class Recorder:
             elif reply_kind in ("answer", "help", "command"):
                 outcome = Outcome.SUCCESS
         capability = CAPABILITIES.get(self.capability_id) if self.capability_id else None
-        unsent = self.reason_code in UNSENT_CLOUD
-        no_model = route in NO_MODEL_ROUTES or unsent
-        is_command = capability is not None and "command" in capability.request_types
         not_applicable, unavailable = _status_only(Status.NOT_APPLICABLE), _status_only(Status.UNAVAILABLE)
+        measured = Status.MEASURED.value
         latency = {"total": round(total * 1000)}
         for name, seconds in self.stages.items():
             latency[name] = round(seconds * 1000)
-        if len(latency) > 1:
+        if len(latency) > 1:  # context + model + other = total; in_tools and in_confirm are contained in those
             latency["other"] = max(0, latency["total"] - sum(v for k, v in latency.items() if k != "total"))
+        if self.tool_calls or self.code_calls:  # present whenever a tool ran, even when it took under a tick
+            latency["in_tools"] = round(self.in_tools * 1000)
+        if self.confirm_counts["requested"]:
+            latency["in_confirm"] = round(self.in_confirm * 1000)
+        with self._lock:
+            tools = {"status": measured, "calls": dict(self.tool_calls), "by_code": dict(self.code_calls),
+                     "web": dict(self.web), "stores_changed": self.stores_changed}
+            confirmation = {"status": measured, **self.confirm_counts,
+                            "by_subject": {k: dict(v) for k, v in self.confirm_subjects.items()}}
         return {
             "v": SCHEMA_VERSION, "id": self.id, "session": self.session_id, "at": self.at, "app": self.app,
             "entry": self.entry,
@@ -236,23 +430,71 @@ class Recorder:
             "step": self.step_name, "route": route,
             "execution": capability.execution.value if capability else "none",
             "reason": self.reason_code,
-            "model": not_applicable if no_model else unavailable,
-            "tools": not_applicable if refused_early or route == "cloud" or is_command else unavailable,
-            "confirmation": not_applicable if refused_early or self.reason_code in UNSENT_CLOUD - {"cloud_not_approved"}
-            else unavailable,
+            "model": {"status": measured, **self.model_info} if self.model_info else not_applicable,
+            "tools": not_applicable if refused_early or route == "cloud" else tools,  # the cloud model has no tools
+            "confirmation": not_applicable if refused_early else confirmation,
             "outcome": outcome.value if outcome else None,
             "failure": self.failure_info,
-            "checks": not_applicable if no_model else unavailable,
+            "checks": {"status": measured, "codes": list(self.check_codes)} if self.checks_ran else not_applicable,
             "latency_ms": latency,
-            "tokens": not_applicable if no_model else unavailable,
+            "tokens": unavailable if self.model_info else not_applicable,  # G1b.6b.2 records them
         }
 
 
-def _valid_group(value) -> dict | None:
-    """G1b.6a: a group is its status only. G1b.6b widens this for the measured contents."""
-    if isinstance(value, dict) and set(value) == {"status"} and value["status"] in {s.value for s in Status}:
-        return {"status": value["status"]}
+def _count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_COUNT
+
+
+def _counts(value, keys) -> dict:
+    """Only known keys with whole, bounded counts."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if k in keys and _count(v)}
+
+
+def _valid_group(value, measured: Callable[[dict], dict] | None = None) -> dict | None:
+    """A group: its status, and for "measured" the contents its checker keeps. Anything else is dropped."""
+    if not isinstance(value, dict):
+        return None
+    status = value.get("status")
+    if status == Status.MEASURED.value and measured is not None:
+        return {"status": status, **measured(value)}
+    if status in (Status.NOT_APPLICABLE.value, Status.UNAVAILABLE.value):
+        return {"status": status}
     return None
+
+
+def _model_parts(value: dict) -> dict:
+    name, model = value.get("provider"), value.get("model")
+    return {"provider": name if isinstance(name, str) and _NAME.match(name) else None,
+            "model": model if isinstance(model, str) and _NAME.match(model) else None,
+            "local": value.get("local") if isinstance(value.get("local"), bool) else None}
+
+
+def _tools_parts(value: dict) -> dict:
+    stores = value.get("stores_changed")
+    return {"calls": _counts(value.get("calls"), TOOL_NAMES), "by_code": _counts(value.get("by_code"), TOOL_NAMES),
+            "web": {k: v for k, v in _counts(value.get("web"), ("searches", "fetches")).items()},
+            "stores_changed": [x for x in STORES if x in stores] if isinstance(stores, list) else None}
+
+
+def _confirmation_parts(value: dict) -> dict:
+    counts = _counts(value, ("requested",) + CONFIRM_RESULTS)
+    out = {k: counts.get(k, 0) for k in ("requested",) + CONFIRM_RESULTS}
+    subjects = value.get("by_subject")
+    out["by_subject"] = ({k: {r: _counts(v, CONFIRM_RESULTS).get(r, 0) for r in CONFIRM_RESULTS}
+                          for k, v in subjects.items() if k in SUBJECTS}
+                         if isinstance(subjects, dict) else {})
+    return out
+
+
+def _checks_parts(value: dict) -> dict:
+    codes = value.get("codes")
+    return {"codes": list(dict.fromkeys(c for c in codes if c in CHECK_CODES)) if isinstance(codes, list) else []}
+
+
+_GROUP_PARTS = {"model": _model_parts, "tools": _tools_parts, "confirmation": _confirmation_parts,
+                "checks": _checks_parts, "tokens": None}
 
 
 def _valid_latency(value) -> dict | None:
@@ -302,7 +544,7 @@ def validate(record: dict) -> dict:
         "latency_ms": _valid_latency(record.get("latency_ms")),
     }
     for group in GROUPS:
-        out[group] = _valid_group(record.get(group))
+        out[group] = _valid_group(record.get(group), _GROUP_PARTS[group])
     return {name: out[name] for name in FIELDS}
 
 
@@ -387,5 +629,6 @@ class DecisionLog:
             return None  # an unreadable or corrupt first line: left alone, size rotation still bounds it
 
 
-__all__ = ["DECISIONS_FILE", "DecisionLog", "NOTE_ACTIONS", "Outcome", "REASONS", "Recorder", "Status", "enabled",
-           "to_line", "validate"]
+__all__ = ["CHECK_CODES", "DECISIONS_FILE", "DecisionLog", "NOTE_ACTIONS", "Outcome", "REASONS", "Recorder",
+           "Status", "code_tool_watch", "code_tools", "enabled", "note_confirmation", "reset_confirmation_note",
+           "take_confirmation_note", "to_line", "validate"]

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import wraps
 from typing import Any, Literal
 
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field, field_validator
 
+from personal_agent import decisions
 from personal_agent.memory import MAX_FACT_CHARS, MemoryStoreError, validate_fact
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import MAX_NAME_CHARS, MAX_NOTE_CHARS, NoteError, NoteStore
@@ -35,6 +37,44 @@ class _Tool(BaseTool):
     # CrewAI caches tool results by default; these tools read and change data,
     # so a cached "list" after an "add" would be stale.
     cache_function: Callable[[Any, Any], bool] = _never_cache
+    # G1b.6b.1 decision records: called with the tool's name only, around each run (_counted). build_tools sets it
+    # for the model's tools; a tool code runs itself has none and reports to decisions.code_tool_watch instead.
+    on_run: Callable[[str], Any] | None = Field(default=None, exclude=True)
+
+
+def _counted(run):
+    """A tool's _run, reported to the decision record by name only: never its arguments or result. CrewAI's
+    structured tool calls this same _run (its func), so every call the model makes is seen. Whatever the tool
+    returns or raises (a budget refusal, any error) passes through unchanged; a failure in the report itself is
+    ignored."""
+    @wraps(run)
+    def counted(self, *args, **kwargs):
+        watch = _enter_watch(self)
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            _exit_watch(watch)
+    return counted
+
+
+def _enter_watch(tool):
+    try:
+        on_run = getattr(tool, "on_run", None)
+        watch = on_run(tool.name) if on_run is not None else decisions.code_tool_watch(tool.name)
+        if watch is None:
+            return None
+        watch.__enter__()
+        return watch
+    except Exception:
+        return None
+
+
+def _exit_watch(watch) -> None:
+    if watch is not None:
+        try:
+            watch.__exit__(None, None, None)
+        except Exception:
+            pass
 
 
 # --- argument schemas: CrewAI validates the model's arguments against these ---
@@ -84,6 +124,7 @@ class AddTodoTool(_Tool):
     args_schema: type[BaseModel] = AddTodoArgs
     store: TodoStore
 
+    @_counted
     def _run(self, title: str) -> str:
         # The same open to-do is never added twice: a message sent again after a failure, or a model that calls the
         # tool twice, must not duplicate it (G0.2b). A to-do that is done may be added again.
@@ -103,6 +144,7 @@ class ListTodosTool(_Tool):
     args_schema: type[BaseModel] = ListTodosArgs
     store: TodoStore
 
+    @_counted
     def _run(self, include_done: bool = False) -> str:
         todos = self.store.list(include_done=include_done)
         if not todos:
@@ -116,6 +158,7 @@ class CompleteTodoTool(_Tool):
     args_schema: type[BaseModel] = TodoIdArgs
     store: TodoStore
 
+    @_counted
     def _run(self, todo_id: int) -> str:
         try:
             return f"Completed {self.store.complete(todo_id).line()}"
@@ -136,6 +179,7 @@ class DeleteTodoTool(_Tool):
     # the model cannot reword a cancellation into something confusing.
     result_as_answer: bool = True
 
+    @_counted
     def _run(self, todo_id: int) -> str:
         try:
             todo = self.store.get(todo_id)
@@ -155,6 +199,7 @@ class CreateNoteTool(_Tool):
     args_schema: type[BaseModel] = CreateNoteArgs
     store: NoteStore
 
+    @_counted
     def _run(self, name: str, content: str) -> str:
         # The same text is never saved twice under another name: after a failure, a message sent again could make the
         # model pick a new name for a note that already exists (G0.2b).
@@ -178,6 +223,7 @@ class ReadNoteTool(_Tool):
     store: NoteStore
     log: Any = None  # research.RequestLog: a quotation of this note is the user's text, not a web claim
 
+    @_counted
     def _run(self, name: str) -> str:
         try:
             text = self.store.read(name)
@@ -198,6 +244,7 @@ class ListNotesTool(_Tool):
     args_schema: type[BaseModel] = NoArgs
     store: NoteStore
 
+    @_counted
     def _run(self) -> str:
         names = self.store.list()
         return "\n".join(names) if names else "There are no notes yet."
@@ -260,6 +307,7 @@ class RememberFactTool(_Tool):
     request: str = ""
     max_usage_count: int | None = 3
 
+    @_counted
     def _run(self, content: str, category: str = "general") -> str:
         if not asked_to_remember(self.request):
             return "Not saved: the user did not ask to remember anything. Say 'remember that ...' to save a fact."
@@ -274,6 +322,7 @@ class SearchMemoryTool(_Tool):
     store: MemoryService
     log: Any = None  # research.RequestLog, as for read_note
 
+    @_counted
     def _run(self, query: str) -> str:
         found = self.store.search(query, limit=5)
         if self.log is not None:
@@ -288,6 +337,7 @@ class ListMemoriesTool(_Tool):
     store: MemoryService
     log: Any = None  # research.RequestLog, as for read_note
 
+    @_counted
     def _run(self, category: str | None = None) -> str:
         facts = self.store.list(category=category)
         if self.log is not None:
@@ -303,6 +353,7 @@ class UpdateMemoryTool(_Tool):
     confirm: Confirm = deny
     result_as_answer: bool = True  # shown to the user unchanged
 
+    @_counted
     def _run(self, memory_id: int, content: str) -> str:
         try:
             fact = self.store.get(memory_id)
@@ -322,6 +373,7 @@ class ForgetMemoryTool(_Tool):
     confirm: Confirm = deny
     result_as_answer: bool = True  # shown to the user unchanged
 
+    @_counted
     def _run(self, memory_id: int) -> str:
         try:
             fact = self.store.get(memory_id)
@@ -351,6 +403,7 @@ class SearchWebTool(_Tool):
     log: Any  # research.RequestLog for this chat request
     max_results: int | None = None  # None: [web] max_results
 
+    @_counted
     def _run(self, query: str) -> str:
         return self.session.search(query, self.log, self.max_results)
 
@@ -363,21 +416,30 @@ class FetchWebpageTool(_Tool):
     session: Any
     log: Any
 
+    @_counted
     def _run(self, url: str) -> str:
         return self.session.fetch(url, self.log)
 
 
 def build_research_tools(research, research_log, max_fetches: int | None = None,
-                         max_results: int | None = None) -> list[BaseTool]:
+                         max_results: int | None = None, on_tool: Callable[[str], Any] | None = None
+                         ) -> list[BaseTool]:
     """Exactly the two read-only web tools. Without arguments: the caps used everywhere. The research
-    route passes smaller ones; they can only lower the [web] limits, never raise them."""
+    route passes smaller ones; they can only lower the [web] limits, never raise them. on_tool: see _Tool.on_run."""
     web = research.settings
     fetches = min(max_fetches or web.max_fetches_per_request, web.max_fetches_per_request)
-    return [
+    return _watched([
         SearchWebTool(session=research, log=research_log, max_usage_count=web.max_searches_per_request,
                       max_results=max_results),
         FetchWebpageTool(session=research, log=research_log, max_usage_count=fetches),
-    ]
+    ], on_tool)
+
+
+def _watched(tools: list[BaseTool], on_tool: Callable[[str], Any] | None) -> list[BaseTool]:
+    if on_tool is not None:
+        for tool in tools:
+            tool.on_run = on_tool
+    return tools
 
 
 TOOL_NAMES = {
@@ -397,6 +459,7 @@ def build_tools(
     research=None,
     research_log=None,
     groups: frozenset[str] | None = None,
+    on_tool: Callable[[str], Any] | None = None,
 ) -> list[BaseTool]:
     """Fresh tool instances for one request (CrewAI keeps per-instance usage counters).
 
@@ -404,7 +467,8 @@ def build_tools(
     for remote models unless memory sharing is enabled. Web tools are added only with
     a ResearchSession and this request's RequestLog; their usage caps come from [web].
     `groups` (routing.tool_groups) keeps only those groups' tools; None, or groups that
-    leave no tool at all, keep every tool.
+    leave no tool at all, keep every tool. on_tool: told each tool run's name, for the decision record
+    (_Tool.on_run); None changes nothing.
     """
     def wanted(group: str) -> bool:
         return groups is None or group in groups
@@ -434,5 +498,5 @@ def build_tools(
     if research is not None and research_log is not None and wanted("web"):
         tools += build_research_tools(research, research_log)
     if not tools and groups is not None:  # e.g. memory alone, with no memory service: the full set as before
-        return build_tools(todos, notes, confirm, facts, request, research, research_log)
-    return tools
+        return build_tools(todos, notes, confirm, facts, request, research, research_log, on_tool=on_tool)
+    return _watched(tools, on_tool)

@@ -20,6 +20,7 @@ from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_
 from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
+from personal_agent import decisions
 from personal_agent.decisions import DECISIONS_FILE, NOTE_ACTIONS, DecisionLog, Recorder
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
@@ -66,7 +67,12 @@ from personal_agent.planner import (
     structured_plan,
 )
 from personal_agent.research import (
+    SNIPPET_QUOTE,
+    UNCHECKED_QUOTE,
+    UNVERIFIED,
+    UNVERIFIED_QUOTE,
     VERIFY_NO_TOPIC,
+    WRONG_PAGE_QUOTE,
     RequestLog,
     ResearchSession,
     coverage_note,
@@ -316,6 +322,7 @@ def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Ca
             answer = read(f"confirm> {question} Type 'yes' to confirm: ")
         except (EOFError, KeyboardInterrupt):
             write("")
+            decisions.note_confirmation("interrupted")  # for the decision record: not the same as "No"
             return False
         return answer.replace("\ufeff", "").strip().lower() in CONFIRM_WORDS
 
@@ -408,6 +415,10 @@ class ChatSession:
         self.model_label = ""
         self.search_setting = CONTACT_ENV
         self.write = write
+        self._recorder: Recorder | None = None  # this message's decision record, while one is open
+        # Every confirmation (the tools, "delete #N", the memory commands, the cloud approval) is recorded with how
+        # it ended; the answer itself is passed back unchanged.
+        confirm = self._recorded_confirm(confirm)
         self.confirm = confirm  # asked before anything is deleted: by the agent's tools and by "delete #N"
         self.todos = todos = TodoStore(workspace / "todos.db")
         self.notes = notes = NoteStore(workspace / "notes")
@@ -430,7 +441,7 @@ class ChatSession:
         # One decision record per message (decisions.py): how it was handled, never what was said.
         self.decisions = DecisionLog(workspace / DECISIONS_FILE)
         self.decisions.prune()
-        self._recorder: Recorder | None = None
+        self._decision_before = None  # the stores before this message (failures.DataSnapshot), for the record
         self._route = "code"
         # What code changed in this request's model answer (a trimmed answer, a replaced plan), for the
         # evaluation to report: the model's own words are judged as well as the final answer.
@@ -463,7 +474,7 @@ class ChatSession:
             # only the tool groups the request names (routing.tool_groups): fewer definitions to read per call
             tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
                                                       research=self.research, research_log=self.active_log,
-                                                      groups=tool_groups(request)),
+                                                      groups=tool_groups(request), on_tool=self._tool_watch),
         )
         self.secrets = [get_api_key(p) for p in settings.providers.values()]
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
@@ -487,6 +498,7 @@ class ChatSession:
         # a command answered here never reaches ask(): nothing from the previous request may carry over to it
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
         before, shown = self._snapshot(), [""]
+        self._decision_before = before
 
         def streamed(text: str) -> None:  # what the person has already seen of a streamed reply
             shown[0] = text
@@ -516,15 +528,18 @@ class ChatSession:
             self._timings = {}  # a command never reaches ask(), which resets them: no stages from the last message
         except Exception:
             recorder = None
-        self._recorder, result = recorder, None
+        self._recorder, result, self._decision_before = recorder, None, None
         try:
-            result = run()
+            with decisions.code_tools(self._code_tool_watch if recorder is not None else None):
+                result = run()
             return result
         except KeyboardInterrupt:
             self._decide("cancelled")
             raise
         finally:
-            self._recorder = None
+            if recorder is not None and self._decision_before is not None:
+                self._decide("stores", self._decision_before, self._snapshot())
+            self._recorder, self._decision_before = None, None
             if recorder is not None:
                 try:
                     recorder.timings(self._timings)
@@ -544,8 +559,53 @@ class ChatSession:
             elif event == "failed":
                 exc, provider = details
                 self._decide("failure", exc, classify(exc, provider).kind.value)
+                if getattr(exc, "partial", False) is True:  # a refusal partway through an answer (G0.3 budget)
+                    self._decide("partial", True)
         except Exception:
             pass
+
+    def _recorded_confirm(self, confirm: Callable[[str], bool]) -> Callable[[str], bool]:
+        """confirm, with each question's outcome and wait recorded. The answer is returned exactly as given, and
+        anything confirm raises passes through: recording never changes a confirmation."""
+        def recorded_confirm(question: str):
+            recorder = self._recorder
+            if recorder is None:
+                return confirm(question)
+            decisions.reset_confirmation_note()
+            started = time.monotonic()
+            answer = confirm(question)
+            try:
+                recorder.confirmation(answer, decisions.take_confirmation_note(), time.monotonic() - started)
+            except Exception:
+                pass
+            return answer
+        return recorded_confirm
+
+    def _tool_watch(self, name: str):
+        """For a tool the model runs (tools._Tool.on_run): a context manager, or None with no record open."""
+        recorder = self._recorder
+        return recorder.tool_watch(name) if recorder is not None else None
+
+    def _code_tool_watch(self, name: str):
+        """For a tool code runs itself (to-dos, notes, research saves, the plan offer)."""
+        recorder = self._recorder
+        return recorder.tool_watch(name, by_code=True) if recorder is not None else None
+
+    def _noted(self, code: str, before: str, after: str) -> str:
+        """after, with a check code for the record when the check changed the answer."""
+        if after != before:
+            self._decide("check_code", code)
+        return after
+
+    def _finalized(self, answer: str, log) -> str:
+        """research.finalize_answer, with codes for the links and quotations it marked."""
+        out = finalize_answer(answer, log)
+        if out.count(UNVERIFIED) > answer.count(UNVERIFIED):
+            self._decide("check_code", "links_unverified")
+        if any(out.count(m) > answer.count(m) for m in (UNVERIFIED_QUOTE, SNIPPET_QUOTE, WRONG_PAGE_QUOTE,
+                                                         UNCHECKED_QUOTE)):
+            self._decide("check_code", "quotes_flagged")
+        return out
 
     def _decide(self, method: str, *args) -> None:
         """One fact for this message's record, when one is open. Recorder methods never raise."""
@@ -575,6 +635,7 @@ class ChatSession:
         result = check_answer(answer, facts=facts, todo_titles=titles,
                               check_todos=self._route not in ("plan", "research"))  # those list new tasks on purpose
         self._corrections.extend(result.corrections)
+        self._decide("checks", result.codes)
         return result.text
 
     def _checked_save(self, request: str, answer: str) -> str:
@@ -622,6 +683,9 @@ class ChatSession:
 
     @contextmanager
     def _stage(self, name: str):
+        if name == "model":  # every model call runs in this stage: record which model it goes to
+            cloud = self._cloud_used if self._route == "cloud" else None
+            self._decide("model", cloud if cloud is not None else self.provider)
         started = time.monotonic()
         try:
             yield
@@ -791,16 +855,21 @@ class ChatSession:
         finally:
             log, self.active_log = self.active_log, None
             self._sources = list(log.pages) if log is not None else []
+            if log is not None:
+                self._decide("web_counts", log)
         # links the tools never returned are marked unverified, and with web research off every link is
-        answer = finalize_answer(answer, log if log is not None else RequestLog(request=request))
-        answer = flag_unsearched(answer, searched=log is not None and log.used,  # "I found these articles", or
-                                 research_asked=asks_for_sources(request))  # sources named with no search
+        answer = self._finalized(answer, log if log is not None else RequestLog(request=request))
+        answer = self._noted("unsearched_sources_flagged", answer,
+                             flag_unsearched(answer, searched=log is not None and log.used,  # "I found these articles"
+                                             research_asked=asks_for_sources(request)))  # sources named, no search
         about_todos = "todos" in (tool_groups(request) or ())  # a to-do request: "I've completed it" counts too
-        answer = flag_unbacked_claim(answer, changed=self.todos.changes != changes,  # "added" with no tool call
-                                     about_todos=about_todos)
+        answer = self._noted("unbacked_claim_flagged", answer,
+                             flag_unbacked_claim(answer, changed=self.todos.changes != changes,  # "added", no tool
+                                                 about_todos=about_todos))
         after = self._data_state()  # "I've saved a note" / "I'll remember that" with no tool call, or a reminder
-        answer = flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
-                                       memory_changed=after.facts != before.facts)
+        answer = self._noted("unbacked_action_flagged", answer,
+                             flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
+                                                   memory_changed=after.facts != before.facts))
         return self._checked_save(request, answer)
 
     def _data_state(self) -> DataState:
@@ -864,15 +933,20 @@ class ChatSession:
         shaped = follow_requested_format(request, answer)  # "in three sentences": no headings or lists after them
         if shaped != answer:
             self._corrections.append("dropped headings or lists after the requested sentences")
+            self._decide("check_code", "extra_structure_dropped")
         answer = trim_to_requested_sentences(request, shaped)  # "in one sentence": the first one only
         if answer != shaped:
             self._corrections.append(f"kept the first {requested_sentences(request)} of {sentence_count(shaped)} "
                                      "sentences")
+            self._decide("check_code", "sentences_trimmed")
         # nothing was retrieved, so any link in the answer is marked unverified, and any claim of research noted
-        answer = flag_unsearched(finalize_answer(answer, RequestLog(request=request)), searched=False,
-                                 research_asked=asks_for_sources(request))
-        answer = flag_unbacked_claim(answer, changed=False)  # this route has no tools
-        answer = flag_unbacked_actions(answer)  # nor can it save a note or memory, or set a reminder
+        finalized = self._finalized(answer, RequestLog(request=request))
+        answer = self._noted("unsearched_sources_flagged", finalized,
+                             flag_unsearched(finalized, searched=False, research_asked=asks_for_sources(request)))
+        answer = self._noted("unbacked_claim_flagged", answer,
+                             flag_unbacked_claim(answer, changed=False))  # this route has no tools
+        answer = self._noted("unbacked_action_flagged", answer,
+                             flag_unbacked_actions(answer))  # nor can it save a note or memory, or set a reminder
         return self._checked_save(request, answer)
 
     def _plan_answer(self, request: str, plan, on_text) -> str:
@@ -891,7 +965,11 @@ class ChatSession:
                     answer = plan(request, tasks, available_time(request), from_todos, on_text=on_text)
                 # left-out tasks, invented must-dos, changed durations, the duration total, calendar or "saved"
                 # claims, and promised reminders: checked and noted by code
-                answer = flag_unbacked_actions(check_plan(answer, tasks, request), stores=False)
+                planned = check_plan(answer, tasks, request)
+                if planned != answer:
+                    self._decide("check_code", "plan_replaced" if planned.startswith(PLAN_FALLBACK_INTRO)
+                                 else "plan_notes_added")
+                answer = self._noted("unbacked_action_flagged", planned, flag_unbacked_actions(planned, stores=False))
                 if answer.startswith(PLAN_FALLBACK_INTRO):
                     self._corrections.append("the model's plan was replaced by the tasks as given")
             known = {t.title.casefold() for t in self.todos.list()}
@@ -942,7 +1020,8 @@ class ChatSession:
         # Every result and page stays in the prompt: fewer results, and on a local model (4,096-token
         # context, 120 s per call) fewer page reads. Remote models keep max_fetches_per_request.
         fetches = web.local_research_fetches if self.provider.is_local else None
-        tools = build_research_tools(self.research, log, max_fetches=fetches, max_results=web.research_results)
+        tools = build_research_tools(self.research, log, max_fetches=fetches, max_results=web.research_results,
+                                     on_tool=self._tool_watch)
         self.active_log = log
         try:
             with self._stage("model"):
@@ -950,18 +1029,23 @@ class ChatSession:
         finally:
             self.active_log = None
             self._sources = list(log.pages)
+            self._decide("web_counts", log)
         if (not log.used and (self.provider.is_local or self.remote_routes)
                 and (query := research_query(request)) is not None):
             # The model answered without searching: that answer is not research. Search and read by code instead
             # (one more model call, only in this case).
             return self._researched(request, ResearchTask(query, None), None, route_set=True)
-        answer = flag_unsearched(finalize_answer(answer, log), searched=log.used, research_asked=True)
+        finalized = self._finalized(answer, log)
+        answer = self._noted("unsearched_sources_flagged", finalized,
+                             flag_unsearched(finalized, searched=log.used, research_asked=True))
         answer = self._with_coverage(answer, log)
         return self._checked_save(request, answer)  # history kept
 
     def _with_coverage(self, answer: str, log) -> str:
         """The answer plus coverage_note when this session reports research coverage (the hosted app does)."""
         note = coverage_note(log) if self.coverage_notes else ""
+        if note:
+            self._decide("check_code", "coverage_noted")
         return f"{answer}\n\n{note}" if note else answer
 
     def _researched(self, request: str, task: ResearchTask, on_text=None, route_set: bool = False) -> str:
@@ -997,16 +1081,18 @@ class ChatSession:
         finally:
             self.active_log = None
             self._sources = list(log.pages)
+            self._decide("web_counts", log)
         if not log.search_snippets:
             answer = nothing_found_reply(task, found)
         elif summary is None:
             answer = unread_reply(task, log.search_snippets)
         else:
             changes, before = self.todos.changes, self._data_state()
-            answer = finalize_answer(summary, log)  # links and quotations checked; "Sources checked:" = pages read
+            answer = self._finalized(summary, log)  # links and quotations checked; "Sources checked:" = pages read
             unsupported = unsupported_terms(summary, page)  # names and numbers the page does not contain
             if unsupported:
                 answer += "\n\n" + UNSUPPORTED_NOTE.format(", ".join(unsupported))
+                self._decide("check_code", "unsupported_terms_noted")
             extra = unread_results(log.search_snippets, {p.url for p in log.pages})
             saved = []
             if task.destination == NOTE:
@@ -1029,6 +1115,8 @@ class ChatSession:
             checked = flag_unbacked_actions(flag_unbacked_claim(summary, changed=self.todos.changes != changes),
                                             notes_changed=after.notes != before.notes)
             claim_notes = checked[len(summary):].strip()
+            if claim_notes:
+                self._decide("check_code", "unbacked_claim_flagged")
             answer = "\n\n".join(part for part in (answer, extra, "\n".join(saved), claim_notes) if part)
             answer = self._with_coverage(answer, log)
         return self._checked_save(request, answer)
@@ -1094,8 +1182,10 @@ class ChatSession:
             self._decide("failure_kind", FailureKind.EMPTY.value)
             empty = "the model returned an empty answer."
             return Reply("error", backup_failed_reply(empty, display) if backup else failed_reply(empty))
-        answer = finalize_answer(result.text, RequestLog(request=message))  # links it gave are marked unverified
-        answer = flag_unbacked_actions(flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
+        answer = self._finalized(result.text, RequestLog(request=message))  # links it gave are marked unverified
+        answer = self._noted("unbacked_claim_flagged", answer,
+                             flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
+        answer = self._noted("unbacked_action_flagged", answer, flag_unbacked_actions(answer))
         note = (backup_answered_note(provider.name, provider.model, display) if backup else
                 answered_note(provider.name, provider.model))
         answer = f"{self._checked(answer)}\n\n{note}"

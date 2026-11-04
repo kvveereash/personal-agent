@@ -1,7 +1,8 @@
 # G1b.6: decision records (plan)
 
-Status: **design approved** with the recommended decisions (2026-11-04). **G1b.6a implemented** (offline, not
-committed: waiting for review); G1b.6b and G1b.6c not started. See "G1b.6a as built" at the end. Builds on G1b.5 (c92b370): routing by the
+Status: **design approved** with the recommended decisions (2026-11-04). **G1b.6a committed** (67ff6b8).
+**G1b.6b.1 implemented** (offline, not committed: waiting for review). G1b.6b.2 (tokens) waits for G0.3 to be
+committed; G1b.6c not started. See the "as built" sections at the end. Builds on G1b.5 (c92b370): routing by the
 capability registry. Part of G1 (`docs/g1-orchestrator-plan.md`, `docs/g1b-capability-registry-plan.md`).
 
 **Goal:** one structured record per request saying how Personal Agent handled it — which capability, route and
@@ -350,4 +351,44 @@ A hosted visitor over the session quota:
   - identical replies under five recording faults;
   - the CLI, the hosted folder, and the shared timings id.
 - **Offline suite:** 3,371 passed, 17 skipped.
+
+## G1b.6b.1 as built (2026-11-04)
+
+Split from the old G1b.6b on 2026-11-04: G1b.6b.2 (token usage, in `llm.py` next to the G0.3 budget hooks) waits
+until G0.3 is committed. The G0.3 session confirmed that `tools.py` is outside its work, and asked that the hook let
+every exception through unchanged (it does: `try/finally` only, and a test).
+
+- **Design correction:** CrewAI never calls `BaseTool.run` for the model's tools. Both of its paths, text-parsed
+  calls and native function calls, end at the structured tool's `func`, which is the tool's own `_run`. So the hook
+  is a decorator on each of the 14 `_run` methods (`tools._counted`), not on `run`.
+- **`tools.py`:**
+  - `_Tool.on_run` (optional) and `build_tools(..., on_tool=None)` / `build_research_tools(..., on_tool=None)`;
+  - a tool with an `on_run` counts as the model's call;
+  - a tool code creates itself reports to the current thread's sink (`decisions.code_tools`) as `by_code`;
+  - the name only is passed; results and exceptions pass through.
+- **`decisions.py`:**
+  - the measured shapes: model (provider, model, local); tools (calls, by_code, web, stores_changed);
+    confirmation (requested, approved, declined, timed_out, interrupted, by_subject); checks (codes);
+  - `in_tools` and `in_confirm` in `latency_ms`;
+  - the per-thread confirmation note;
+  - the validator keeps only known tool names, subjects, stores and codes, whole bounded counts, and
+    name-shaped provider and model values.
+- **`chat.py`:**
+  - `confirm` is wrapped once in `__init__`, before the tools and commands get it. It returns the answer
+    exactly as given, and reads it by truthiness, as the callers do;
+  - the model is recorded when `_stage("model")` opens, where every real model call runs (so a code-run
+    research search with no page shows no model);
+  - web counts come from each research log;
+  - check codes come from `CheckedAnswer.codes` and, at the shaping and flag call sites, from whether a step
+    changed the answer (links and quotes by their markers);
+  - which stores changed comes from the existing before-snapshot and one after-snapshot;
+  - an exception with `partial=True` (the G0.3 refusal partway) makes the outcome partial.
+- **`answer_checks.py`:** `CheckedAnswer.codes`, parallel to the sentences, which are unchanged.
+- **`ui/worker.py`:** a confirmation that times out is noted `timed_out`, and one ended by `stop()` is noted
+  `interrupted`. `make_confirm` notes EOF and Ctrl-C as `interrupted`.
+- **A declined destructive action:** the tool is counted as run, the confirmation is `declined` for that tool's
+  subject, and `stores_changed` does not list the store.
+- **Compatibility:** schema v1, same fields; groups gained keys. A G1b.6a record still validates.
+- **Tests:** `tests/test_decision_details.py` (30) and the updated `tests/test_decisions.py` (42).
+- **Offline suite:** 3,401 passed, 17 skipped.
 

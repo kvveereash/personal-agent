@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from personal_agent import decisions
 from personal_agent.chat import ChatSession, ChatUnavailable, Reply, describe_error
 from personal_agent.config import Settings
 from personal_agent.doctor import diagnose
@@ -77,6 +78,7 @@ class ChatWorker:
         self._partial = ""
         self._pending: tuple[str, threading.Event] | None = None
         self._answer = False
+        self._stopping = False  # stop() declines a pending confirmation: recorded as interrupted, not declined
         self._notes: list[str] = []
         self.startup_notes: list[str] = []
         self.unavailable: str | None = None
@@ -142,6 +144,7 @@ class ChatWorker:
                 self._pending[1].set()
 
     def stop(self) -> None:
+        self._stopping = True
         self.answer_confirmation(False)
         self._jobs.put(None)
 
@@ -155,6 +158,10 @@ class ChatWorker:
         with self._lock:
             self._pending, self._answer = (question, event), False
         answered = event.wait(CONFIRM_TIMEOUT_S)
+        if not answered:  # for the decision record: no answer in time is not the same as "No"
+            decisions.note_confirmation("timed_out")
+        elif self._stopping:
+            decisions.note_confirmation("interrupted")
         with self._lock:
             self._pending = None
             return self._answer if answered else False

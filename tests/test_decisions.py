@@ -98,11 +98,13 @@ def test_the_validator_takes_the_capability_name_from_the_registry_and_drops_unk
 def test_the_validator_keeps_only_safe_failure_latency_and_group_values():
     record = dict(good_record(), failure={"kind": CANARY, "exception": f"{CANARY} with spaces", "message": CANARY},
                   latency_ms={"total": 5, "model": 3, CANARY: 1, "Bad Stage": 2, "other": -1},
-                  model={"status": "measured", "model": CANARY}, tools={"status": CANARY})
+                  model={"status": "measured", "provider": f"{CANARY} said", "model": f"the {CANARY}", "x": CANARY},
+                  tools={"status": CANARY})
     checked = validate(record)
     assert checked["failure"] == {"kind": "unknown", "exception": None}
     assert checked["latency_ms"] == {"total": 5, "model": 3}
-    assert checked["model"] is None and checked["tools"] is None  # G1b.6a groups carry a status only
+    assert checked["model"] == {"status": "measured", "provider": None, "model": None, "local": None}
+    assert checked["tools"] is None
     assert CANARY not in to_line(checked)
 
 
@@ -297,7 +299,11 @@ def test_a_cloud_message_sent_and_answered(cloud):  # noqa: F811
     last = cloud_record(cloud)
     assert (last["entry"], last["capability"], last["route"], last["execution"], last["reason"], last["outcome"]) == \
         ("cloud", "cloud.send", "cloud", "cloud", "cloud_sent", "success")
-    assert last["model"] == {"status": "unavailable"}  # G1b.6b records the model
+    assert last["model"] == {"status": "measured", "provider": "groq", "model": cloud.cloud.model, "local": False}
+    assert last["tools"] == {"status": "not_applicable"}  # the cloud model has no tools
+    assert last["confirmation"]["by_subject"] == {"cloud.send": {"approved": 1, "declined": 0, "timed_out": 0,
+                                                                 "interrupted": 0}}
+    assert last["checks"]["status"] == "measured" and last["tokens"] == {"status": "unavailable"}
 
 
 def test_a_cloud_message_kept_local_not_approved_and_failed(cloud, monkeypatch):  # noqa: F811

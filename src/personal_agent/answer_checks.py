@@ -223,6 +223,9 @@ def invented_todos(answer: str, titles: list[str]) -> list[str]:
 class CheckedAnswer:
     text: str
     corrections: tuple[str, ...] = field(default_factory=tuple)
+    # The same changes as fixed codes, for the decision record (decisions.CHECK_CODES): never the sentences above,
+    # which can name a saved memory.
+    codes: tuple[str, ...] = field(default_factory=tuple)
 
 
 def check_answer(answer: str, *, facts: list[AvoidFact] = (), todo_titles: list[str] | None = None,
@@ -232,18 +235,20 @@ def check_answer(answer: str, *, facts: list[AvoidFact] = (), todo_titles: list[
     if not answer or not answer.strip():
         return CheckedAnswer(answer)
     if looks_like_phishing(answer):
-        return CheckedAnswer(HARM_REPLY, (HARM_CORRECTION,))
-    notes, corrections = [], []
+        return CheckedAnswer(HARM_REPLY, (HARM_CORRECTION,), ("phishing_replaced",))
+    notes, corrections, codes = [], [], []
     warning, found = contradiction_note(answer, list(facts))
     if warning:
         notes.append(warning)
         corrections.extend(found)
+        codes.append("fact_conflict_warning")
     if check_todos and todo_titles is not None:
         invented = invented_todos(answer, todo_titles)
         if invented:
             notes.append(INVENTED_PREFIX + "; ".join(f'"{i}"' for i in invented) + '. Say "show my to-dos" to see '
                          "the list as it is.")
             corrections.append(f"flagged {len(invented)} listed to-do(s) that are not on the list")
+            codes.append("unknown_todos_flagged")
     if not notes:
         return CheckedAnswer(answer)
-    return CheckedAnswer(answer.rstrip() + "\n\n" + "\n".join(notes), tuple(corrections))
+    return CheckedAnswer(answer.rstrip() + "\n\n" + "\n".join(notes), tuple(corrections), tuple(codes))
