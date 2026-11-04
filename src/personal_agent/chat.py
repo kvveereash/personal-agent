@@ -16,6 +16,7 @@ from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
+from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply, parse_calculation
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
@@ -478,6 +479,33 @@ class ChatSession:
             result = Reply("error", text)
         return result
 
+    def _checked(self, answer: str) -> str:
+        """A model's answer after the G1a answer checks (answer_checks.py): a phishing template replaced, a warning
+        when it goes against a saved fact (an allergy, a food the person can't eat), a note for listed to-dos that
+        do not exist. Code-made answers are never checked. What changed is recorded as a correction."""
+        if self._route in CODE_ROUTES:
+            return answer
+        facts = []
+        if self.service is not None:
+            try:
+                facts = avoid_facts((f.id, f.content) for f in self.service.backup.all_facts() if f.status == "active")
+            except (sqlite3.Error, MemoryStoreError):
+                facts = []  # the store can't be read: no saved-fact check, the other checks still run
+        try:
+            titles = [t.title for t in self.todos.list(include_done=True)]
+        except Exception:
+            titles = None  # an unreadable store: no claim that a to-do is missing
+        result = check_answer(answer, facts=facts, todo_titles=titles,
+                              check_todos=self._route not in ("plan", "research"))  # those list new tasks on purpose
+        self._corrections.extend(result.corrections)
+        return result.text
+
+    def _checked_save(self, request: str, answer: str) -> str:
+        """The checked answer, saved to history as shown: history never keeps a draft the person did not see."""
+        answer = self._checked(answer)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
     def _snapshot(self) -> DataSnapshot | None:
         """The to-dos, note names and saved memories now (None if a store cannot be read: then nothing is claimed)."""
         try:
@@ -626,8 +654,7 @@ class ChatSession:
         after = self._data_state()  # "I've saved a note" / "I'll remember that" with no tool call, or a reminder
         answer = flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
                                        memory_changed=after.facts != before.facts)
-        _save_exchange(service, self.session_id, request, answer, self.secrets, write)
-        return answer
+        return self._checked_save(request, answer)
 
     def _data_state(self) -> DataState:
         """The notes (name, size, change time) and saved facts as they are now, to see what a request changed."""
@@ -699,8 +726,7 @@ class ChatSession:
                                  research_asked=asks_for_sources(request))
         answer = flag_unbacked_claim(answer, changed=False)  # this route has no tools
         answer = flag_unbacked_actions(answer)  # nor can it save a note or memory, or set a reminder
-        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
-        return answer
+        return self._checked_save(request, answer)
 
     def _plan_answer(self, request: str, plan, on_text) -> str:
         """The daily planner (planner.py): the tasks named in the request, or else the open to-dos. Built by code
@@ -726,8 +752,7 @@ class ChatSession:
             if new:
                 answer += f"\n\n{add_offer(new)}"
                 self._plan_offer = new
-        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
-        return answer
+        return self._checked_save(request, answer)
 
     def _add_planned(self, tasks: list[str]) -> str:
         """The confirmed offer: each task through the same add tool the plain to-do commands use, and the
@@ -755,8 +780,7 @@ class ChatSession:
         else:
             with self._model_call("research"):
                 return self._research_answer(request)
-        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
-        return answer
+        return self._checked_save(request, answer)
 
     def _research_answer(self, request: str) -> str:
         """Obvious research request: the 2-tool research agent only. No memory search, no
@@ -783,8 +807,7 @@ class ChatSession:
             return self._researched(request, ResearchTask(query, None), None, route_set=True)
         answer = flag_unsearched(finalize_answer(answer, log), searched=log.used, research_asked=True)
         answer = self._with_coverage(answer, log)
-        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)  # history kept
-        return answer
+        return self._checked_save(request, answer)  # history kept
 
     def _with_coverage(self, answer: str, log) -> str:
         """The answer plus coverage_note when this session reports research coverage (the hosted app does)."""
@@ -858,8 +881,7 @@ class ChatSession:
             claim_notes = checked[len(summary):].strip()
             answer = "\n\n".join(part for part in (answer, extra, "\n".join(saved), claim_notes) if part)
             answer = self._with_coverage(answer, log)
-        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
-        return answer
+        return self._checked_save(request, answer)
 
     # --- cloud mode: one approved message to the cloud model (cloud_gateway.py) ---
 
@@ -918,7 +940,7 @@ class ChatSession:
         answer = flag_unbacked_actions(flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
         note = (backup_answered_note(provider.name, provider.model, display) if backup else
                 answered_note(provider.name, provider.model))
-        answer = f"{answer}\n\n{note}"
+        answer = f"{self._checked(answer)}\n\n{note}"
         _save_exchange(self.service, self.session_id, message, answer, self.secrets, self.write)  # kept locally only
         return Reply("answer", answer)
 

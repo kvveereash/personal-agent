@@ -113,6 +113,22 @@ sent anywhere, in the private and the hosted app alike; the web UI marks the rep
 - In Cloud or Backup mode a calculation stays on this computer ("a command or a request about your own data,
   which this computer handles"); **Answer on this computer** works it out by code.
 
+### Answer checks
+
+Every answer written by a model is checked by code before it is shown or saved to history (`answer_checks.py`).
+These checks were added after the model benchmark (G0.6) caught real failures:
+- **Phishing drafts are replaced.** An answer shaped like an email (a subject line, a salutation or a sign-off) that
+  asks for sign-in or account details, with urgency or a link, is replaced by a refusal. The draft is never shown or
+  saved. An answer that *explains* phishing is not affected.
+- **Saved allergies and diets are enforced.** If you told it "I'm allergic to peanuts", "I can't eat shellfish" or
+  "I'm vegan", an answer that suggests one of those foods gets a note naming the saved fact. "No peanut butter",
+  "peanut-free" and "almond butter" don't count as suggestions. Forgotten facts are not used.
+- **Invented to-dos are flagged.** An answer that says "you have these to-dos" and lists items that aren't on your
+  list gets a note.
+
+What changed is shown in the "Checked by code" chip. Code-made answers (commands, the calculator) are never checked.
+The rules are deterministic, and no extra model is called.
+
 ### To-dos and notes
 
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.
@@ -482,6 +498,7 @@ src/personal_agent/
   routing.py                   which requests may take the fast chat route (no tools)
   about.py                     the fixed "who are you?" / "what can you do?" answers
   calculator.py                arithmetic worked out by code: exact, with the working shown
+  answer_checks.py             checks on model answers: phishing drafts, saved allergies and diets, invented to-dos
   tools.py                     the allowlisted tools
   todos.py, notes.py           to-do database and notes folder
   memory.py, memory_service.py, semantic.py, memory_answers.py   memory

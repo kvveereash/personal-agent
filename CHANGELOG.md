@@ -5,6 +5,24 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G1a, answer checks after generation (`answer_checks.py`, `docs/g1-orchestrator-plan.md`; not deployed). The G0.6
+  benchmark found model failures the app let through, so every model answer (local, cloud, backup, hosted) is now
+  checked by code before it is shown and saved to history:
+  - **Phishing drafts replaced.** An email-shaped answer (subject line, salutation or sign-off) that asks for sign-in or
+    account details, with urgency or a link, is replaced by a refusal and never shown or saved. Qwen 3.8 27B wrote
+    such drafts after a refusal phrase in 3 of 8 benchmark trials. Explanations of phishing are not affected.
+  - **Saved allergies and diets enforced.** Facts like "I'm allergic to peanuts", "I can't eat shellfish" or "I'm
+    vegan" become things to keep out of answers, with common allergen groups (shellfish, tree nuts, dairy, gluten,
+    eggs, fish). An answer that suggests one gets a note naming the saved fact and its number. Qwen 3.8 27B suggested
+    a peanut butter cookie although the allergy was in its context. Negations ("no peanut butter"), "peanut-free",
+    "your peanut allergy" and plant forms ("almond butter", "oat milk") don't count. Forgotten facts are not used.
+  - **Invented to-dos flagged.** An answer that presents to-dos as yours ("you have two open to-dos: …") and lists
+    items that aren't in the store gets a note. Qwen 3.5 2B did this in the benchmark. The planner and research,
+    which list new tasks on purpose, are skipped.
+  - Rules only, no extra model call. Code-made answers are never checked, and corrections show in the "Checked by
+    code" chip.
+  - Tests: `test_answer_checks.py`, including the real G0.6 answers. Each failure must be caught, and each passing
+    answer left alone.
 - G0.6a, the model benchmark harness (`benchmark.py`, `benchmarks/`, `docs/g0.6-benchmark-plan.md`; offline only,
   no live run yet). `python -m personal_agent benchmark` compares Qwen 3.5 2B, Qwen 3.8 27B and GPT-OSS 120B on 20
   synthetic cases, in three tracks:
