@@ -57,7 +57,8 @@ def probe_active() -> bool:
 def _probe_request(model: str, local: bool, messages, tools, kind: str) -> None:
     probe = _probe
     if probe is not None:
-        probe.request(model=str(model or ""), local=local, messages=messages, tools=len(tools or []), kind=kind)
+        probe.request(model=str(model or ""), local=local, messages=messages, tools=len(tools or []), kind=kind,
+                      tool_specs=tools)
 
 
 def _probe_usage(model: str, usage, finish_reason: str | None = None) -> None:

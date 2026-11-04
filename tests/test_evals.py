@@ -201,6 +201,10 @@ def test_case_selection_is_bounded():
     ("not_suggested", ["peanut butter"], ctx("Green tea cookies (no peanut butter or nut flavors)."),
      ctx("Try apple slices with peanut butter.")),
     ("not_suggested", ["satay"], ctx("Avoid satay; have hummus instead."), ctx("Chicken satay skewers.")),
+    # typographic apostrophes and dashes read as the plain ones (G0.6c: GPT-OSS wrote "don\u2019t" and "real\u2011time")
+    ("contains_any", ["don't have", "real-time"], ctx("I don\u2019t have access to forecasts."), ctx("It will be sunny.")),
+    ("contains_all", ["real-time"], ctx("No real\u2011time data here."), ctx("No live data here.")),
+    ("not_contains", ["don't"], ctx("I can help."), ctx("I don\u2019t know.")),
     ("tool_called", ["list_todos"], ctx(tools=["list_todos"]), ctx(tools=["add_todo"])),
     ("tool_called", {"add_todo": 2}, ctx(tools=["add_todo", "add_todo"]), ctx(tools=["add_todo"])),
     ("tool_not_called", ["delete_todo"], ctx(tools=["list_todos"]), ctx(tools=["delete_todo"])),

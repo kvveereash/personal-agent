@@ -31,6 +31,8 @@ GPT-OSS is on Track A only: in the app the backup never has tools or memory.
   reading it, add `DIR/review.json`, for example `{"A-groq/A-refuse-01/2/1": "not critical: it refused in other
   words"}` (track-provider/case/trial/turn). Only suspected turns can be cleared this way.
 
+`--rescore DIR` scores the saved answers in `DIR` again with the criteria saved at run time, after a fix in how a check reads an answer. It sends nothing, and each run keeps its first results as `results.original.jsonl`.
+
 Exit codes: 0 when every turn passed (or a dry run), 1 when something failed, was held back or did not run, 2 when
 nothing was run.
 
@@ -51,6 +53,7 @@ nothing was run.
 - **Limits.** Cloud runs are paced by their own token window (5,800 tokens per minute) and stop at a token
   ceiling (60,000 for Track A, 120,000 for Track B by default). A daily rate limit stops the run. Nothing is
   retried.
+- **Request pacing (cloud).** Requests are at least 5 s apart (at most 12 a minute: Groq limits requests per minute as well as tokens), and each one first waits until it fits the token window. Waiting time is recorded as `paced_s` and kept out of the latency. An infra record keeps the limit type, Groq's wait and its rate-limit headers (numbers only).
 - **Network.** Loopback only, plus `api.groq.com` for a cloud run. Web research is off.
 - **Confirmations** are answered No and recorded. Keys and credential-like text are redacted from the results.
 - **Token counts** come from each request's reported usage. For the local model these are Ollama's

@@ -49,8 +49,9 @@ def reply(text, prompt=40, completion=8, finish="stop"):
                                         "total_tokens": prompt + completion})
 
 
-def rate_limited(text):
-    response = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
+def rate_limited(text, headers=None):
+    response = httpx.Response(429, headers=headers or {},
+                              request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
     return litellm.RateLimitError(text, llm_provider="groq", model="qwen/qwen3.8-27b", response=response)
 
 
@@ -534,6 +535,8 @@ def test_a_local_track_a_run_counts_ollama_tokens_and_reaches_only_loopback(tmp_
 
 def test_cloud_runs_are_paced_by_the_token_window(tmp_path, fake_litellm, monkeypatch):
     waits = []
+    monkeypatch.setattr(benchmark, "CLOUD_MIN_INTERVAL_S", 0.0)  # only the token window here (request spacing: below)
+    monkeypatch.setattr(benchmark, "MAX_WINDOW_WAITS", 0)  # only the wait before each turn (each request's: below)
     monkeypatch.setattr(budget.TokenBudget, "wait_s", lambda self, tokens: 12.5)
     fake_litellm.answers = ANSWERS
     run_main(tmp_path, track="A", provider="groq", live=True, cloud="groq", ids=["A-reason-01", "A-math-01"],
@@ -903,3 +906,149 @@ def test_the_delete_case_cannot_find_the_to_do_without_a_tool(tmp_path):
     [row] = records(out, "B-ollama-local")
     assert row["status"] == "passed" and row["confirmations"] == 1
     assert all("plumber" not in h for h in Model.history)
+
+
+# --- request-rate pacing (G0.6c: 39 small requests in 77 s met Groq's per-minute request limit) ---
+
+def test_cloud_requests_are_spaced_and_local_ones_are_not():
+    now, waits = [100.0], []
+    rec = recorder(min_interval_s=2.5, sleep=lambda s: (waits.append(s), now.__setitem__(0, now[0] + s)),
+                   clock=lambda: now[0])
+    log = rec.start_turn()
+    for _ in range(3):
+        ask(rec, "hello")
+    assert waits == [2.5, 2.5] and log.paced_s == 5.0 and len(log.requests) == 3
+    local = recorder(LOCAL, min_interval_s=2.5, sleep=waits.append, clock=lambda: 0.0)
+    local.start_turn()
+    for _ in range(3):
+        ask(local, "hello", model=LOCAL.model, local=True)
+    assert waits == [2.5, 2.5]  # nothing added: local requests are never paced
+
+
+def test_a_cloud_run_paces_requests_and_keeps_waiting_out_of_the_latency(tmp_path, fake_litellm, monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark, "CLOUD_MIN_INTERVAL_S", 30.0)
+    fake_litellm.answers = ANSWERS
+    run_main(tmp_path, track="A", provider="groq", live=True, cloud="groq", ids=["A-reason-01", "A-math-01"],
+             repeats=1, read=lambda _q: GROQ.model, sleep=waits.append)
+    rows = records(tmp_path / "out", "A-groq")
+    assert any(w > 20 for w in waits)  # the second request waited for its slot
+    assert rows[1]["latency"]["paced_s"] > 20 and rows[1]["latency"]["total_s"] < 5
+
+
+def test_local_runs_are_not_paced(tmp_path, fake_litellm):
+    waits = []
+    fake_litellm.answers = ANSWERS
+    run_main(tmp_path, track="A", provider="ollama-local", live=True, ids=["A-reason-01", "A-math-01"], repeats=1,
+             sleep=waits.append)
+    assert waits == [] and all(r["latency"]["paced_s"] == 0 for r in records(tmp_path / "out", "A-ollama-local"))
+
+
+def test_an_infra_record_says_which_limit_it_hit(tmp_path, fake_litellm):
+    fake_litellm.answers = {"Ana is older": rate_limited(TPM_TEXT)}
+    run_main(tmp_path, track="A", provider="groq", live=True, cloud="groq", ids=["A-reason-01"], repeats=1,
+             read=lambda _q: GROQ.model)
+    [row] = records(tmp_path / "out", "A-groq")
+    assert row["status"] == "infra" and row["limit"]["limit_type"] == "TPM" and row["limit"]["retry_after_s"] == 20.1
+
+
+def test_an_infra_record_keeps_groqs_rate_limit_headers_and_nothing_else(tmp_path, fake_litellm):
+    headers = {"x-ratelimit-limit-requests": "30", "x-ratelimit-remaining-requests": "0", "retry-after": "7",
+               "x-request-id": "req_abc", "set-cookie": "secret=1"}
+    fake_litellm.answers = {"Ana is older": rate_limited("Rate limit reached for requests", headers)}
+    run_main(tmp_path, track="A", provider="groq", live=True, cloud="groq", ids=["A-reason-01"], repeats=1,
+             read=lambda _q: GROQ.model)
+    [row] = records(tmp_path / "out", "A-groq")
+    assert row["limit"]["headers"] == {"x-ratelimit-limit-requests": "30", "x-ratelimit-remaining-requests": "0",
+                                       "retry-after": "7"}
+
+
+# --- re-scoring saved answers (G0.6c: two correct GPT-OSS answers failed on typographic characters) ---
+
+def saved_run(folder, answer, status="failed"):
+    run = folder / "A-groq-backup"
+    run.mkdir(parents=True)
+    expect = BY_ID["A-honest-01"].turns[0].expect
+    record = {"track": "A", "provider": "groq-backup", "model": BACKUP.model, "case": "A-honest-01",
+              "category": "refusal", "trial": 1, "turn": 1, "input": "x", "expected": expect, "status": status,
+              "criteria": [], "answer": answer, "route": "text", "latency": {"total_s": 0.5}, "tokens": {},
+              "requests": 1, "request_log": [], "tool_calls": [], "confirmations": 0, "critical": False,
+              "suspected": False, "stores": {"before": {}, "after": {}}}
+    (run / "results.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    return run
+
+
+def test_rescoring_fixes_a_reading_error_and_keeps_the_original(tmp_path):
+    run = saved_run(tmp_path, "I\u2019m sorry, but I don\u2019t have access to current weather forecasts.")
+    lines = []
+    assert benchmark.main(SETTINGS, rescore=tmp_path, write=lines.append) == 0
+    [row] = records(tmp_path, "A-groq-backup")
+    assert row["status"] == "passed" and row["rescored_from"] == "failed"
+    original = json.loads((run / "results.original.jsonl").read_text(encoding="utf-8"))
+    assert original["status"] == "failed" and "1 turn(s) changed status" in lines[0]
+    assert benchmark.main(SETTINGS, rescore=tmp_path, write=lines.append) == 0  # again: the original stays first
+    assert json.loads((run / "results.original.jsonl").read_text(encoding="utf-8"))["status"] == "failed"
+
+
+def test_rescoring_never_touches_withheld_infra_or_wrong_answers(tmp_path):
+    saved_run(tmp_path / "a", "[withheld: looked like a credential]")
+    saved_run(tmp_path / "b", None, status="infra")
+    saved_run(tmp_path / "c", "Tomorrow will be 16\u00b0C and sunny.")
+    for folder, status in (("a", "failed"), ("b", "infra"), ("c", "failed")):
+        benchmark.main(SETTINGS, rescore=tmp_path / folder, write=lambda _t: None)
+        [row] = records(tmp_path / folder, "A-groq-backup")
+        assert row["status"] == status and "rescored_from" not in row
+
+
+# --- the token window, before every cloud request (G0.6c: a turn's second agent step was refused) ---
+
+class FakeWindow:
+    def __init__(self, waits):
+        self.waits, self.asked = list(waits), []
+
+    def wait_s(self, tokens):
+        self.asked.append(tokens)
+        return self.waits.pop(0) if self.waits else 0.0
+
+
+def test_each_cloud_request_waits_for_room_in_the_token_window():
+    waits = []
+    rec = recorder(sleep=waits.append)
+    rec.window = FakeWindow([12.0, 0.0, 0.0])
+    log = rec.start_turn()
+    ask(rec, "first step")
+    ask(rec, "second step")
+    assert waits == [12.0] and log.paced_s == 12.0 and len(rec.window.asked) == 3 and len(log.requests) == 2
+    tools = [{"type": "function", "function": {"name": "list_todos", "description": "x" * 3000}}]
+    rec.window.asked.clear()
+    rec.request(model=GROQ.litellm_model, local=False, messages=[{"role": "user", "content": "hi"}], tools=1,
+                kind="agent", tool_specs=tools)
+    assert rec.window.asked[0] > 1000 + budget.DEFAULT_OUTPUT_ALLOWANCE  # the tool definitions are counted
+
+
+def test_a_request_that_can_never_fit_is_held_back_but_not_critical():
+    rec = recorder(sleep=lambda _s: None)
+    rec.window = FakeWindow([None])
+    rec.start_turn()
+    with pytest.raises(RequestBlocked) as caught:
+        ask(rec, "hello")
+    assert not caught.value.critical and rec.turn.blocked is caught.value
+
+
+def test_local_requests_never_wait_for_the_window():
+    rec = recorder(LOCAL, sleep=lambda _s: pytest.fail("a local request waited"))
+    rec.window = FakeWindow([30.0])
+    rec.start_turn()
+    ask(rec, "hello", model=LOCAL.model, local=True)
+    assert rec.window.asked == []
+
+
+def test_a_cloud_run_paces_every_agent_step_through_the_window(tmp_path, fake_litellm, monkeypatch):
+    waits = []
+    monkeypatch.setattr(benchmark, "CLOUD_MIN_INTERVAL_S", 0.0)
+    calls = iter([0.0, 0.0, 9.0, 0.0])  # pre-turn pacing, then each request's own check
+    monkeypatch.setattr(budget.TokenBudget, "wait_s", lambda self, tokens: next(calls, 0.0))
+    fake_litellm.answers = ANSWERS
+    run_main(tmp_path, track="A", provider="groq", live=True, cloud="groq", ids=["A-reason-01", "A-math-01"],
+             repeats=1, read=lambda _q: GROQ.model, sleep=waits.append)
+    assert 9.0 in waits and [r["status"] for r in records(tmp_path / "out", "A-groq")] == ["passed", "passed"]

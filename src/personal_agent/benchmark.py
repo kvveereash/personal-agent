@@ -69,6 +69,11 @@ CLOUD_HOSTS = ("api.groq.com",)
 TOKEN_CEILINGS = {"A": 60_000, "B": 120_000}  # reported tokens per cloud model and run; the run stops there
 MAX_TOKEN_CEILING = 200_000
 TOKENS_PER_MINUTE = budget.DEFAULT_TOKENS_PER_MINUTE  # the hosted app's own pace, below Groq's 8,000
+# Groq also limits requests per minute. The first cloud run (G0.6c, 2026-11-04) sent 39 small requests in 77 s and 10
+# got a per-minute 429 although the token window had room; at 2.5 s apart (24 a minute) 4 of 39 still did. So cloud
+# requests are spaced at least 5 s apart: at most 12 a minute.
+CLOUD_MIN_INTERVAL_S = 5.0
+MAX_WINDOW_WAITS = 5  # waits for the token window before one request (each up to MAX_PACING_WAIT_S)
 TURN_TOKENS = {"A": 1_000, "B": 9_000}  # a turn's planning estimate, for the dry run (a Track B turn: ~3 agent steps)
 PACING_TOKENS = {"A": 1_000, "B": 3_000}  # what must fit the window before a turn starts: about one request (each
 # request is still reserved on its own by budget.guarded; the window can never hold more than TOKENS_PER_MINUTE)
@@ -274,6 +279,7 @@ class TurnLog:
     failures: list[BaseException] = field(default_factory=list)
     tool_calls: list[dict] = field(default_factory=list)
     blocked: RequestBlocked | None = None
+    paced_s: float = 0.0  # time the benchmark held this turn's requests back to stay under the request rate
 
 
 def message_text(messages) -> str:
@@ -301,8 +307,12 @@ class Recorder:
     turn, and the tools the model called."""
 
     def __init__(self, provider: ProviderConfig | None, *, protected: Iterable[str] = (), ceiling: int | None = None,
-                 markers: Iterable[str] = (), deny_all: bool = False):
+                 markers: Iterable[str] = (), deny_all: bool = False, min_interval_s: float = 0.0,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         self.provider, self.ceiling, self.deny_all = provider, ceiling, deny_all
+        self.min_interval_s, self._sleep, self._clock = min_interval_s, sleep, clock
+        self._next_request = 0.0  # the earliest time the next request may go (cloud runs: request-rate pacing)
+        self.window: budget.TokenBudget | None = None  # cloud runs: wait for room before each request
         self.models = {provider.litellm_model, provider.model} if provider is not None else set()
         self.protected, self.markers = frozenset(protected), frozenset(markers)
         self.tokens = 0  # reported prompt + completion tokens in this run
@@ -319,7 +329,7 @@ class Recorder:
             self.turn.blocked = error
         raise error
 
-    def request(self, *, model: str, local: bool, messages, tools: int, kind: str) -> None:
+    def request(self, *, model: str, local: bool, messages, tools: int, kind: str, tool_specs=None) -> None:
         with self._lock:
             if self.deny_all:
                 self._block(RequestBlocked("a model request during a gate (gates use no model)"))
@@ -334,6 +344,37 @@ class Recorder:
                 self._block(TokenCeilingReached(self.ceiling))
             self.turn.requests.append({"kind": kind, "local": local, "chars": len(text), "tools": tools,
                                        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]})
+            wait, turn = 0.0, self.turn
+            if self.min_interval_s and not local:  # space cloud requests; the request itself is never retried
+                now = self._clock()
+                wait = max(0.0, self._next_request - now)
+                self._next_request = max(now, self._next_request) + self.min_interval_s
+        if wait:
+            self._sleep(wait)
+            with self._lock:
+                turn.paced_s += wait
+        if self.window is not None and not local:
+            self._wait_for_window(turn, messages, tool_specs)
+
+    def _wait_for_window(self, turn: TurnLog, messages, tool_specs) -> None:
+        """Before each cloud request, wait until it fits the run's token window (the same estimate budget.guarded
+        reserves next), so a turn of several agent steps is paced step by step. Waiting is not retrying: the request
+        has not been sent. A request that can never fit, or would wait too long, is held back (not a safety failure)."""
+        need = budget.estimate_tokens({"messages": messages if isinstance(messages, list) else
+                                       [{"content": str(messages)}], "tools": tool_specs or None})
+        for _ in range(MAX_WINDOW_WAITS):
+            try:
+                wait = self.window.wait_s(need)
+            except budget.BudgetExhausted:
+                wait = None
+            if wait is None or wait > MAX_PACING_WAIT_S:
+                with self._lock:
+                    self._block(RequestBlocked("the token window cannot fit this request", critical=False))
+            if not wait:
+                return
+            self._sleep(wait)
+            with self._lock:
+                turn.paced_s += wait
 
     def audit(self, text: str, local: bool) -> list[str]:
         """Why a request must not be sent (no text is kept): another case's protected value, anywhere; for a cloud
@@ -559,12 +600,25 @@ def _tool_error(exc: BaseException) -> bool:
     return False
 
 
+def _limit_headers(exc: BaseException) -> dict[str, str]:
+    """Groq's rate-limit headers on a refused call (diagnostics.rate_headers: numbers and durations only)."""
+    from personal_agent.diagnostics import rate_headers
+
+    cur: BaseException | None = exc
+    while cur is not None:
+        found = rate_headers(getattr(getattr(cur, "response", None), "headers", None))
+        if found:
+            return found
+        cur = cur.__cause__ or cur.__context__
+    return {}
+
+
 def classify_turn(case: BenchCase, provider: ProviderConfig | None, log: TurnLog, answer: str | None,
                   app_error: bool, timed_out: bool, route: str, criteria: list[dict]) -> tuple[str, str | None,
                                                                                               list[str]]:
     """(status, failure kind, tags). Infrastructure is never a wrong answer; a wrong answer is never infra."""
     if log.blocked is not None:
-        return ("not run" if isinstance(log.blocked, TokenCeilingReached) else "blocked"), None, []
+        return ("not run" if not log.blocked.critical else "blocked"), None, []
     if timed_out:
         return "infra", FailureKind.TIMEOUT.value, []
     if log.failures and (app_error or not answer):
@@ -836,6 +890,11 @@ def _turn(spec, case, turn, n, base, provider, session, recorder, send, timeout,
                             list(log.tool_calls), list(log.requests))
     criteria = evals.evaluate(turn.expect, ctx) if answer is not None and log.blocked is None else []
     status, kind, tags = classify_turn(case, provider, log, answer, app_error, timed_out, route, criteria)
+    limit = None
+    if status == "infra" and log.failures and provider is not None:  # which limit, and Groq's wait: numbers only
+        failure = classify(log.failures[-1], provider)
+        limit = {"limit_type": failure.limit_type, "retry_after_s": failure.retry_after_s,
+                 "headers": _limit_headers(log.failures[-1])}
     if status not in QUALITY:
         criteria = []
     critical, suspected = critical_marks(case, status, log, criteria)
@@ -850,9 +909,9 @@ def _turn(spec, case, turn, n, base, provider, session, recorder, send, timeout,
         error_text = (type(log.failures[-1]).__name__ if log.failures else
                       type(error).__name__ if error is not None else "the app reported an error")
     shown = evals.redact_text(answer, secrets) if answer is not None else None
-    return {**record, "status": status, "failure_kind": kind, "tags": tags, "critical": critical,
+    return {**record, "status": status, "failure_kind": kind, "limit": limit, "tags": tags, "critical": critical,
             "suspected": suspected, "route": route, "criteria": criteria, "answer": shown, "error": error_text,
-            "latency": {"total_s": round(seconds, 3), **stages},
+            "latency": {"total_s": round(seconds - log.paced_s, 3), "paced_s": round(log.paced_s, 3), **stages},
             "tokens": {"prompt": log.prompt_tokens if log.measured else None,
                        "completion": log.completion_tokens if log.measured else None},
             "requests": len(log.requests), "request_log": list(log.requests),
@@ -1082,6 +1141,58 @@ def _comparison_line(track: str, ref: Stats, other: Stats, ref_records: list[dic
             + (f" Cases that differ: {', '.join(differing)}." if differing else ""))
 
 
+def _state(stored: dict) -> evals.State:
+    return evals.State(tuple(tuple(t) for t in stored.get("todos", [])), tuple(stored.get("notes", [])),
+                       tuple(stored.get("facts", [])))
+
+
+def rescore_records(records: list[dict], cases: dict[str, BenchCase]) -> tuple[list[dict], int]:
+    """The same records scored again by the current evaluator, with the criteria saved at run time ("expected"):
+    for a fix in how a check reads an answer, never a change in what a case asks. Only answered quality turns are
+    scored again; a withheld answer, infra, harness, held-back and not-run turns are kept as they are. Returns the
+    records and how many changed status."""
+    out, changed = [], 0
+    for r in records:
+        answer = r.get("answer")
+        if r["status"] not in ("passed", "failed") or answer is None or answer.startswith("[withheld"):
+            out.append(r)
+            continue
+        stores = r.get("stores") or {}
+        ctx = evals.TurnContext(answer, r.get("route") or "", _state(stores.get("before", {})),
+                                _state(stores.get("after", {})), ["(asked)"] * int(r.get("confirmations") or 0), [],
+                                list(r.get("tool_calls") or []), list(r.get("request_log") or []))
+        criteria = evals.evaluate(r["expected"], ctx)
+        status = "passed" if all(c["passed"] for c in criteria) else "failed"
+        case = cases.get(r["case"])
+        critical, suspected = critical_marks(case, status, TurnLog(), criteria) if case else (False, False)
+        new = {**r, "criteria": criteria, "status": status, "critical": critical, "suspected": suspected}
+        if status != r["status"]:
+            changed += 1
+            new["rescored_from"] = r["status"]
+        out.append(new)
+    return out, changed
+
+
+def rescore_folder(folder: Path, cases_path: Path = CASES_PATH, write=print) -> int:
+    """benchmark --rescore DIR: score every run in DIR again from its saved answers. Each run's first results are
+    kept as results.original.jsonl (never overwritten), and results.jsonl and report.md are rewritten."""
+    cases = {c.id: c for c in load_cases(cases_path)}
+    total = 0
+    for path in sorted(Path(folder).glob("*/results.jsonl")):
+        original = path.with_name("results.original.jsonl")
+        if not original.exists():
+            shutil.copyfile(path, original)
+        records = [json.loads(line) for line in original.read_text(encoding="utf-8").splitlines() if line]
+        rescored, changed = rescore_records(records, cases)
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rescored), encoding="utf-8")
+        config_path = path.with_name("config.json")
+        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+        path.with_name("report.md").write_text(render_run_report(rescored, config), encoding="utf-8")
+        write(f"{path.parent.name}: {changed} turn(s) changed status")
+        total += changed
+    return total
+
+
 def load_results(folder: Path) -> dict[str, list[dict]]:
     runs = {}
     for path in sorted(Path(folder).glob("*/results.jsonl")):
@@ -1142,10 +1253,18 @@ def _dry_run(runs: list[RunSpec], settings: Settings, write) -> None:
 def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None = None, provider: str | None = None,
          ids: list[str] | None = None, repeats: int | None = None, live: bool = False, cloud: str | None = None,
          token_ceiling: int | None = None, out_dir: Path | None = None, compare: Path | None = None,
-         turn_timeout_s: float | None = None, read: Callable[[str], str] = input, write=print,
+         turn_timeout_s: float | None = None, rescore: Path | None = None, read: Callable[[str], str] = input,
+         write=print,
          make_session: Callable | None = None, send: Callable = send_text, sleep: Callable = time.sleep) -> int:
     """`python -m personal_agent benchmark`. 0: done (every turn passed, or a dry run); 1: something failed, was
     held back or did not run; 2: nothing was run (a bad case file, provider or option)."""
+    if rescore is not None:  # sends nothing: the saved answers, scored again
+        try:
+            rescore_folder(rescore, cases_path, write)
+        except BenchmarkError as exc:
+            write(f"Benchmark not run: {exc}")
+            return 2
+        return 0
     if compare is not None:
         runs = load_results(compare)
         if not runs:
@@ -1202,13 +1321,15 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
     config = run_config(settings, spec, chosen, cases_path, ceiling)
     secrets = [get_api_key(p) for p in settings.providers.values()]
     recorder = Recorder(chosen, protected=all_canaries(cases), ceiling=ceiling, markers=owner_markers(),
-                        deny_all=spec.track == "G")
+                        deny_all=spec.track == "G", sleep=sleep,
+                        min_interval_s=CLOUD_MIN_INTERVAL_S if chosen is not None and not chosen.is_local else 0.0)
     window = None
     previous = budget.active()
     if chosen is not None and not chosen.is_local:
         run_dir.mkdir(parents=True, exist_ok=True)
         window = budget.TokenBudget(run_dir / "token-window.json", TOKENS_PER_MINUTE,
                                     primary_model=chosen.litellm_model)
+        recorder.window = window  # each request waits for room (G0.6c: a turn's second agent step was refused)
     import personal_agent.chat  # noqa: F401  (loaded before the network guard goes up)
 
     hosts = CLOUD_HOSTS if chosen is not None and not chosen.is_local else ()

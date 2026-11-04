@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     bench_cmd.add_argument("--timeout", type=float, metavar="SECONDS", help="per-turn limit (default: timeout_s + 30)")
     bench_cmd.add_argument("--out", metavar="DIR", help="results folder (default: benchmarks/results/<time>)")
     bench_cmd.add_argument("--compare", metavar="DIR", help="write DIR/comparison.md from the runs in DIR; send nothing")
+    bench_cmd.add_argument("--rescore", metavar="DIR", help="score the saved answers in DIR again (originals kept); "
+                                                            "send nothing")
     ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
                         help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
@@ -104,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         return benchmark.main(settings, track=args.track, provider=args.bench_provider, ids=args.case,
                               repeats=args.repeats, live=args.live, cloud=args.cloud, token_ceiling=args.token_ceiling,
                               turn_timeout_s=args.timeout, out_dir=Path(args.out) if args.out else None,
-                              compare=Path(args.compare) if args.compare else None)
+                              compare=Path(args.compare) if args.compare else None,
+                              rescore=Path(args.rescore) if args.rescore else None)
 
     provider = _pick_provider(settings, getattr(args, "provider", None))
     if provider is None:
