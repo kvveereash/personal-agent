@@ -79,11 +79,17 @@ REASONS = frozenset({
     "cloud_sent", "backup_sent",  # the gateway passed and the person approved
     "cloud_kept_local", "cloud_not_approved", "cloud_off", "backup_off", "backup_text_only", "cloud_key_missing",
     "refused_too_long",
+    # G1b.6c: the hosted app's limits, before any model (demo/session.py DemoChatSession._limited_reply)
+    "refused_personal_data", "refused_session_quota", "refused_busy", "refused_limit_unverified",
+    "refused_daily_budget",
 })
 # The cloud path's reasons that end before anything is sent: no model, no tokens, no answer checks.
 UNSENT_CLOUD = frozenset({"cloud_kept_local", "cloud_not_approved", "cloud_off", "backup_off", "backup_text_only",
                           "cloud_key_missing"})
 FAILURE_KINDS = frozenset({k.value for k in FailureKind} | {"local_error"})
+# G1b.6c: why the hosted app's token budget refused a model call (budget.BudgetExhausted, read by its attributes):
+# full for now (a wait is given), too large ever to fit (no wait), or the budget could not be read.
+FAILURE_DETAILS = frozenset({"token_budget_full", "token_budget_too_large", "token_budget_unavailable"})
 
 CAPABILITIES = {c.id: c for c in REGISTRY}
 COMMAND_CAPABILITIES = {c.key: c.id for c in REGISTRY if "command" in c.request_types}  # "memory backup" -> id
@@ -121,6 +127,27 @@ FIELDS = ("v", "id", "session", "at", "app", "entry", "capability", "capability_
           "execution", "reason", "model", "tools", "confirmation", "outcome", "failure", "checks", "latency_ms",
           "tokens")
 GROUPS = ("model", "tools", "confirmation", "checks", "tokens")
+
+
+def causes(exc: BaseException):
+    """exc and the exceptions behind it (cause, then context), each once."""
+    seen, cur = set(), exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
+
+
+def budget_refusal(exc: BaseException):
+    """The token budget's refusal behind exc (by class name, as failures.classify finds it), or None."""
+    return next((c for c in causes(exc) if type(c).__name__ == "BudgetExhausted"), None)
+
+
+def budget_detail(refusal) -> str:
+    """Which refusal it was, as a code: from its reason and wait only, never its text."""
+    if getattr(refusal, "reason", None) == "unavailable":
+        return "token_budget_unavailable"
+    return "token_budget_too_large" if getattr(refusal, "wait_s", None) is None else "token_budget_full"
 
 
 def enabled(env=None) -> bool:
@@ -238,6 +265,7 @@ class Recorder:
         self.outcome_kind: Outcome | None = None
         self.failure_info: dict | None = None
         self.partial_work = False
+        self.refused_in_reply = False  # a rule refused the message after its route was chosen (the token budget)
         self.stages: dict[str, float] = {}
         self._lock = threading.Lock()  # tools may run on CrewAI's own threads
         self._subjects = threading.local()  # the tool running in this thread, for its confirmations
@@ -298,6 +326,31 @@ class Recorder:
         name = type(exc).__name__
         self.failure_info = {"kind": kind if kind in FAILURE_KINDS else "unknown",
                              "exception": name if _CLASS_NAME.match(name) else None}
+
+    @_safe
+    def set_entry(self, entry: str) -> None:
+        """A record opened by an outer caller (the hosted app) learns how the message was sent: "/cloud" and
+        "/backup" are only told apart inside ChatSession.reply."""
+        if entry in ENTRIES and entry != self.entry:
+            self.entry = entry
+            if self.capability_id is None:
+                self.capability_id = {"cloud": "cloud.send", "backup": "backup.send"}.get(entry)
+
+    @_safe
+    def failure_detail(self, detail: str) -> None:
+        if detail in FAILURE_DETAILS and self.failure_info is not None:
+            self.failure_info["detail"] = detail
+
+    @_safe
+    def refused(self) -> None:
+        """Refused after the route was chosen, with nothing sent (the token budget's first-call refusal)."""
+        self.refused_in_reply = True
+
+    @_safe
+    def escaped(self, exc: BaseException) -> None:
+        """An exception that left the message's handling: its class, unless a failure is already recorded."""
+        if self.failure_info is None:
+            self.failure(exc, None)
 
     @_safe
     def failure_kind(self, kind: str) -> None:
@@ -395,16 +448,25 @@ class Recorder:
         except Exception:
             return None
 
+    def _outcome(self, reply_kind: str | None) -> Outcome | None:
+        """In this order: cancelled, partial, refused, failure, success."""
+        if self.outcome_kind == Outcome.CANCELLED:
+            return Outcome.CANCELLED
+        if self.partial_work:
+            return Outcome.PARTIAL
+        if self.outcome_kind == Outcome.REFUSED or self.refused_in_reply:
+            return Outcome.REFUSED
+        if reply_kind == "error" or (reply_kind is None and self.failure_info is not None):
+            return Outcome.FAILURE
+        if reply_kind in ("answer", "help", "command"):
+            return Outcome.SUCCESS
+        return None
+
     def _build(self, route: str, reply_kind: str | None) -> dict:
         total = time.monotonic() - self._started
         refused_early = self.capability_id is None and self.outcome_kind == Outcome.REFUSED
         route = "none" if refused_early else route
-        outcome = self.outcome_kind
-        if outcome is None:
-            if reply_kind == "error":
-                outcome = Outcome.PARTIAL if self.partial_work else Outcome.FAILURE
-            elif reply_kind in ("answer", "help", "command"):
-                outcome = Outcome.SUCCESS
+        outcome = self._outcome(reply_kind)
         capability = CAPABILITIES.get(self.capability_id) if self.capability_id else None
         not_applicable, unavailable = _status_only(Status.NOT_APPLICABLE), _status_only(Status.UNAVAILABLE)
         measured = Status.MEASURED.value
@@ -513,8 +575,11 @@ def _valid_failure(value) -> dict | None:
         return None
     kind = value.get("kind")
     exception = value.get("exception")
-    return {"kind": kind if kind in FAILURE_KINDS else "unknown",
-            "exception": exception if isinstance(exception, str) and _CLASS_NAME.match(exception) else None}
+    out = {"kind": kind if kind in FAILURE_KINDS else "unknown",
+           "exception": exception if isinstance(exception, str) and _CLASS_NAME.match(exception) else None}
+    if value.get("detail") in FAILURE_DETAILS:  # G1b.6c, optional: a G1b.6a/6b.1 failure has none
+        out["detail"] = value["detail"]
+    return out
 
 
 def validate(record: dict) -> dict:

@@ -1,8 +1,8 @@
 # G1b.6: decision records (plan)
 
 Status: **design approved** with the recommended decisions (2026-11-04). **G1b.6a committed** (67ff6b8).
-**G1b.6b.1 implemented** (offline, not committed: waiting for review). G1b.6b.2 (tokens) waits for G0.3 to be
-committed; G1b.6c not started. See the "as built" sections at the end. Builds on G1b.5 (c92b370): routing by the
+**G1b.6b.1 committed** (213596a). **G1b.6c implemented** (offline, not committed: waiting for review).
+G1b.6b.2 (tokens) waits for G0.3 to be committed. See the "as built" sections at the end. Builds on G1b.5 (c92b370): routing by the
 capability registry. Part of G1 (`docs/g1-orchestrator-plan.md`, `docs/g1b-capability-registry-plan.md`).
 
 **Goal:** one structured record per request saying how Personal Agent handled it — which capability, route and
@@ -391,4 +391,49 @@ every exception through unchanged (it does: `try/finally` only, and a test).
 - **Compatibility:** schema v1, same fields; groups gained keys. A G1b.6a record still validates.
 - **Tests:** `tests/test_decision_details.py` (30) and the updated `tests/test_decisions.py` (42).
 - **Offline suite:** 3,401 passed, 17 skipped.
+
+## G1b.6c as built (2026-11-04)
+
+The G0.3 session confirmed `demo/session.py` is outside its work, with two conditions, both kept and tested:
+- an early exit stays free (no quota, ledger, slot or send; "busy" never releases what it never took);
+- refusal records hold the exit code only.
+
+- **`demo/session.py`:**
+  - `DemoChatSession.reply` runs inside `ChatSession.recorded()`, so every hosted message has one record in
+    the visitor's folder;
+  - each exit in `_limited_reply` adds one `_decide` line: help, too long, personal data, session quota (both
+    checks), busy, daily budget unverified, daily budget used;
+  - wording, order and limit logic are unchanged;
+  - the record is written in the outer `finally`, after the concurrency slot is released.
+- **`chat.py`:**
+  - `recorded()` reuses an open record and corrects its entry (`/cloud`, `/backup`), so a message that goes
+    on into `ChatSession.reply` still has one record;
+  - an exception that escapes is recorded by class (outcome failure) and re-raised;
+  - a route step that raises is named in the record, before the exception goes on. Before this, a failing
+    agent message had capability null in both apps;
+  - a token-budget refusal (`BudgetExhausted`, found by class name in the cause chain, read by `wait_s`,
+    `reason` and `partial` with defaults) gets a failure `detail` code and outcome refused, or partial when
+    it came partway.
+- **`decisions.py`:**
+  - the five hosted reason codes, which were missing from the G1b.6a list (the G1b.6c design wrongly said
+    they existed);
+  - `FAILURE_DETAILS` (`token_budget_full`, `token_budget_too_large`, `token_budget_unavailable`), optional in
+    `failure` and allowlisted;
+  - explicit outcome precedence: cancelled, partial, refused, failure, success;
+  - `set_entry`, `refused`, `escaped`.
+- **Compatibility:** schema v1; the only addition is the optional `failure.detail`.
+- **Not recorded, by design:**
+  - an exit word answered on the page itself (`ui/page.py`, shared with the private app);
+  - a message `submit()` refuses while the worker is busy or not ready;
+  - a session that fails to start (no visitor folder).
+- **Tests:** `tests/test_hosted_decisions.py` (30). They cover:
+  - the seven exits and the help;
+  - slot, quota and ledger accounting with recording on and off;
+  - one record for messages that reach `ChatSession.reply`;
+  - the four budget refusals, outcome precedence and allowlisted details;
+  - an escaping exception;
+  - replies unchanged under six recording faults;
+  - three concurrent visitors.
+- **Results:** hosted suites and routing baselines 310 passed, 2 skipped; offline suite 3,431 passed, 17
+  skipped.
 

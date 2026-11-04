@@ -521,7 +521,8 @@ class ChatSession:
     def recorded(self, entry: str, run: Callable[[], Reply]) -> Reply:
         """One message with its decision record: entry is "chat", "cloud" or "backup". A record already open (a
         caller that recorded first) is reused. Recording never changes, delays on error, or fails the reply."""
-        if self._recorder is not None:
+        if self._recorder is not None:  # opened by an outer caller (the hosted app): one record, never two
+            self._decide("set_entry", entry)
             return run()
         try:
             recorder = Recorder(self.session_id, "hosted" if self.hosted else "private", entry)
@@ -535,6 +536,9 @@ class ChatSession:
             return result
         except KeyboardInterrupt:
             self._decide("cancelled")
+            raise
+        except Exception as exc:  # left the handling (a command handler, say): the caller reports it; its class here
+            self._decide("escaped", exc)
             raise
         finally:
             if recorder is not None and self._decision_before is not None:
@@ -559,7 +563,13 @@ class ChatSession:
             elif event == "failed":
                 exc, provider = details
                 self._decide("failure", exc, classify(exc, provider).kind.value)
-                if getattr(exc, "partial", False) is True:  # a refusal partway through an answer (G0.3 budget)
+                refusal = decisions.budget_refusal(exc)
+                partway = any(getattr(c, "partial", False) is True for c in decisions.causes(exc))
+                if refusal is not None:  # the hosted token budget: which refusal, as a code
+                    self._decide("failure_detail", decisions.budget_detail(refusal))
+                    if not partway:
+                        self._decide("refused")  # its first call was refused: nothing was sent
+                if partway:  # a refusal partway through an answer (G0.3 budget)
                     self._decide("partial", True)
         except Exception:
             pass
@@ -719,7 +729,11 @@ class ChatSession:
         self._asked = True
         offer, self._plan_offer = self._plan_offer, None  # any message withdraws a pending plan offer
         for step in route_steps():
-            answer = getattr(self, _ROUTE_METHODS[step])(request, on_text, offer)
+            try:
+                answer = getattr(self, _ROUTE_METHODS[step])(request, on_text, offer)
+            except BaseException:  # the step that raised was handling the message: named in its record, then on
+                self._decide("step", step)
+                raise
             if answer is not NOT_MINE:
                 self._decide("step", step)
                 return answer

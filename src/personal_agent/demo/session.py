@@ -110,32 +110,47 @@ class DemoChatSession(ChatSession):
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False, backup: bool = False) -> Reply:
         """One visitor message, after the limits. cloud and backup are ignored: everything here runs in the cloud,
-        and the hosted app has no backup model to choose ("/backup ..." gets NO_BACKUP_MODEL)."""
+        and the hosted app has no backup model to choose ("/backup ..." gets NO_BACKUP_MODEL). Its decision record
+        (decisions.py) is opened here, so the help and the refusals below get one too; ChatSession.reply reuses it,
+        and it is written after the concurrency slot is released."""
+        return self.recorded("chat", lambda: self._hosted_reply(request, before_model, on_text))
+
+    def _hosted_reply(self, request: str, before_model, on_text) -> Reply:
         result = self._limited_reply(request, before_model, on_text)
         return Reply(result.kind, self._hosted(result.text))
 
     def _limited_reply(self, request: str, before_model, on_text) -> Reply:
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
         text = request or ""
+        # Each exit below is told to the record as a code only (never the text, its length or what matched), and
+        # stays free: recording takes no quota, ledger or slot.
         if " ".join(text.lower().split()) == "help":  # the hosted help: free, like every refusal below
+            self._decide("command", "help")
             return Reply("help", self.help_text())
         if len(text) > self.limits.max_input_chars:
+            self._decide("reason", "refused_too_long")
             return Reply("error", TOO_LONG.format(length=len(text), limit=self.limits.max_input_chars))
         found = personal_data(BACKUP_NAME.sub(" ", text))  # a backup's time stamp is not an account number
         if found:
+            self._decide("reason", "refused_personal_data")
             return Reply("command", PERSONAL.format(what=" and ".join(found)))
         if self.quota.left <= 0:
+            self._decide("reason", "refused_session_quota")
             return Reply("command", SESSION_USED.format(limit=self.quota.limit))
         if not self.concurrency.acquire():
+            self._decide("reason", "refused_busy")
             return Reply("error", BUSY)
         try:
             try:
                 allowed = self.ledger.reserve()
             except LimitUnavailable:
+                self._decide("reason", "refused_limit_unverified")
                 return Reply("error", UNVERIFIED)
             if not allowed:
+                self._decide("reason", "refused_daily_budget")
                 return Reply("command", BUDGET_USED)
             if not self.quota.take():
+                self._decide("reason", "refused_session_quota")
                 return Reply("command", SESSION_USED.format(limit=self.quota.limit))
             return super().reply(request, before_model, on_text)  # one try per call: agent.one_try_per_call
         finally:
