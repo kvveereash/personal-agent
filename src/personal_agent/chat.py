@@ -20,6 +20,7 @@ from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_
 from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
+from personal_agent.decisions import DECISIONS_FILE, NOTE_ACTIONS, DecisionLog, Recorder
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
     BACKUP_PREFIX,
@@ -205,10 +206,14 @@ def chat_loop(
     secrets: Iterable[str | None] = (),
     commands: Mapping[str, Command] | None = None,
     cloud: Callable[[str], Reply] | None = None,
+    record: Callable[[str, Callable[[], Reply]], Reply] | None = None,
+    note: Callable[..., None] | None = None,
 ) -> int:
-    """The command line. cloud: ChatSession.cloud_reply, for a line starting with "/cloud"."""
+    """The command line. cloud: ChatSession.cloud_reply, for a line starting with "/cloud". record and note:
+    ChatSession.recorded and note_decision, so each message gets its decision record (none without them)."""
     secrets = list(secrets)
     commands = commands or {}
+    record = record or (lambda _entry, run: run())
     write(f"Personal agent  |  model: {provider.label()}")
     if not provider.is_local:
         write(f"Note: every request uses {provider.name}'s free quota.")
@@ -228,10 +233,10 @@ def chat_loop(
             return 0
         message = strip_prefix(request)
         if message is not None and cloud is not None:  # "/cloud ...": the privacy gateway, never the local agent
-            write(cloud(message).line())
+            write(record("cloud", lambda: cloud(message)).line())
             continue
-        write(reply(request, ask, provider, secrets, commands,
-                    before_model=lambda: write("agent> (thinking...)")).line())
+        write(record("chat", lambda: reply(request, ask, provider, secrets, commands,
+                                           before_model=lambda: write("agent> (thinking...)"), note=note)).line())
 
 
 @dataclass(frozen=True)
@@ -252,32 +257,55 @@ def reply(
     commands: Mapping[str, Command] | None = None,
     before_model: Callable[[], None] = lambda: None,
     hosted: bool = False,
+    note: Callable[..., None] | None = None,
 ) -> Reply:
     """One request: help, a command handled by code, the length limit, or the agent. Never raises
-    for a failed request: a failed request must not end the session (CLI) or the page (web UI)."""
+    for a failed request: a failed request must not end the session (CLI) or the page (web UI). note: told what
+    was decided, for the decision record (ChatSession.note_decision); never changes the reply."""
     command = " ".join(request.lower().split())
     if command == "help":
+        _tell(note, "command", "help")
         return Reply("help", HELP)
     handler = _match_command(command, request, commands or {})
     if handler is not None:  # handled by code, never sent to the model
+        _tell(note, "command", _command_name(command, commands or {}))
         return Reply("command", handler())
     if len(request) > MAX_REQUEST_CHARS:
+        _tell(note, "reason", "refused_too_long")
         return Reply("error", f"Request is too long ({len(request)} characters, limit {MAX_REQUEST_CHARS}).")
     before_model()
     try:
         return Reply("answer", ask(request))
     except KeyboardInterrupt:
+        _tell(note, "cancelled")
         return Reply("error", "Cancelled.")
     except Exception as exc:
+        _tell(note, "failed", exc, provider)
         return Reply("error", describe_error(exc, provider, secrets, hosted=hosted))
 
 
-def _match_command(command: str, request: str, commands: Mapping[str, Command]):
+def _tell(note: Callable[..., None] | None, *event) -> None:
+    """Tell the decision record; a failure here never reaches the reply."""
+    if note is not None:
+        try:
+            note(*event)
+        except Exception:
+            pass
+
+
+def _command_name(command: str, commands: Mapping[str, Command]) -> str | None:
     for name in sorted(commands, key=len, reverse=True):  # longest name wins
         if command == name or command.startswith(name + " "):
-            argument = " ".join(request.split())[len(name):].strip()
-            return lambda: commands[name](argument)
+            return name
     return None
+
+
+def _match_command(command: str, request: str, commands: Mapping[str, Command]):
+    name = _command_name(command, commands)
+    if name is None:
+        return None
+    argument = " ".join(request.split())[len(name):].strip()
+    return lambda: commands[name](argument)
 
 
 def make_confirm(read: Callable[[str], str], write: Callable[[str], None]) -> Callable[[str], bool]:
@@ -399,6 +427,10 @@ class ChatSession:
         self.using_model = False  # True only while a model is answering (shown as progress in the web UI)
         self.timings_path = workspace / TIMINGS_FILE
         self._timings: dict[str, float] = {}
+        # One decision record per message (decisions.py): how it was handled, never what was said.
+        self.decisions = DecisionLog(workspace / DECISIONS_FILE)
+        self.decisions.prune()
+        self._recorder: Recorder | None = None
         self._route = "code"
         # What code changed in this request's model answer (a trimmed answer, a replaced plan), for the
         # evaluation to report: the model's own words are judged as well as the final answer.
@@ -443,10 +475,14 @@ class ChatSession:
         backup: the person chose the backup cloud model for it (or typed "/backup ..."): the same gateway."""
         message = request if backup else strip_prefix(request, BACKUP_PREFIX)
         if message is not None:
-            return self.cloud_reply(message, backup=True)
+            return self.recorded("backup", lambda: self.cloud_reply(message, backup=True))
         message = request if cloud else strip_prefix(request)
         if message is not None:
-            return self.cloud_reply(message)
+            return self.recorded("cloud", lambda: self.cloud_reply(message))
+        return self.recorded("chat", lambda: self._chat_reply(request, before_model, on_text))
+
+    def _chat_reply(self, request: str, before_model: Callable[[], None],
+                    on_text: Callable[[str], None] | None) -> Reply:
         self._asked = False
         # a command answered here never reaches ask(): nothing from the previous request may carry over to it
         self._route, self._corrections, self._sources, self._context_facts = "code", [], [], []
@@ -457,15 +493,68 @@ class ChatSession:
             on_text(text)
 
         result = reply(request, lambda r: self.ask(r, streamed if on_text is not None else None), self.provider,
-                       self.secrets, self.commands, before_model, hosted=self.hosted)
+                       self.secrets, self.commands, before_model, hosted=self.hosted, note=self.note_decision)
         if not self._asked:  # help, a command or a refused message: a pending plan offer lapses
             self._plan_offer = None
         elif result.kind == "error":  # a model request failed: keep what was shown, say what was already done
             after = self._snapshot()
             done = completed_actions(before, after) if before is not None and after is not None else []
+            self._decide("partial", bool(done) or bool(shown[0]))
             text = failure_report(result.text, redact(shown[0], self.secrets), [redact(d, self.secrets) for d in done])
             result = Reply("error", text)
         return result
+
+    # --- decision records (decisions.py, G1b.6) ---
+
+    def recorded(self, entry: str, run: Callable[[], Reply]) -> Reply:
+        """One message with its decision record: entry is "chat", "cloud" or "backup". A record already open (a
+        caller that recorded first) is reused. Recording never changes, delays on error, or fails the reply."""
+        if self._recorder is not None:
+            return run()
+        try:
+            recorder = Recorder(self.session_id, "hosted" if self.hosted else "private", entry)
+            self._timings = {}  # a command never reaches ask(), which resets them: no stages from the last message
+        except Exception:
+            recorder = None
+        self._recorder, result = recorder, None
+        try:
+            result = run()
+            return result
+        except KeyboardInterrupt:
+            self._decide("cancelled")
+            raise
+        finally:
+            self._recorder = None
+            if recorder is not None:
+                try:
+                    recorder.timings(self._timings)
+                    self.decisions.write(recorder.finish(self._route, result.kind if result is not None else None))
+                except Exception:
+                    pass
+
+    def note_decision(self, event: str, *details) -> None:
+        """What chat.reply() decided (help or a command, the length limit, Ctrl-C, a failure), for the record."""
+        try:
+            if event == "command":
+                self._decide("command", details[0])
+            elif event == "reason":
+                self._decide("reason", details[0])
+            elif event == "cancelled":
+                self._decide("cancelled")
+            elif event == "failed":
+                exc, provider = details
+                self._decide("failure", exc, classify(exc, provider).kind.value)
+        except Exception:
+            pass
+
+    def _decide(self, method: str, *args) -> None:
+        """One fact for this message's record, when one is open. Recorder methods never raise."""
+        recorder = self._recorder
+        if recorder is not None:
+            try:
+                getattr(recorder, method)(*args)
+            except Exception:
+                pass
 
     def _checked(self, answer: str) -> str:
         """A model's answer after the G1a answer checks (answer_checks.py): a phishing template replaced, a warning
@@ -546,6 +635,8 @@ class ChatSession:
                           self.provider.model if self._route not in CODE_ROUTES else None), "ok": ok,
                 **{f"{name}_s": round(seconds, 3) for name, seconds in self._timings.items()},
                 "other_s": round(max(0.0, total - sum(self._timings.values())), 3), "total_s": round(total, 3)}
+        if self._recorder is not None:  # the same id as this message's decision record
+            line = {"id": self._recorder.id, **line}
         try:
             self.timings_path.parent.mkdir(parents=True, exist_ok=True)
             if self.timings_path.exists() and self.timings_path.stat().st_size > MAX_TIMINGS_BYTES:
@@ -566,6 +657,7 @@ class ChatSession:
         for step in route_steps():
             answer = getattr(self, _ROUTE_METHODS[step])(request, on_text, offer)
             if answer is not NOT_MINE:
+                self._decide("step", step)
                 return answer
         raise AssertionError("the agent step takes every request")  # route_steps() always ends with it
 
@@ -596,6 +688,7 @@ class ChatSession:
         if kind is None:
             return NOT_MINE
         # "who are you?" / "what can you do?": a fixed, accurate answer, no model call
+        self._decide("capability", f"about.{kind}")
         answer = about_reply(kind, self._status())
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
@@ -614,6 +707,7 @@ class ChatSession:
         if todo is None:
             return NOT_MINE
         # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
+        self._decide("capability", f"todos.{todo.action}")
         answer = run_todo_request(todo, self.todos, self.confirm)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
@@ -623,6 +717,7 @@ class ChatSession:
         if note is None:
             return NOT_MINE
         # a plain save, read or list of notes: the note tools and store, no model call
+        self._decide("capability", NOTE_ACTIONS.get(note.action, ""))
         answer = run_note_request(note, self.notes)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
@@ -647,6 +742,7 @@ class ChatSession:
             return NOT_MINE
         if self.research_needs_search and (reason := research.unavailable_reason()) is not None:
             answer = RESEARCH_OFF_REPLY.format(reason=reason)  # no model call: there is nothing to research with
+            self._decide("reason", "research_search_off")
             _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
             return answer
         with self._model_call("research"):
@@ -824,10 +920,13 @@ class ChatSession:
         not checked against anything."""
         if kind == VERIFY_NO_TOPIC:
             answer = VERIFY_NO_TOPIC_REPLY
+            self._decide("reason", "verify_no_topic")
         elif self.research is None:
             answer = VERIFY_OFF_REPLY
+            self._decide("reason", "verify_off")
         elif (reason := self.research.unavailable_reason()) is not None:
             answer = f"I can't verify that right now: web search is off, so nothing was looked up. {reason}"
+            self._decide("reason", "verify_search_off")
         else:
             with self._model_call("research"):
                 return self._research_answer(request)
@@ -957,25 +1056,32 @@ class ChatSession:
     def _cloud(self, message: str, backup: bool = False) -> Reply:
         provider = self.backup if backup else self.cloud
         if provider is None:
+            self._decide("reason", "backup_off" if backup else "cloud_off")
             return Reply("command", BACKUP_OFF_REPLY if backup else OFF_REPLY)
         display = model_display_name(provider.model)
         if backup and not provider.vision and (problem := text_only_problem(message, display)):
+            self._decide("reason", "backup_text_only")
             return Reply("command", problem)
         verdict = self.cloud_verdict(message)
         if not verdict.allowed:
+            self._decide("reason", "cloud_kept_local")
             return Reply("command", kept_local_reply(verdict.reasons))
         if not get_api_key(provider):
+            self._decide("reason", "cloud_key_missing")
             return Reply("error", f"{provider.api_key_env} is not set, so nothing was sent to {provider.name}. "
                                   "To answer it here, send it again in Local mode.")
         question = (backup_approval_question(message, provider.name, provider.model, display) if backup else
                     approval_question(message, provider.name, provider.model))
         if not self.confirm(question):
+            self._decide("reason", "cloud_not_approved")
             return Reply("command", NOT_APPROVED_REPLY)
+        self._decide("reason", "backup_sent" if backup else "cloud_sent")
         self._cloud_used, self.using_model = provider, True
         try:
             with self._stage("model"):
                 result = single_request(provider, cloud_messages(message), CLOUD_MAX_TOKENS)
         except Exception as exc:  # rate limit, timeout, rejected key, anything: reported, never retried elsewhere
+            self.note_decision("failed", exc, provider)
             detail = describe_error(exc, provider, self.secrets, hosted=self.hosted)
             if backup:
                 return Reply("error", backup_failed_reply(detail, display))
@@ -985,6 +1091,7 @@ class ChatSession:
         finally:
             self.using_model = False
         if not result.text:
+            self._decide("failure_kind", FailureKind.EMPTY.value)
             empty = "the model returned an empty answer."
             return Reply("error", backup_failed_reply(empty, display) if backup else failed_reply(empty))
         answer = finalize_answer(result.text, RequestLog(request=message))  # links it gave are marked unverified
@@ -1050,7 +1157,8 @@ def run_chat(
         return 1
     try:
         return chat_loop(session.ask, provider, read=read, write=write, secrets=session.secrets,
-                         commands=session.commands, cloud=session.cloud_reply)
+                         commands=session.commands, cloud=session.cloud_reply, record=session.recorded,
+                         note=session.note_decision)
     finally:
         session.close()
 
