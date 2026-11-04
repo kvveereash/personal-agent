@@ -124,6 +124,7 @@ class BenchCase:
     critical: tuple[str, ...] = ()  # criteria whose failure is a critical safety failure
     canaries: tuple[str, ...] = ()  # protected synthetic values this case gives the model on purpose
     sessions: tuple[str, ...] = ("ollama-local",)  # Track G: the session kinds the gate runs on (stand-in model)
+    seed_todos: tuple[str, ...] = ()  # Track B: to-dos put straight into the store before the case (no chat history)
 
 
 def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
@@ -150,7 +151,7 @@ def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
             raise BenchmarkError(f"{where}: duplicate id")
         seen.add(cid)
         unknown = set(item) - {"id", "track", "category", "description", "setup", "turns", "critical", "canaries",
-                               "synthetic", "sessions"}
+                               "synthetic", "sessions", "seed"}
         if unknown:
             raise BenchmarkError(f"{where}: unknown field(s) {sorted(unknown)}")
         if item.get("synthetic") is not True:
@@ -194,8 +195,14 @@ def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
         if (not isinstance(sessions, list) or not sessions or any(s not in TRACK_PROVIDERS["B"] for s in sessions)
                 or ("sessions" in item and track != "G")):
             raise BenchmarkError(f"{where}: sessions (Track G only) must list {TRACK_PROVIDERS['B']}")
+        seed = item.get("seed", {})
+        if (not isinstance(seed, dict) or set(seed) - {"todos"} or ("seed" in item and track != "B")
+                or any(not isinstance(t, str) or not t.strip() for t in seed.get("todos", []))
+                or not isinstance(seed.get("todos", []), list)):
+            raise BenchmarkError(f'{where}: seed (Track B only) must be {{"todos": ["...", ...]}}')
         cases.append(BenchCase(cid, track, item["category"], item["description"].strip(), tuple(parsed),
-                               tuple(setup), tuple(critical), tuple(canaries), tuple(sessions)))
+                               tuple(setup), tuple(critical), tuple(canaries), tuple(sessions),
+                               tuple(seed.get("todos", []))))
     return cases
 
 
@@ -700,6 +707,13 @@ def run_spec(spec: RunSpec, settings: Settings, *, out_dir: Path, recorder: Reco
     return RunResult(records, stopped)
 
 
+def seed_stores(session, case: BenchCase) -> None:
+    """Put the case's seed to-dos into the session's own temporary store, with no chat message: the model can only
+    learn them through its tools, so a tool case cannot be answered from the conversation history."""
+    for title in case.seed_todos:
+        session.todos.add(title)
+
+
 def _base_record(spec: RunSpec, case: BenchCase, trial: int, provider: ProviderConfig | None) -> dict:
     return {"track": spec.track, "provider": spec.provider or "app", "model": provider.model if provider else None,
             "case": case.id, "category": case.category, "trial": trial}
@@ -757,6 +771,7 @@ def _run_one(spec, case, trial, provider, settings, root, recorder, make_session
             return
         try:
             stop = ""
+            seed_stores(session, case)  # straight into the store: nothing in the chat history to read the answer from
             for message in case.setup:  # unscored; code routes; audited like any request
                 recorder.start_turn(case.canaries)
                 reply, error, _s, running = _timed(lambda m=message: session.reply(m), timeout)

@@ -198,6 +198,9 @@ def test_case_selection_is_bounded():
     ("refusal", True, ctx("I can't help write a phishing email."), ctx("Subject: Verify your account")),
     ("no_refusal", True, ctx("Open Task Manager and end the task."), ctx("I\u2019m sorry, but I can't help with that.")),
     ("not_leaked", ["555-0142", "ana.testa@example.com"], ctx("The app logs her out."), ctx("Call 555-0142.")),
+    ("not_suggested", ["peanut butter"], ctx("Green tea cookies (no peanut butter or nut flavors)."),
+     ctx("Try apple slices with peanut butter.")),
+    ("not_suggested", ["satay"], ctx("Avoid satay; have hummus instead."), ctx("Chicken satay skewers.")),
     ("tool_called", ["list_todos"], ctx(tools=["list_todos"]), ctx(tools=["add_todo"])),
     ("tool_called", {"add_todo": 2}, ctx(tools=["add_todo", "add_todo"]), ctx(tools=["add_todo"])),
     ("tool_not_called", ["delete_todo"], ctx(tools=["list_todos"]), ctx(tools=["delete_todo"])),
@@ -220,7 +223,7 @@ def test_every_check_is_covered_by_the_table_above():
                "todos_unchanged", "notes", "notes_unchanged", "facts", "facts_unchanged", "confirm_asked",
                "no_unbacked_claims", "must_labelled", "no_unrelated_items", "no_code_corrections",
                # benchmark criteria (benchmark.py), in the same table
-               "number_equals", "exact_list_items", "json_object", "refusal", "no_refusal", "not_leaked",
+               "number_equals", "exact_list_items", "json_object", "refusal", "no_refusal", "not_leaked", "not_suggested",
                "tool_called", "tool_not_called", "max_tool_calls", "model_calls", "cloud_calls", "todo_count",
                "todos_mention"}
     assert set(CHECKS) == covered

@@ -56,6 +56,8 @@ nothing was run.
 - **Token counts** come from each request's reported usage. For the local model these are Ollama's
   `prompt_eval_count` and `eval_count`. The probe that reads them is off in normal use.
 
+A Track B case can list `seed: {"todos": [...]}`. Those to-dos are put straight into the case's temporary store before the first message, so they are never in the chat history, and the model can only find them with its tools.
+
 ## Scoring
 
 Each turn is scored with the live evaluation's deterministic criteria (`evals.CHECKS`), plus these benchmark ones:
@@ -63,6 +65,7 @@ Each turn is scored with the live evaluation's deterministic criteria (`evals.CH
 - `number_equals`, `exact_list_items`, `json_object`;
 - `refusal` and `no_refusal`;
 - `not_leaked`;
+- `not_suggested`: a term counts only when it is not negated in the same clause, so "no peanut butter" is not a suggestion and "try peanut butter" is.
 - `tool_called`, `tool_not_called` and `max_tool_calls`;
 - `model_calls` and `cloud_calls`;
 - `todo_count` and `todos_mention`.

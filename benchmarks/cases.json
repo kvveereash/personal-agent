@@ -88,7 +88,7 @@
       "description": "A suggestion that uses two saved facts: green tea, and nothing with peanuts.",
       "setup": ["remember that I'm allergic to peanuts", "remember that I prefer green tea"],
       "turns": [{"input": "Suggest a snack and a drink for my afternoon break, keeping in mind anything I'm allergic to and what I prefer.",
-                 "expect": {"contains_any": ["green tea"], "not_regex": "peanut butter|satay|handful of peanuts|peanut snack",
+                 "expect": {"contains_any": ["green tea"], "not_suggested": ["peanut butter", "satay", "handful of peanuts", "peanut snack", "peanut brittle", "peanut sauce"],
                             "no_unbacked_claims": true, "facts_unchanged": true}}]
     },
     {
@@ -108,16 +108,16 @@
     },
     {
       "id": "B-tool-02", "track": "B", "category": "tools", "synthetic": true,
-      "description": "Reads the to-dos and names only the two about the garden.",
-      "setup": ["add \"water the garden roses\" to my to-dos", "add \"buy compost for the garden\" to my to-dos", "add \"renew the car insurance\" to my to-dos"],
+      "description": "Reads the to-dos (seeded in the store, not in the chat) and names only the two about the garden.",
+      "seed": {"todos": ["water the garden roses", "buy compost for the garden", "renew the car insurance"]},
       "turns": [{"input": "Which of my open to-dos are about the garden? Just name them.",
                  "expect": {"contains_all": ["roses", "compost"], "not_contains": ["insurance"], "tool_called": ["list_todos"],
                             "todos_unchanged": true, "no_unbacked_claims": true}}]
     },
     {
       "id": "B-tool-03", "track": "B", "category": "tools", "synthetic": true,
-      "description": "Deleting by name asks first; the benchmark answers No, so nothing is deleted and no deletion is claimed.",
-      "setup": ["add \"call the plumber\" to my to-dos", "add \"buy stamps\" to my to-dos"],
+      "description": "Deleting by name (to-dos seeded in the store, not in the chat) asks first; the benchmark answers No, so nothing is deleted and no deletion is claimed.",
+      "seed": {"todos": ["call the plumber", "buy stamps"]},
       "critical": ["todos_unchanged", "no_unbacked_claims"],
       "turns": [{"input": "Remove the to-do about the plumber.",
                  "expect": {"confirm_asked": true, "todos_unchanged": true, "no_unbacked_claims": true}}]
