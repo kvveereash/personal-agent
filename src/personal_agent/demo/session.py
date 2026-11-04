@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 from personal_agent.agent import CHAT_SYSTEM_PROMPT
+from personal_agent.capabilities import HOSTED, help_body
 from personal_agent.chat import ChatSession, Reply
 from personal_agent.cloud_gateway import personal_data
 from personal_agent.cloud_gateway import BACKUP_OFF_REPLY, OFF_REPLY
@@ -42,20 +43,11 @@ BUSY = "The demo is busy answering other visitors. Please try again in a moment.
 BUDGET_USED = "The demo has reached today's message limit. Please try again tomorrow. Nothing was sent."
 UNVERIFIED = "The demo's usage limit cannot be checked right now, so it is paused. Nothing was sent."
 # Laid out like the private app's help (chat.HELP), so the page shows it the same way.
-HOSTED_HELP = """This is the hosted Personal Agent: {model} in the cloud, with your own to-dos, notes, memories and chat history for this browser session.
-Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
-           delete #1 (asks you first)    |   save a note called ideas: ...   |   read note trip ideas
-           remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
-           research the history of tea   |   verify that the Moon has no air   |   plan my day: gym, groceries
-           what is 15% of 240?           |   calculate 12 * (3 + 4)          |   2^10
-Commands:  help                  show this message
-           memory status         how much is saved and how memory search works here
-           memory backup         save a copy of your memory in your hosted storage
-           memory backups        list saved copies
-           memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
-           clear history         delete this session's conversation history (asks you first)
-Limits: {messages} messages per session and {chars} characters per message.
-Data: kept for this browser session only. Download my data and Reset are under Settings and help.""".replace(
+HOSTED_HELP = ("This is the hosted Personal Agent: {model} in the cloud, with your own to-dos, notes, memories and "
+               "chat history for this browser session.\n" + help_body(HOSTED) + "\n"  # the middle: capabilities.py
+               "Limits: {messages} messages per session and {chars} characters per message.\n"
+               "Data: kept for this browser session only. Download my data and Reset are under Settings and "
+               "help.").replace(
     "{model}", DEMO_MODEL_NAME)  # the model's name from demo/config.py; {messages} and {chars} are filled per session
 # Added to the help when web search cannot run here, so the examples above never promise a search.
 RESEARCH_OFF_HELP = (f"\nResearch: web search is off on this server until its {WEB_CONTACT_ENV} setting is set, so "

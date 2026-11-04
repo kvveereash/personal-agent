@@ -1,0 +1,1554 @@
+{
+ "private-web | help": {
+  "route": "code",
+  "kind": "help",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | exit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | quit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | memory status": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | memory backup": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | memory backups": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | memory restore memory_backup_20260101-000000.db": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | memory reindex": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | clear history": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | /cloud Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 1
+ },
+ "private-web | /backup Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 1
+ },
+ "private-web | remember that I prefer green tea": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | remember that my favourite city is Lisbon": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | who are you?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | what can you do?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | What is your name?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | What features do you support?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | what is 15% of 240?": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | calculate 12 * (3 + 4)": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | 2^10": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | 84 ÷ 12": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add \"buy milk\" to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add a to-do called water the plants": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | show my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add \"buy milk\" to my to-dos >> complete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add \"buy milk\" to my to-dos >> delete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 1
+ },
+ "private-web | add \"buy milk\" to my to-dos >> tick off buy milk": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add \"buy milk\" to my to-dos >> mark buy milk as done": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | save a note called ideas: try the new cafe": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | save a note called ideas: try the new cafe >> read note ideas": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | list my notes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | verify that the Moon has no air": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | verify": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | research the history of tea": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | look up the boiling point of water online": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | find articles about the history of tea and save them as a note": {
+  "route": "research",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | plan my day: gym 1h, groceries 30m": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | plan my day: gym, groceries": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | add \"write the report\" to my to-dos >> plan my day": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | plan my day: gym 1h, groceries 30m >> yes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | plan my day: gym 1h, groceries 30m >> no": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | remember that I prefer green tea >> what do you remember about me?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | remember that I prefer green tea >> what do I prefer to drink?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | hi": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | tell me a joke": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | what is a black hole?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | I'm tired": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | In one sentence, what is DNA?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | summarise my notes": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | Put two things on my list for me: email Priya about the slides, and call the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | add \"call the plumber\" to my to-dos >> Remove the to-do about the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | forget memory #2": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | remind me to call the bank tomorrow": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | what is 2 + 2 in binary?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | calculate my budget for the trip": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | 2026-11-03": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | 3-2": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | what is love": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | help me plan my day": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | who is the president?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | what can you tell me about mars?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | Suggest a snack and a drink for my afternoon break.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | what's the weather in Porto tomorrow?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-web | add 2 + 2 to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | remember that 2 + 2 = 4": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-web | save a note called sums: 2 + 2": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | help": {
+  "route": "code",
+  "kind": "help",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | exit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | quit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | memory status": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | memory backup": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | memory backups": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | memory restore memory_backup_20260101-000000.db": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | memory reindex": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | clear history": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | /cloud Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 1
+ },
+ "private-noweb | /backup Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 1
+ },
+ "private-noweb | remember that I prefer green tea": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | remember that my favourite city is Lisbon": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | who are you?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | what can you do?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | What is your name?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | What features do you support?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | what is 15% of 240?": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | calculate 12 * (3 + 4)": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | 2^10": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | 84 ÷ 12": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add \"buy milk\" to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add a to-do called water the plants": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | show my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add \"buy milk\" to my to-dos >> complete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add \"buy milk\" to my to-dos >> delete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 1
+ },
+ "private-noweb | add \"buy milk\" to my to-dos >> tick off buy milk": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add \"buy milk\" to my to-dos >> mark buy milk as done": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | save a note called ideas: try the new cafe": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | save a note called ideas: try the new cafe >> read note ideas": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | list my notes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | verify that the Moon has no air": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | verify": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | research the history of tea": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | look up the boiling point of water online": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | find articles about the history of tea and save them as a note": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | plan my day: gym 1h, groceries 30m": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | plan my day: gym, groceries": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | add \"write the report\" to my to-dos >> plan my day": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | plan my day: gym 1h, groceries 30m >> yes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | plan my day: gym 1h, groceries 30m >> no": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | remember that I prefer green tea >> what do you remember about me?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | remember that I prefer green tea >> what do I prefer to drink?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | hi": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | tell me a joke": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | what is a black hole?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | I'm tired": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | In one sentence, what is DNA?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | summarise my notes": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | Put two things on my list for me: email Priya about the slides, and call the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | add \"call the plumber\" to my to-dos >> Remove the to-do about the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | forget memory #2": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | remind me to call the bank tomorrow": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | what is 2 + 2 in binary?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | calculate my budget for the trip": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | 2026-11-03": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | 3-2": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | what is love": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | help me plan my day": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | who is the president?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | what can you tell me about mars?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | Suggest a snack and a drink for my afternoon break.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | what's the weather in Porto tomorrow?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "private-noweb | add 2 + 2 to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | remember that 2 + 2 = 4": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "private-noweb | save a note called sums: 2 + 2": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | help": {
+  "route": "code",
+  "kind": "help",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | exit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | quit": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | memory status": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | memory backup": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | memory backups": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | memory restore memory_backup_20260101-000000.db": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | memory reindex": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | clear history": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | /cloud Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | /backup Explain how rainbows form in one sentence.": {
+  "route": "cloud",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | remember that I prefer green tea": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | remember that my favourite city is Lisbon": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | who are you?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | what can you do?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | What is your name?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | What features do you support?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | what is 15% of 240?": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | calculate 12 * (3 + 4)": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | 2^10": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | 84 ÷ 12": {
+  "route": "calc",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add \"buy milk\" to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add a to-do called water the plants": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | show my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add \"buy milk\" to my to-dos >> complete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add \"buy milk\" to my to-dos >> delete #1": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 1
+ },
+ "hosted | add \"buy milk\" to my to-dos >> tick off buy milk": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add \"buy milk\" to my to-dos >> mark buy milk as done": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | save a note called ideas: try the new cafe": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | save a note called ideas: try the new cafe >> read note ideas": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | list my notes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | verify that the Moon has no air": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | verify": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | research the history of tea": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | look up the boiling point of water online": {
+  "route": "research",
+  "kind": "answer",
+  "model": [
+   "research"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | find articles about the history of tea and save them as a note": {
+  "route": "research",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | plan my day: gym 1h, groceries 30m": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | plan my day: gym, groceries": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | add \"write the report\" to my to-dos >> plan my day": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | plan my day: gym 1h, groceries 30m >> yes": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | plan my day: gym 1h, groceries 30m >> no": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | remember that I prefer green tea >> what do you remember about me?": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | remember that I prefer green tea >> what do I prefer to drink?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | hi": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | tell me a joke": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | what is a black hole?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | I'm tired": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | In one sentence, what is DNA?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | summarise my notes": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | Put two things on my list for me: email Priya about the slides, and call the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | add \"call the plumber\" to my to-dos >> Remove the to-do about the plumber.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | forget memory #2": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | remind me to call the bank tomorrow": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | what is 2 + 2 in binary?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | calculate my budget for the trip": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | 2026-11-03": {
+  "route": "code",
+  "kind": "command",
+  "model": [],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | 3-2": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | what is love": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | help me plan my day": {
+  "route": "plan",
+  "kind": "answer",
+  "model": [
+   "plan"
+  ],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | who is the president?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | what can you tell me about mars?": {
+  "route": "chat",
+  "kind": "answer",
+  "model": [
+   "chat"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | Suggest a snack and a drink for my afternoon break.": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | what's the weather in Porto tomorrow?": {
+  "route": "agent",
+  "kind": "answer",
+  "model": [
+   "ask"
+  ],
+  "handled_locally": false,
+  "confirmations": 0
+ },
+ "hosted | add 2 + 2 to my to-dos": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | remember that 2 + 2 = 4": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ },
+ "hosted | save a note called sums: 2 + 2": {
+  "route": "code",
+  "kind": "answer",
+  "model": [],
+  "handled_locally": true,
+  "confirmations": 0
+ }
+}

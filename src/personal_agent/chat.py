@@ -11,13 +11,15 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import cache
 from datetime import datetime
 from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
 from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
 from personal_agent.answer_checks import avoid_facts, check_answer
-from personal_agent.calculator import calculation_reply, parse_calculation
+from personal_agent.calculator import calculation_reply
+from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
     BACKUP_PREFIX,
@@ -103,21 +105,7 @@ from personal_agent.semantic import SemanticUnavailable
 from personal_agent.todo_commands import TodoRequest, flag_unbacked_claim, parse_todo_request, run_todo_request
 from personal_agent.todos import TodoStore
 
-HELP = """Type a question or a request and press Enter.
-Examples:  add "buy milk" to my to-dos   |   show my to-dos   |   complete #1
-           delete #1 (asks you first)    |   save a note called ideas: ...   |   read note ideas
-           remember that I prefer tea    |   what do you remember about me?  |   forget memory #2
-           what is 15% of 240?           |   calculate 12 * (3 + 4)          |   2^10
-Commands:  help                  show this message
-           memory status         where memory is stored and whether semantic search is on
-           memory backup         save a copy of memory_backup.db in workspace/backups
-           memory backups        list saved copies
-           memory restore NAME   restore a saved copy (asks you first; forgotten facts stay forgotten)
-           memory reindex        rebuild the semantic index from the backup
-           clear history         delete saved conversation history (asks you first)
-           /cloud MESSAGE        send one general, non-personal message to the cloud model (checked, and
-                                 asks you first; only that message is sent)
-           exit                  quit (also: quit, Ctrl+C)"""
+HELP = "Type a question or a request and press Enter.\n" + help_body(PRIVATE)  # capabilities.py
 
 CONFIRM_WORDS = {"y", "yes"}
 
@@ -945,13 +933,15 @@ class ChatSession:
         return Reply("answer", answer)
 
     def _handled_locally(self, message: str) -> bool:
-        """Whether this computer would answer it with its own commands or a route for the person's data."""
+        """Whether this computer would answer it with its own commands or a route for the person's data: help, the
+        exit words and this session's own commands, or any capability the registry marks as recognised by a matcher
+        (capabilities.gateway_matchers: remember-that, about, the calculator, to-dos, notes, verify, research and the
+        planner). The same decisions as before G1b (test_local_only_registry.py)."""
         command = " ".join(message.lower().split())
-        return bool(command == "help" or command in EXIT_WORDS or _match_command(command, message, self.commands)
-                    or parse_remember_that(message) or about_kind(message) or parse_todo_request(message, self.todos)
-                    or parse_note_request(message) or verification_request(message) or is_research_request(message)
-                    or is_planning_request(message) or parse_research_task(message)
-                    or parse_calculation(message) is not None)
+        if command == "help" or command in EXIT_WORDS or _match_command(command, message, self.commands):
+            return True
+        return any(matcher(message, self.todos) if takes_todos else matcher(message)
+                   for matcher, takes_todos in _gateway_matchers())
 
     def _private_context(self, message: str) -> PrivateContext:
         """What the stores hold, for the overlap check, read locally. If they cannot be read, the message counts
@@ -1058,6 +1048,18 @@ def _memory_commands(service: MemoryService, confirm) -> dict[str, Command]:
         "memory restore": restore,
         "memory reindex": lambda _arg: service.reindex().message,
     }
+
+
+@cache
+def _gateway_matchers() -> tuple[tuple[Callable, bool], ...]:
+    """The registry's local-only matcher functions, each once, in the registry's order, with whether it also needs
+    the to-do store (parse_todo_request)."""
+    seen, out = set(), []
+    for cap in gateway_matchers():
+        if cap.gateway_matcher not in seen:
+            seen.add(cap.gateway_matcher)
+            out.append((resolve(cap.gateway_matcher), "todos" in cap.gateway_args))
+    return tuple(out)
 
 
 def _save_exchange(service, session_id, request, answer, secrets, write) -> None:

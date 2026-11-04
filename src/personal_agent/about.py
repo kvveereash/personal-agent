@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from personal_agent.capabilities import ABOUT_LINES, CALCULATOR_ABOUT
 from personal_agent.config import CONTACT_ENV
 
 _IDENTITY = (r"(?:who|what) are you|who am i (?:talking|speaking) (?:to|with)|what is your name|"
@@ -62,9 +63,7 @@ def _remote_name(status: Status) -> str:
     return status.label or status.provider_name
 
 
-CALCULATOR = ("- **Calculator:** add, subtract, multiply, divide, powers and percentages (\"what is 15% of 240?\"), "
-              "worked out exactly by code and shown step by step, never by the model. Word problems still go to "
-              "the model.")
+CALCULATOR = CALCULATOR_ABOUT  # the line is in the capability registry
 
 
 def about_reply(kind: str, status: Status) -> str:
@@ -82,19 +81,10 @@ def about_reply(kind: str, status: Status) -> str:
         model = f"the local model ({status.model})"
     else:
         model = status.label or f"{status.provider_name} ({status.model})"
-    return "\n".join([
-        "I'm Personal Agent. Here is what I can do:",
-        f"- **Chat:** answer general questions with {model}, from its general knowledge. It can be wrong; "
-        "for facts you want checked, ask me to research them.",
-        "- **To-dos:** add, list, complete and delete to-dos. Deleting asks you to confirm first.",
-        "- **Notes:** create, read and list notes. An existing note is never overwritten, and notes can't be "
-        "edited or deleted from the chat.",
-        CALCULATOR,
-        _planning_line(status),
-        _memory_line(status),
-        _research_line(status),
-        CANNOT + " Type `help` for examples.",
-    ])
+    builders = {"_planning_line": _planning_line, "_memory_line": _memory_line, "_research_line": _research_line}
+    lines = [line.text.replace("{model}", model) if line.text is not None else builders[line.builder](status)
+             for line in ABOUT_LINES]  # the capability registry decides which lines, in which order
+    return "\n".join(["I'm Personal Agent. Here is what I can do:", *lines, CANNOT + " Type `help` for examples."])
 
 
 def _planning_line(status: Status) -> str:
