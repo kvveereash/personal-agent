@@ -129,6 +129,22 @@ These checks were added after the model benchmark (G0.6) caught real failures:
 What changed is shown in the "Checked by code" chip. Code-made answers (commands, the calculator) are never checked.
 The rules are deterministic, and no extra model is called.
 
+### Decision records and model profiles
+
+Each message writes one line to `workspace/logs/decisions.jsonl` saying how it was handled: the capability, the
+route, the model, tool names and counts, confirmations, the outcome, the check codes, the time and the reported
+tokens. It never records what was said. On the hosted app the file lives in the visitor's own folder.
+`PA_DECISIONS=off` turns recording off.
+
+What each model was measured to do is in `model_profiles.py`, built from the G0.6 benchmark evidence
+(`benchmarks/evidence/g06.json`). For example: Qwen 3.8 27B is restricted for harmful requests and saved health
+facts after its phishing and allergy failures, and GPT-OSS 120B is not allowed tools or memory, because they were
+never measured.
+
+The record's `selection` section notes which model the evidence would recommend, and why (`model_selection.py`).
+This is **advisory only**: it never changes which model answers, the defaults, privacy or the Cloud and Backup
+approvals, and nothing switches models on its own. See `docs/g1c-model-selection-plan.md`.
+
 ### To-dos and notes
 
 - `add "buy milk" to my to-dos`, `show my to-dos`, `complete #1`, `delete #1`.

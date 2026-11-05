@@ -19,6 +19,9 @@ CrewAI model object's own counters (agent, research crew), the remote stream's l
 budget's own note) and the cloud request's result. A stage that reported nothing is never estimated: "partial" or
 "not_reported" say so.
 
+G1c.2 adds an optional "selection" section: the advisory model recommendation (model_selection.py), computed after
+the reply from codes and configured model ids only. It never changes which model runs.
+
 Imports only the standard library and the data-only registry and failure kinds, so it has no side effect on import
 and no import cycle.
 """
@@ -37,8 +40,10 @@ from enum import StrEnum
 from functools import wraps
 from pathlib import Path
 
+from personal_agent import model_selection
 from personal_agent.capabilities import REGISTRY, Execution
 from personal_agent.failures import FailureKind
+from personal_agent.model_profiles import PROFILE_VERSION
 
 SCHEMA_VERSION = 1
 DECISIONS_FILE = Path("logs") / "decisions.jsonl"
@@ -128,8 +133,9 @@ _STAGE = re.compile(r"^[a-z_]{1,20}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")  # a provider or model name from configuration
 FIELDS = ("v", "id", "session", "at", "app", "entry", "capability", "capability_name", "step", "route",
           "execution", "reason", "model", "tools", "confirmation", "outcome", "failure", "checks", "latency_ms",
-          "tokens")
-GROUPS = ("model", "tools", "confirmation", "checks", "tokens")
+          "tokens", "selection")
+GROUPS = ("model", "tools", "confirmation", "checks", "tokens", "selection")
+MAX_SELECTION_MODELS = 8
 
 
 def causes(exc: BaseException):
@@ -344,6 +350,7 @@ class Recorder:
         self.in_tools = self.in_confirm = 0.0
         self.tokens = {"prompt": 0, "completion": 0, "calls": 0}
         self.stages_reported = self.stages_unreported = 0
+        self.selection_info: dict | None = None
 
     @_safe
     def capability(self, capability_id: str) -> None:
@@ -487,6 +494,19 @@ class Recorder:
             else:
                 self.stages_unreported += 1
 
+    def selection(self, available) -> None:
+        """G1c.2: the advisory model recommendation for this message, from codes and configured model ids only
+        (model_selection.select). A failure leaves "unavailable"; it never changes the reply or the model."""
+        try:
+            entry = "local" if self.entry == "chat" else self.entry
+            gateway = (self.reason_code,) if entry in ("cloud", "backup") and self.reason_code else ()
+            choice = model_selection.select(model_selection.SelectionInput(
+                capability_id=self.capability_id or "", app=self.app, entry=entry, gateway_codes=gateway,
+                current_model=(self.model_info or {}).get("model"), available=tuple(available)))
+            self.selection_info = choice.record()
+        except Exception:
+            self.selection_info = _status_only(Status.UNAVAILABLE)
+
     def _tokens(self) -> dict:
         if not self.model_info:
             return _status_only(Status.NOT_APPLICABLE)
@@ -592,6 +612,8 @@ class Recorder:
             "checks": {"status": measured, "codes": list(self.check_codes)} if self.checks_ran else not_applicable,
             "latency_ms": latency,
             "tokens": self._tokens(),
+            "selection": not_applicable if refused_early or capability is None
+            else (self.selection_info or unavailable),
         }
 
 
@@ -654,8 +676,36 @@ def _tokens_parts(value: dict) -> dict:
     return out
 
 
+def _selection_parts(value: dict) -> dict:
+    """G1c.2: only the policy and profile versions this code knows, configured model ids, and the selector's own
+    reason and exclusion codes."""
+    def model(v):
+        return v if isinstance(v, str) and _NAME.match(v) else None
+
+    def models(v):
+        return list(dict.fromkeys(x for x in v if model(x)))[:MAX_SELECTION_MODELS] if isinstance(v, list) else []
+
+    reasons = value.get("reasons")
+    exclusions = value.get("exclusions")
+    return {
+        "policy": value["policy"] if value.get("policy") == model_selection.POLICY_VERSION else None,
+        "profile": value["profile"] if value.get("profile") == PROFILE_VERSION else None,
+        "candidates": models(value.get("candidates")),
+        "eligible": models(value.get("eligible")),
+        "recommended": model(value.get("recommended")),
+        "current": model(value.get("current")),
+        "differs": value.get("differs") is True,
+        "suggestion_made": value.get("suggestion_made") is True,
+        "reasons": list(dict.fromkeys(c for c in reasons if c in model_selection.REASONS))
+        if isinstance(reasons, list) else [],
+        "exclusions": {m: [c for c in codes if c in model_selection.EXCLUSIONS]
+                       for m, codes in list(exclusions.items())[:MAX_SELECTION_MODELS]
+                       if model(m) and isinstance(codes, list)} if isinstance(exclusions, dict) else {},
+    }
+
+
 _GROUP_PARTS = {"model": _model_parts, "tools": _tools_parts, "confirmation": _confirmation_parts,
-                "checks": _checks_parts, "tokens": _tokens_parts}
+                "checks": _checks_parts, "tokens": _tokens_parts, "selection": _selection_parts}
 
 
 def _valid_latency(value) -> dict | None:

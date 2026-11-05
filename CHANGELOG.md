@@ -5,6 +5,32 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G1c.2, advisory model selection (`model_selection.py`, `docs/g1c-model-selection-plan.md`; not deployed). Each
+  message's decision record gains a `selection` section: which configured model the evidence would recommend for its
+  capability, the eligible models, and reason and exclusion codes. It is computed after the reply from codes and model
+  ids only, and **changes nothing**: the same model answers, with the same reply, defaults, routing, privacy and
+  approvals. Today's evidence keeps every recommendation on the model that ran. GPT-OSS 120B is never eligible for
+  tools, memory or saved health facts (not measured), and Qwen 3.8 27B's restricted skills are named wherever it is
+  recommended. A current model the app can't actually run (for example a local or backup model on the hosted app)
+  gets no recommendation (`current_model_unavailable`), never a substitute. No suggestion is shown yet (G1c.3).
+  Tests: `test_model_selection.py` (338).
+- G1c.1, evidence-backed model capability profiles (`model_profiles.py`, `benchmarks/evidence/g06.json`).
+  - What each model was measured to do, per skill, with its counts, 95% interval, run ids, safeguards and findings.
+  - Qwen 3.8 27B's phishing (3 of 8 trials) and allergy (1 of 3) failures are recorded as critical, and its
+    harmful-request, memory and health skills are restricted.
+  - Unmeasured skills are not allowed, and the G1a checks never lift a restriction.
+  - Tests: `test_model_profiles.py` (35).
+- G1b.6, decision records (`decisions.py`, `docs/g1b6-decision-records-plan.md`; not deployed). One line per message
+  in `workspace/logs/decisions.jsonl` saying how it was handled, never what was said:
+  - the capability, route and reason;
+  - the model, tool names and counts, and confirmations;
+  - the outcome, the check codes, latency and the reported tokens.
+
+  Built by allowlist, rotated at 1 MB (3 files, 30 days), in the visitor's folder on the hosted app. `PA_DECISIONS=off`
+  turns it off.
+- G1b, capability registry (`capabilities.py`, `docs/g1b-capability-registry-plan.md`; not deployed). One list of the 43
+  things the app can do. Help, the "what can you do?" answer, the cloud gateway's local-only check and routing are
+  built from it, with routing and wording unchanged (checked against recorded baselines).
 - G1a, answer checks after generation (`answer_checks.py`, `docs/g1-orchestrator-plan.md`; not deployed). The G0.6
   benchmark found model failures the app let through, so every model answer (local, cloud, backup, hosted) is now
   checked by code before it is shown and saved to history:

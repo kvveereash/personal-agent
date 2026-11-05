@@ -23,6 +23,7 @@ from personal_agent.cloud_gateway import personal_data
 from personal_agent.cloud_gateway import BACKUP_OFF_REPLY, OFF_REPLY
 from personal_agent.config import CONTACT_ENV
 from personal_agent.demo.config import (
+    DEMO_BACKUP_MODEL,
     DEMO_MODEL_NAME,
     HOSTED_RESEARCH_MAX_ITER,
     WEB_CONTACT_ENV,
@@ -155,6 +156,11 @@ class DemoChatSession(ChatSession):
             return super().reply(request, before_model, on_text)  # one try per call: agent.one_try_per_call
         finally:
             self.concurrency.release()
+
+    def _available_models(self) -> tuple[tuple[str, str], ...]:
+        """G1c.2: the hosted app runs its own model only. Its budget's backup model is listed so the record shows it
+        was never a choice here; there is no local model."""
+        return (("hosted", self.provider.model), ("hosted_backup", DEMO_BACKUP_MODEL))
 
     def help_text(self) -> str:
         """The hosted help with this session's limits, and a note when web search cannot run on this server."""

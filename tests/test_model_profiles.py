@@ -173,12 +173,16 @@ def test_every_configured_model_has_a_profile_naming_its_provider(monkeypatch):
     assert {r for p in PROFILES.values() for r in p.current_roles} == {role for _, role in roles}
 
 
-def test_the_app_does_not_read_the_profiles_yet():
-    """G1c.1 changes no behaviour: nothing in the app imports the profiles (G1c.2 will, advisory only)."""
+def test_only_the_advisory_selector_and_the_records_read_the_profiles():
+    """G1c.1 changed no behaviour, and G1c.2 keeps it advisory: only model_selection.py (the advisory selector) and
+    decisions.py (which records its recommendation) import the profiles or the selector. Routing, the model calls and
+    the providers never do (test_model_selection.py checks the reply and model are unchanged)."""
     src = ROOT / "src" / "personal_agent"
-    for path in src.rglob("*.py"):
-        if path.name != "model_profiles.py":
-            assert "model_profiles" not in path.read_text(encoding="utf-8"), path
+    readers = {path.name for path in src.rglob("*.py") if path.name not in ("model_profiles.py", "model_selection.py")
+               and ("model_profiles" in path.read_text(encoding="utf-8")
+                    or "model_selection" in path.read_text(encoding="utf-8"))}
+    assert readers == {"decisions.py"}, readers
+    assert "model_profiles" in (src / "model_selection.py").read_text(encoding="utf-8")
 
 
 def test_importing_the_profiles_reads_no_file():

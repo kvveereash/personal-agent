@@ -546,6 +546,7 @@ class ChatSession:
             self._recorder, self._decision_before = None, None
             if recorder is not None:
                 try:
+                    recorder.selection(self._available_models())  # G1c.2: advisory, after the reply is final
                     recorder.timings(self._timings)
                     self.decisions.write(recorder.finish(self._route, result.kind if result is not None else None))
                 except Exception:
@@ -590,6 +591,19 @@ class ChatSession:
                 pass
             return answer
         return recorded_confirm
+
+    def _available_models(self) -> tuple[tuple[str, str], ...]:
+        """The models this session can reach, by role, for the advisory model selection (G1c.2): its own provider,
+        and the Cloud and Backup models the person may choose for a message. Never raises."""
+        try:
+            models = [("local" if self.provider.is_local else "session", self.provider.model)]
+            if self.cloud is not None:
+                models.append(("cloud", self.cloud.model))
+            if self.backup is not None:
+                models.append(("backup", self.backup.model))
+            return tuple(models)
+        except Exception:
+            return ()
 
     def _tool_watch(self, name: str):
         """For a tool the model runs (tools._Tool.on_run): a context manager, or None with no record open."""
