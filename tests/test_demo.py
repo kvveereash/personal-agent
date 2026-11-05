@@ -211,7 +211,9 @@ def test_agent_requests_use_the_demo_key_and_the_output_limit(env):
     assert request["api_key"] == DEMO_KEY and request["api_key"] != DEV_KEY
     assert request["max_tokens"] == 600 and request["model"] == "groq/qwen/qwen3.8-27b"
     sent_tools = {t["function"]["name"] for t in request["tools"]}
-    assert TODO_AND_NOTE_TOOLS <= sent_tools <= HOSTED_TOOLS  # the visitor's own data tools, nothing beyond the allowlist
+    assert sent_tools <= HOSTED_TOOLS  # nothing beyond the allowlist
+    # G0.3c: no group named, about the person, a sign of the day: read-only lookup and the web tools, not all 14
+    assert sent_tools == {"list_todos", "list_notes", "list_memories"} | WEB_TOOL_NAMES
     s.close()
 
 

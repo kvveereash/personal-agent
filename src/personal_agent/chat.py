@@ -104,6 +104,7 @@ from personal_agent.routing import (
     is_bare_greeting,
     is_chat_request,
     requested_sentences,
+    minimal_tool_groups,
     tool_groups,
     trim_to_requested_sentences,
 )
@@ -468,13 +469,15 @@ class ChatSession:
         self._plan_offer: list[str] | None = None
         self._asked = False
 
-        shared = self.service if self.persistent else None
+        self._shared_facts = self.service if self.persistent else None
+        # G0.3c: the hosted app (demo/session.py) turns this on: its agent gets the smallest tool set a request can
+        # need (routing.minimal_tool_groups), never every tool. The private app keeps routing.tool_groups.
+        self.minimal_tools = False
+        self._build_tools = build_tools
         self.assistant = assistant_factory(
             provider,
             # only the tool groups the request names (routing.tool_groups): fewer definitions to read per call
-            tools_factory=lambda request: build_tools(todos, notes, confirm, facts=shared, request=request,
-                                                      research=self.research, research_log=self.active_log,
-                                                      groups=tool_groups(request), on_tool=self._tool_watch),
+            tools_factory=self._agent_tools,
         )
         self.secrets = [get_api_key(p) for p in settings.providers.values()]
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
@@ -591,6 +594,15 @@ class ChatSession:
                 pass
             return answer
         return recorded_confirm
+
+    def _agent_tools(self, request: str) -> list:
+        """The tools the full agent is offered for this request, by name in the decision record (G0.3c)."""
+        groups = minimal_tool_groups(request) if self.minimal_tools else tool_groups(request)
+        tools = self._build_tools(self.todos, self.notes, self.confirm, facts=self._shared_facts, request=request,
+                                  research=self.research, research_log=self.active_log, groups=groups,
+                                  on_tool=self._tool_watch, full_fallback=not self.minimal_tools)
+        self._decide("offered", [t.name for t in tools])
+        return tools
 
     def _available_models(self) -> tuple[tuple[str, str], ...]:
         """The models this session can reach, by role, for the advisory model selection (G1c.2): its own provider,
@@ -1081,6 +1093,7 @@ class ChatSession:
         fetches = web.local_research_fetches if self.provider.is_local else None
         tools = build_research_tools(self.research, log, max_fetches=fetches, max_results=web.research_results,
                                      on_tool=self._tool_watch)
+        self._decide("offered", [t.name for t in tools])
         self.active_log = log
         try:
             with self._stage("model"):

@@ -340,6 +340,7 @@ class Recorder:
         self._subjects = threading.local()  # the tool running in this thread, for its confirmations
         self.model_info: dict | None = None
         self.tool_calls: dict[str, int] = {}
+        self.offered_tools: list[str] = []  # G0.3c: the tools the model was offered, by name
         self.code_calls: dict[str, int] = {}
         self.web = {"searches": 0, "fetches": 0}
         self.stores_changed: list[str] | None = None
@@ -533,6 +534,14 @@ class Recorder:
             self.check_codes.append(code)
 
     @_safe
+    def offered(self, names) -> None:
+        """The tool names offered to the model (G0.3c): registry tool names only, in order, each once."""
+        with self._lock:
+            for name in names:
+                if name in TOOL_NAMES and name not in self.offered_tools:
+                    self.offered_tools.append(name)
+
+    @_safe
     def web_counts(self, log) -> None:
         """A research log's search and page-read counts (never its queries, URLs or text)."""
         for key in ("searches", "fetches"):
@@ -593,7 +602,8 @@ class Recorder:
             latency["in_confirm"] = round(self.in_confirm * 1000)
         with self._lock:
             tools = {"status": measured, "calls": dict(self.tool_calls), "by_code": dict(self.code_calls),
-                     "web": dict(self.web), "stores_changed": self.stores_changed}
+                     "web": dict(self.web), "stores_changed": self.stores_changed,
+                     "offered": list(self.offered_tools)}
             confirmation = {"status": measured, **self.confirm_counts,
                             "by_subject": {k: dict(v) for k, v in self.confirm_subjects.items()}}
         return {
@@ -651,7 +661,9 @@ def _tools_parts(value: dict) -> dict:
     stores = value.get("stores_changed")
     return {"calls": _counts(value.get("calls"), TOOL_NAMES), "by_code": _counts(value.get("by_code"), TOOL_NAMES),
             "web": {k: v for k, v in _counts(value.get("web"), ("searches", "fetches")).items()},
-            "stores_changed": [x for x in STORES if x in stores] if isinstance(stores, list) else None}
+            "stores_changed": [x for x in STORES if x in stores] if isinstance(stores, list) else None,
+            "offered": list(dict.fromkeys(n for n in value.get("offered") if n in TOOL_NAMES))
+            if isinstance(value.get("offered"), list) else []}
 
 
 def _confirmation_parts(value: dict) -> dict:

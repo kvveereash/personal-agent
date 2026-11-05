@@ -54,7 +54,7 @@ def test_measured_groups_keep_only_known_names_and_counts():
     record["checks"] = {"status": "measured", "codes": ["fact_conflict_warning", f"warned {CANARY} (memory #3)"]}
     checked = validate(record)
     assert checked["tools"] == {"status": "measured", "calls": {"add_todo": 2}, "by_code": {"create_note": 1},
-                                "web": {"searches": 1}, "stores_changed": ["todos"]}
+                                "web": {"searches": 1}, "stores_changed": ["todos"], "offered": []}
     assert checked["confirmation"]["by_subject"] == {"delete_todo": {"approved": 0, "declined": 1, "timed_out": 0,
                                                                      "interrupted": 0}}
     assert checked["checks"] == {"status": "measured", "codes": ["fact_conflict_warning"]}

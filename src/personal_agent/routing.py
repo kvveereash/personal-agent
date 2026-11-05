@@ -191,6 +191,40 @@ def tool_groups(request: str) -> frozenset[str] | None:
     return frozenset(groups)
 
 
+# G0.3c, the hosted app: one agent turn must fit Groq's shared per-minute budget (G0.3b admission), and the 14 tool
+# definitions alone made every turn that named no group too large to ever fit (staging, 2026-11-05). So the hosted
+# agent gets the smallest set the request can need, never every tool. "lookup" is a read-only look at the person's
+# own data: list_todos, list_notes and list_memories.
+LOOKUP = "lookup"
+_UNNAMED_ACTION = re.compile(
+    r"\b(?:add|put|delete|remove|complete|tick|cross|mark|save|update|change|edit|create|clear|cancel)\b"
+    r"|\bwrite\s+down\b",
+    re.IGNORECASE)
+_ABOUT_THE_PERSON = re.compile(r"\b(?:i|i'm|im|i've|i'd|i'll|me|my|mine|myself|we|we're|our|ours|us)\b", re.IGNORECASE)
+
+
+def minimal_tool_groups(request: str) -> frozenset[str]:
+    """G0.3c: the tool groups a hosted full-agent request needs, and never every tool. Code only, no model.
+    - A request that names a group gets that group (and the web tools alongside a sign of research, current or
+      online information, or of finding something), as tool_groups does, but never the full set.
+    - One that names none gets: the web tools for a research or current-information sign; the to-do and note tools
+      (with their confirmations) for an action on data it does not name ("add eggs", "delete that"); read-only
+      lookup when it is about the person ("what's still open for me today?"); and no tools for a general question.
+    A tool it leaves out is one the request gave no sign of needing: the model can say so, and the claim checks
+    mark any action it says it did without a tool."""
+    text = request or ""
+    named = {name for name, signs in _GROUP_SIGNS.items() if signs.search(text)}
+    web = bool(_WEB_SIGNS.search(text) or _RESEARCH_SIGNS.search(text) or _SEEK.search(text))
+    if named:
+        return frozenset(named | ({"web"} if web else set()))
+    groups = {"web"} if web else set()
+    if _UNNAMED_ACTION.search(text):
+        groups |= {"todos", "notes"}
+    elif _ABOUT_THE_PERSON.search(text) or _SEEK.search(text):
+        groups.add(LOOKUP)
+    return frozenset(groups)
+
+
 def is_chat_request(request: str) -> bool:
     """True only for one short line with no sign of tools, personal details or current information,
     or for a plain statement about how the user is (is_feeling_statement)."""

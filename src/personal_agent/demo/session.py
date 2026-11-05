@@ -107,6 +107,9 @@ class DemoChatSession(ChatSession):
         self.coverage_notes = True  # one page per research request: answers say what they rest on
         self.research_needs_search = True  # search off: research says so, as the help promises, with no Groq call
         self.hosted = True  # failure messages in a visitor's words: no provider name, no key name, no .env
+        # G0.3c: the agent gets the smallest tool set a request can need, never all 14, so a turn can fit the shared
+        # per-minute budget (G0.3b admission refused every turn that named no tool group)
+        self.minimal_tools = True
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False, backup: bool = False) -> Reply:

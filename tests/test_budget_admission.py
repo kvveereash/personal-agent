@@ -184,6 +184,7 @@ def test_a_hosted_turn_too_large_for_the_budget_sends_and_does_nothing(env, tmp_
                                        admission=True))
     s = make(env)
     before = [t.title for t in s.todos.list(include_done=True)]
+    s.minimal_tools = False  # pinned to every tool: G0.3c now gives this request 5, which fit (test_tool_selection.py)
     result = s.reply("I wonder what is still open for me today?")  # the agent with all 14 tools
     assert result.kind == "error" and result.text.startswith("That request is too large")
     assert env["sent"] == [] and window.used() == 0  # nothing reached Groq

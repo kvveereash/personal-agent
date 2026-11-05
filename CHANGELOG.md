@@ -5,6 +5,23 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.3c, task-specific tool selection on the hosted app (`routing.minimal_tool_groups`, `docs/g0.3-token-budget.md`;
+  not deployed).
+  - **The problem:** on staging, every agent request that named no to-dos, notes or memory got all 14 tool
+    definitions and was refused by the G0.3b budget admission before anything was sent. That included "I wonder
+    what is still open for me today?" and a snack question.
+  - **The change:** the hosted agent now gets the smallest set the request can need, chosen by code:
+    - a named group's tools, with the web tools only for a research or current-information sign;
+    - the to-do and note tools for an action on unnamed data;
+    - read-only lookup (`list_todos`, `list_notes`, `list_memories`) for a question about the person;
+    - no tools for a general question.
+  - **The effect (offline estimates):** those requests drop from 7,426–7,508 estimated tokens (refused) to
+    3,974–5,054 (admitted) against the 5,800 window.
+  - **Unchanged:** the window, `budget.py`, routing, every tool's schema and confirmation, the answer checks, and
+    the private app. A request that needs every group is still refused, and a refusal is never retried with fewer
+    tools.
+  - The decision record lists the tools offered (`tools.offered`).
+  - Tests: `test_tool_selection.py` (37).
 - G1c.2, advisory model selection (`model_selection.py`, `docs/g1c-model-selection-plan.md`; not deployed). Each
   message's decision record gains a `selection` section: which configured model the evidence would recommend for its
   capability, the eligible models, and reason and exclusion codes. It is computed after the reply from codes and model

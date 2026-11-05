@@ -460,6 +460,7 @@ def build_tools(
     research_log=None,
     groups: frozenset[str] | None = None,
     on_tool: Callable[[str], Any] | None = None,
+    full_fallback: bool = True,
 ) -> list[BaseTool]:
     """Fresh tool instances for one request (CrewAI keeps per-instance usage counters).
 
@@ -469,6 +470,9 @@ def build_tools(
     `groups` (routing.tool_groups) keeps only those groups' tools; None, or groups that
     leave no tool at all, keep every tool. on_tool: told each tool run's name, for the decision record
     (_Tool.on_run); None changes nothing.
+    G0.3c: "lookup" is the read-only look at the person's data (list_todos, list_notes, list_memories), and with
+    full_fallback=False (the hosted app) the groups are exactly what is offered: an empty set means no tools, and
+    groups that leave no tool never fall back to every tool.
     """
     def wanted(group: str) -> bool:
         return groups is None or group in groups
@@ -495,8 +499,14 @@ def build_tools(
             UpdateMemoryTool(store=facts, confirm=confirm),
             ForgetMemoryTool(store=facts, confirm=confirm),
         ]
+    if groups is not None and "lookup" in groups:  # read-only: list what there is, change nothing
+        have = {t.name for t in tools}
+        lookup = [ListTodosTool(store=todos), ListNotesTool(store=notes)]
+        if facts is not None:
+            lookup.append(ListMemoriesTool(store=facts, log=research_log))
+        tools += [t for t in lookup if t.name not in have]
     if research is not None and research_log is not None and wanted("web"):
         tools += build_research_tools(research, research_log)
-    if not tools and groups is not None:  # e.g. memory alone, with no memory service: the full set as before
+    if not tools and groups is not None and full_fallback:  # e.g. memory alone, with no memory service: the full set
         return build_tools(todos, notes, confirm, facts, request, research, research_log, on_tool=on_tool)
     return _watched(tools, on_tool)

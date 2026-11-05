@@ -284,6 +284,10 @@ Limits and privacy boundaries:
 - **Limits**: messages per session, per day and at the same time, a length limit, a personal-data check, and a
   per-minute model token budget shared by all visitors ([docs/g0.3-token-budget.md](docs/g0.3-token-budget.md));
   refused when the limits cannot be checked. The daily limit and the token budget are not durable on that host.
+- **Smaller agent requests**: the demo's agent gets only the tools a request can need, chosen by code: to-do
+  tools for a to-do request, read-only lookup for a question about you, the web tools for research, and none for a
+  general question. It never gets all 14 at once unless the request names every kind of data. So a turn fits the
+  per-minute budget. Every tool keeps its confirmation. The private app is unchanged.
 
 See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
 [docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.
