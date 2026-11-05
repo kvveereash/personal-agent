@@ -288,6 +288,11 @@ Limits and privacy boundaries:
   tools for a to-do request, read-only lookup for a question about you, the web tools for research, and none for a
   general question. It never gets all 14 at once unless the request names every kind of data. So a turn fits the
   per-minute budget. Every tool keeps its confirmation. The private app is unchanged.
+- **Bounded conversation context**: the demo's agent gets the saved facts that match the request first, then the
+  newest whole exchanges that fit the turn's room under the per-minute budget (at most 2,000 characters), so a long
+  session keeps fitting. Your request is always sent in full, nothing is summarised, and your stored history is
+  kept whole. A follow-up such as "delete the second one" is refused, with nothing sent, if the exchange it refers
+  to cannot be sent. The private app is unchanged.
 
 See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
 [docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.

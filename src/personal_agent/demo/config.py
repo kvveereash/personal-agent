@@ -43,12 +43,17 @@ class DemoLimits:
     sandbox_ttl_s: int = 2 * 60 * 60  # a visitor's copy is deleted after this long
     # Model tokens per minute across all visitors (budget.py), below Groq's 8,000 for Qwen on the free plan.
     tokens_per_minute: int = 5_800
+    # G0.3d: the agent's context, at most (bounded_context.py): the formatted earlier exchanges, and the saved facts
+    # that match the request, kept apart. Each turn also sends only what its room under tokens_per_minute allows.
+    history_context_chars: int = 2_000
+    facts_context_chars: int = 600
 
 
 # Upper bounds a misconfigured secret cannot exceed (a typo must not lift a limit).
 _CEILINGS = {"max_messages_per_session": 200, "max_input_chars": 4000, "max_output_tokens": 2000,
              "daily_budget": 5000, "max_concurrent": 8, "sandbox_ttl_s": 24 * 60 * 60,
-             "tokens_per_minute": 7_500}  # never at Groq's own 8,000: the estimate needs room
+             "tokens_per_minute": 7_500,  # never at Groq's own 8,000: the estimate needs room
+             "history_context_chars": 6_000, "facts_context_chars": 3_000}
 
 
 def load_limits(env: Mapping[str, str] | None = None) -> DemoLimits:

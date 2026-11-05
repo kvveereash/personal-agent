@@ -5,6 +5,24 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.3d, bounded conversation context on the hosted app (`bounded_context.py`, `docs/g0.3-token-budget.md`; not
+  deployed).
+  - **The problem:** on staging, "add eggs" fitted in a fresh session and was refused as "too large" as a sixth
+    message. Up to 3,000 characters of history and facts went into the agent's prompt, and the G0.3b hold counts
+    the prompt twice.
+  - **The change:** code chooses the context for each hosted agent turn, with no model call. Matching saved facts
+    come first, in their own allowance (600 characters). Then the newest whole exchanges, within 2,000 characters
+    and the room the turn has left under the budget, worked out from the selected tools' exact size. The request is
+    always sent in full and stored history is never changed. A follow-up whose exchange cannot be sent is refused
+    before anything is sent. Both allowances are `PA_DEMO_*` limits.
+  - **The effect (offline estimates):** a sixth "add eggs" drops from 6,682 estimated tokens (refused) to 5,594
+    (admitted) against the 5,800 window, and every measured long-session request now fits.
+  - **Unchanged:** the window, `budget.py` and its admission, tool selection, confirmations, the private app, the
+    chat and research routes. Nothing is retried with less history.
+  - The decision record gains a `context` section (counts and the estimate, never text).
+  - Fixed: "Delete the printer paper item" no longer gets the "no web search was made" note. `asks_for_sources`
+    no longer reads an ordinary singular ("printer paper", "annual review") as a request for sources.
+  - Tests: `test_bounded_context.py` (54).
 - G0.3c, task-specific tool selection on the hosted app (`routing.minimal_tool_groups`, `docs/g0.3-token-budget.md`;
   not deployed).
   - **The problem:** on staging, every agent request that named no to-dos, notes or memory got all 14 tool

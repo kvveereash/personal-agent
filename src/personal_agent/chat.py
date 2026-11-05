@@ -20,7 +20,7 @@ from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_
 from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
-from personal_agent import decisions
+from personal_agent import bounded_context, decisions
 from personal_agent.decisions import DECISIONS_FILE, NOTE_ACTIONS, DecisionLog, Recorder
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
@@ -473,6 +473,9 @@ class ChatSession:
         # G0.3c: the hosted app (demo/session.py) turns this on: its agent gets the smallest tool set a request can
         # need (routing.minimal_tool_groups), never every tool. The private app keeps routing.tool_groups.
         self.minimal_tools = False
+        # G0.3d: the hosted app sets a bounded_context.Allowance: its agent's history and saved facts are sized to
+        # what the turn can afford under the shared token budget. None (the private app): fit_context as before.
+        self.context_allowance: bounded_context.Allowance | None = None
         self._build_tools = build_tools
         self.assistant = assistant_factory(
             provider,
@@ -705,6 +708,43 @@ class ChatSession:
                     self.write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
         return context
 
+    def _bounded_context(self, request: str) -> MemoryContext:
+        """The hosted agent's context (G0.3d, bounded_context.py): the same recent turns and matching facts as
+        _context reads, cut at whole exchanges to fit the configured allowance and this turn's room under the token
+        budget, with the tools this request is offered. Counts go to the decision record, never text. Raises the
+        budget's "too large" refusal, before anything is sent, when the message refers back and not even the newest
+        exchange fits. Stored history is only read."""
+        if self.service is None:
+            return MemoryContext()
+        with self._stage("context"):
+            recent, found = [], []
+            try:
+                recent = self.service.recent_turns(self.mem.history_turns,
+                                                   session_id=None if self.persistent else self.session_id)
+                found = self.service.search(request, self.mem.max_facts) if self.persistent else []
+            except (sqlite3.Error, MemoryStoreError) as exc:  # answer without memory rather than fail
+                self.write(f"warning> Memory lookup skipped: {type(exc).__name__}.")
+            bounded = bounded_context.bound(request, recent, found, self._tool_schema_chars(request),
+                                            self.context_allowance)
+        self._context_facts = list(bounded.context.facts)
+        self._decide("context", bounded.record())
+        if bounded.refused:
+            raise bounded_context.refusal()
+        return bounded.context
+
+    def _tool_schema_chars(self, request: str) -> int:
+        """The size of the tool definitions the agent will be offered for this request: the same groups and builder
+        as _agent_tools, built here only to be measured (a refusing confirm, no watcher, nothing recorded)."""
+        try:
+            groups = minimal_tool_groups(request) if self.minimal_tools else tool_groups(request)
+            log = RequestLog(request=request) if self.research is not None else None
+            tools = self._build_tools(self.todos, self.notes, lambda _question: False, facts=self._shared_facts,
+                                      request=request, research=self.research, research_log=log, groups=groups,
+                                      full_fallback=not self.minimal_tools)
+            return bounded_context.tool_schema_chars(tools)
+        except Exception:  # unmeasurable: assume every tool, so less history is sent (admission still decides)
+            return bounded_context.FALLBACK_TOOL_CHARS
+
     def ask(self, request: str, on_text: Callable[[str], None] | None = None) -> str:
         """One request, routed (see _ask), with one line of stage timings written to TIMINGS_FILE."""
         self._timings, self._route, self._corrections = {}, "code", []
@@ -913,7 +953,10 @@ class ChatSession:
     def _route_agent(self, request, on_text, offer):
         """The fallback: the full agent with the tool groups the request names. Takes every request."""
         research = self.research
-        context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
+        if self.context_allowance is None:
+            context = self._context(request, self.mem.history_turns, self.mem.max_context_chars)
+        else:  # the hosted app (G0.3d): refused here, before anything is sent, when a follow-up's exchange won't fit
+            context = self._bounded_context(request)
         self.active_log = research.new_request(request) if research is not None else None
         if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
             self.active_log.user_texts.append(context.memory_context)  # the user's saved facts, not web text

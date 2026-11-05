@@ -93,7 +93,15 @@ _RESEARCH_LEAD = re.compile(
     r"search\s+(?:the\s+)?(?:web|internet|online)\s+(?:for\s+)?|look\s+up|find\s+online|browse\s+(?:the\s+)?web\s+for|"
     r"verify|fact-?check|double-?check)\s*(?:that\s+|whether\s+|if\s+)?", re.IGNORECASE)
 _ONLINE = re.compile(r"\s+(?:online|on\s+the\s+web|on\s+the\s+internet)\b", re.IGNORECASE)
-_SOURCE_WORDS = re.compile(rf"\b{_SOURCES}\b", re.IGNORECASE)
+# What asks_for_sources reads as a request for sources: a plural ("sources", "papers", "reviews"), research papers,
+# evidence, or a singular that names a topic after a/an/any ("a paper on sleep", "an article about tea"). A singular
+# on its own is an ordinary noun: "Delete the printer paper item" got the "no web search was made" note on staging
+# (2026-11-05), as would "my annual review" or "source code".
+_SOURCE_WORDS = re.compile(
+    r"\b(?:articles|sources|references|citations|reviews|studies|papers|research\s+papers?|evidence)\b"
+    r"|\b(?:a|an|any|one)\s+(?:\w+\s+){0,2}?(?:article|source|reference|citation|review|study|paper)\s+"
+    r"(?:on|about|of|for|regarding|into)\s+\S",
+    re.IGNORECASE)
 
 
 def research_query(request: str) -> str | None:

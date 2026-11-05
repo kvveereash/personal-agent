@@ -16,6 +16,7 @@ from collections.abc import Callable
 import re
 from pathlib import Path
 
+from personal_agent import bounded_context
 from personal_agent.agent import CHAT_SYSTEM_PROMPT
 from personal_agent.capabilities import HOSTED, help_body
 from personal_agent.chat import ChatSession, Reply
@@ -110,6 +111,11 @@ class DemoChatSession(ChatSession):
         # G0.3c: the agent gets the smallest tool set a request can need, never all 14, so a turn can fit the shared
         # per-minute budget (G0.3b admission refused every turn that named no tool group)
         self.minimal_tools = True
+        # G0.3d: the agent's history and saved facts are sized to what the turn can afford under the same budget, cut
+        # at whole exchanges; stored history is untouched (bounded_context.py)
+        self.context_allowance = bounded_context.Allowance(
+            history_chars=limits.history_context_chars, facts_chars=limits.facts_context_chars,
+            tokens_per_minute=limits.tokens_per_minute, output_tokens=limits.max_output_tokens)
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
               on_text: Callable[[str], None] | None = None, cloud: bool = False, backup: bool = False) -> Reply:

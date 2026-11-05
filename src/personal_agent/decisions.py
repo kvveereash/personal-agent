@@ -22,6 +22,10 @@ budget's own note) and the cloud request's result. A stage that reported nothing
 G1c.2 adds an optional "selection" section: the advisory model recommendation (model_selection.py), computed after
 the reply from codes and configured model ids only. It never changes which model runs.
 
+G0.3d adds a "context" section on the hosted app's agent route: how many recent exchanges and matching saved facts
+were read and how many were sent (bounded_context.py), the turn's token estimate as budget.py works it out, and
+whether the message was refused because the exchange it refers back to could not be sent. Counts only, never text.
+
 Imports only the standard library and the data-only registry and failure kinds, so it has no side effect on import
 and no import cycle.
 """
@@ -133,8 +137,8 @@ _STAGE = re.compile(r"^[a-z_]{1,20}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")  # a provider or model name from configuration
 FIELDS = ("v", "id", "session", "at", "app", "entry", "capability", "capability_name", "step", "route",
           "execution", "reason", "model", "tools", "confirmation", "outcome", "failure", "checks", "latency_ms",
-          "tokens", "selection")
-GROUPS = ("model", "tools", "confirmation", "checks", "tokens", "selection")
+          "tokens", "selection", "context")
+GROUPS = ("model", "tools", "confirmation", "checks", "tokens", "selection", "context")
 MAX_SELECTION_MODELS = 8
 
 
@@ -352,6 +356,7 @@ class Recorder:
         self.tokens = {"prompt": 0, "completion": 0, "calls": 0}
         self.stages_reported = self.stages_unreported = 0
         self.selection_info: dict | None = None
+        self.context_info: dict | None = None  # G0.3d: the hosted agent's bounded context, as counts
 
     @_safe
     def capability(self, capability_id: str) -> None:
@@ -508,6 +513,13 @@ class Recorder:
         except Exception:
             self.selection_info = _status_only(Status.UNAVAILABLE)
 
+    @_safe
+    def context(self, counts: dict) -> None:
+        """G0.3d: the hosted agent's context as bounded_context.Bounded.record() gives it: counts, an estimate and a
+        flag. Anything else is dropped by validate()."""
+        if isinstance(counts, dict):
+            self.context_info = dict(counts)
+
     def _tokens(self) -> dict:
         if not self.model_info:
             return _status_only(Status.NOT_APPLICABLE)
@@ -624,6 +636,7 @@ class Recorder:
             "tokens": self._tokens(),
             "selection": not_applicable if refused_early or capability is None
             else (self.selection_info or unavailable),
+            "context": {"status": measured, **self.context_info} if self.context_info is not None else not_applicable,
         }
 
 
@@ -716,8 +729,18 @@ def _selection_parts(value: dict) -> dict:
     }
 
 
+def _context_parts(value: dict) -> dict:
+    """G0.3d: whole, bounded counts and the refused flag; nothing else (no text, no lengths of it)."""
+    out = {k: value[k] if _count(value.get(k)) else 0
+           for k in ("turns_available", "turns_included", "facts_available", "facts_included")}
+    out["estimated_tokens"] = value["estimated_tokens"] if _whole(value.get("estimated_tokens")) is not None else None
+    out["refused"] = value.get("refused") is True
+    return out
+
+
 _GROUP_PARTS = {"model": _model_parts, "tools": _tools_parts, "confirmation": _confirmation_parts,
-                "checks": _checks_parts, "tokens": _tokens_parts, "selection": _selection_parts}
+                "checks": _checks_parts, "tokens": _tokens_parts, "selection": _selection_parts,
+                "context": _context_parts}
 
 
 def _valid_latency(value) -> dict | None:
