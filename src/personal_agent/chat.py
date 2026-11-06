@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
-from personal_agent.action_claims import DataState, flag_unbacked_actions, flag_unsearched
+from personal_agent.action_claims import DataState, check_action_results, flag_unbacked_actions, flag_unsearched
 from personal_agent.answer_checks import avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
@@ -476,6 +476,7 @@ class ChatSession:
         # G0.3d: the hosted app sets a bounded_context.Allowance: its agent's history and saved facts are sized to
         # what the turn can afford under the shared token budget. None (the private app): fit_context as before.
         self.context_allowance: bounded_context.Allowance | None = None
+        self._actions: list = []  # G0.3e: this request's ActionResults (reset by ask())
         self._build_tools = build_tools
         self.assistant = assistant_factory(
             provider,
@@ -603,7 +604,8 @@ class ChatSession:
         groups = minimal_tool_groups(request) if self.minimal_tools else tool_groups(request)
         tools = self._build_tools(self.todos, self.notes, self.confirm, facts=self._shared_facts, request=request,
                                   research=self.research, research_log=self.active_log, groups=groups,
-                                  on_tool=self._tool_watch, full_fallback=not self.minimal_tools)
+                                  on_tool=self._tool_watch, full_fallback=not self.minimal_tools,
+                                  actions=self._actions)
         self._decide("offered", [t.name for t in tools])
         return tools
 
@@ -749,6 +751,7 @@ class ChatSession:
         """One request, routed (see _ask), with one line of stage timings written to TIMINGS_FILE."""
         self._timings, self._route, self._corrections = {}, "code", []
         self._sources, self._context_facts = [], []
+        self._actions = []  # G0.3e: what add_todo and create_note actually stored or refused in this request
         started, ok = time.monotonic(), False
         try:
             answer = self._ask(request, on_text)
@@ -984,6 +987,11 @@ class ChatSession:
         answer = self._noted("unbacked_action_flagged", answer,
                              flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
                                                    memory_changed=after.facts != before.facts))
+        # G0.3e, last, so the claim checks above read only the model's words: the answer against what add_todo and
+        # create_note themselves reported (a refused title, a saved title the answer misstates)
+        answer, codes = check_action_results(answer, self._actions)
+        for code in codes:
+            self._decide("check_code", code)
         return self._checked_save(request, answer)
 
     def _data_state(self) -> DataState:

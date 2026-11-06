@@ -293,6 +293,10 @@ Limits and privacy boundaries:
   session keeps fitting. Your request is always sent in full, nothing is summarised, and your stored history is
   kept whole. A follow-up such as "delete the second one" is refused, with nothing sent, if the exchange it refers
   to cannot be sent. The private app is unchanged.
+- **Checked tool arguments**: a to-do title or note name the model writes is refused before anything is stored
+  when it is malformed (stray closing punctuation, pieces of the tool call, hidden characters). Valid text, with
+  its punctuation and any script, is stored exactly as given. The reply is checked against what the tool actually
+  stored: it never says something was added when it was not, and quotes the saved item when the wording differs.
 
 See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
 [docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.

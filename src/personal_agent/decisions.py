@@ -121,6 +121,8 @@ CHECK_CODES = frozenset({
     "links_unverified", "quotes_flagged",  # research.finalize_answer's markers
     "unsearched_sources_flagged", "unbacked_claim_flagged", "unbacked_action_flagged",  # action_claims, todo_commands
     "unsupported_terms_noted", "coverage_noted",  # research run by code
+    # G0.3e: the answer against add_todo's and create_note's own results (action_claims.check_action_results)
+    "action_claim_replaced", "action_result_noted", "action_rejection_noted",
 })
 STORES = ("todos", "notes", "memory")
 CONFIRM_RESULTS = ("approved", "declined", "timed_out", "interrupted")

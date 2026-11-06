@@ -15,12 +15,23 @@ counts too: in the 2026-10-29 live evaluation the model answered "add a meeting
 with Sam to my calendar" with "I can add it to your calendar ... I'll get the meeting into place", which no
 finished-action pattern caught. A refusal or negation between the verb and its object ("I can add it to your
 to-do list, not your calendar") and a sentence about to-dos (which Personal Agent can add) are not claims.
+
+G0.3e checks the answer against what the writing tools actually did (ActionResult, reported by add_todo and
+create_note). On staging the model stored the to-do `")+eggs` and answered "added "eggs"". Now a malformed title is
+refused by the tool, and check_action_results compares the answer with the tools' own results:
+- a to-do or note that was saved under a title the answer does not mention gets a note quoting what was saved;
+- a refused title, with nothing of that kind saved, gets a note saying why nothing was saved and how to correct it;
+- an answer that claims success when every attempt of that kind was refused is replaced by that note: it is the one
+  case where an answer is rewritten, because showing "Added eggs" above "nothing was added" would still claim it.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+from personal_agent.todo_commands import claims_todo_change
 
 NOTE_UNCHANGED = 'Note: no note was saved or changed by this request. Say "list my notes" to see your notes.'
 MEMORY_UNCHANGED = ("Note: no memory was saved, changed or forgotten by this request. Say \"what do you remember "
@@ -135,3 +146,83 @@ def flag_unbacked_actions(answer: str, notes_changed: bool = False, memory_chang
     if claims_impossible_action(answer):
         notes.append(NO_SUCH_ACTION)
     return "\n\n".join([answer] + notes)
+
+
+# --- G0.3e: the answer against the writing tools' own results ---
+
+@dataclass(frozen=True)
+class ActionResult:
+    """What one add_todo or create_note call actually did, reported by the tool itself (tools._Tool._report)."""
+    kind: str  # "todo" or "note"
+    saved: str | None = None  # the canonical result as stored: "#5 [ ] eggs", "note 'trip-ideas'"
+    title: str | None = None  # the stored title or the note's name, to look for in the answer
+    alias: str | None = None  # another spelling the answer may use: the note's file stem
+    rejected: str | None = None  # why the tool refused it (a fixed sentence from code), when it did
+    attempted: str | None = None  # the refused text, kept in memory only to tell a corrected retry from a new item
+
+
+ACTION_SAVED = "Note: this is exactly what was saved: {items}."
+ACTION_REJECTED = "Nothing was saved: {reasons}. Send it again with the exact wording you want, for example {example}."
+_EXAMPLES = {"todo": '"add eggs to my to-dos"', "note": '"save a note called Trip ideas: pack the charger"'}
+
+
+def _same(text: str) -> str:
+    return " ".join(str(text).replace("-", " ").split()).casefold()
+
+
+def _mentions(answer: str, result: ActionResult) -> bool:
+    flat = _same(answer)
+    return any(name and _same(name) in flat for name in (result.title, result.alias))
+
+
+# What an answer names as the item it saved: a quoted phrase, or the words after "added", "saved", "put" or
+# "created" ("added milk to your list", "Added eggs."). "Both are on your list" names nothing.
+_QUOTED = re.compile(r"[\"“”]([^\"“”\n]{1,200})[\"“”]"
+                     r"|(?<!\w)['‘]([^'’\n]{1,200})['’](?!\w)")
+_SAVED_VERB = re.compile(r"\b(?:added|saved|put|created)\s+([^\n.,;:!?\"“”]{1,80}?)"
+                         r"(?=\s+(?:to|on|in|as|for)\b|[.,;:!?\n]|$)", re.IGNORECASE)
+_GENERIC = re.compile(r"^(?:it|them|both|that|this|these|those|everything|all|one|both\s+(?:of\s+them|items)|"
+                      r"(?:a|an|the|your|this|that)\s+(?:new\s+)?(?:to-?do|item|task|note|entry)s?)$", re.IGNORECASE)
+
+
+def _names_an_item(answer: str) -> bool:
+    phrases = [a or b for a, b in _QUOTED.findall(answer)] + _SAVED_VERB.findall(answer)
+    return any(p.strip() and not _GENERIC.match(p.strip()) for p in phrases)
+
+
+def _claims(kind: str, answer: str) -> bool:
+    return claims_todo_change(answer, about_todos=True) if kind == "todo" else claims_note_change(answer)
+
+
+def check_action_results(answer: str, results: Sequence[ActionResult]) -> tuple[str, list[str]]:
+    """The answer checked against what add_todo and create_note reported, and the check codes that changed it.
+    No results: the answer unchanged."""
+    if not results:
+        return answer, []
+    codes: list[str] = []
+    # A refusal stands unless a later save of the same kind is its corrected retry (`")+eggs`, then "eggs"): the
+    # saved title is inside the refused text. A refusal beside another item's save is a partial action and stands.
+    standing = [r for i, r in enumerate(results) if r.rejected and not any(
+        later.kind == r.kind and later.saved and later.title and _same(later.title) in _same(r.attempted or "")
+        for later in results[i + 1:])]
+    refused_kinds = [k for k in ("todo", "note") if any(r.kind == k for r in standing)]
+    reasons = list(dict.fromkeys(r.rejected for r in standing))
+    example = " or ".join(_EXAMPLES[k] for k in refused_kinds)
+    rejected_note = ACTION_REJECTED.format(reasons="; ".join(reasons), example=example) if reasons else None
+    nothing_saved = [k for k in refused_kinds if not any(r.kind == k and r.saved for r in results)]
+    if rejected_note is not None and any(_claims(kind, answer) for kind in nothing_saved):
+        answer = rejected_note  # "Added eggs" when nothing was added: never shown
+        codes.append("action_claim_replaced")
+        rejected_note = None
+    # a saved item the answer names differently ("eggs" for `")+eggs`), or any saved item beside a refusal (a partial
+    # action: which one went in); a generic "Both are on your list" with nothing refused is fine as it is
+    check = _names_an_item(answer) or bool(reasons)
+    unmentioned = [r for r in results if r.saved and not _mentions(answer, r)] if check else []
+    parts = [answer]
+    if unmentioned:
+        parts.append(ACTION_SAVED.format(items="; ".join(r.saved for r in unmentioned)))
+        codes.append("action_result_noted")
+    if rejected_note is not None:
+        parts.append(f"Note: {rejected_note}")
+        codes.append("action_rejection_noted")
+    return "\n\n".join(parts), codes

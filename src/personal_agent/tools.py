@@ -15,7 +15,8 @@ from typing import Any, Literal
 from crewai.tools import BaseTool
 from pydantic import BaseModel, Field, field_validator
 
-from personal_agent import decisions
+from personal_agent import decisions, item_text
+from personal_agent.action_claims import ActionResult
 from personal_agent.memory import MAX_FACT_CHARS, MemoryStoreError, validate_fact
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import MAX_NAME_CHARS, MAX_NOTE_CHARS, NoteError, NoteStore
@@ -40,6 +41,16 @@ class _Tool(BaseTool):
     # G1b.6b.1 decision records: called with the tool's name only, around each run (_counted). build_tools sets it
     # for the model's tools; a tool code runs itself has none and reports to decisions.code_tool_watch instead.
     on_run: Callable[[str], Any] | None = Field(default=None, exclude=True)
+    # G0.3e: where a tool that writes reports what it actually stored or refused (action_claims.ActionResult), so
+    # the answer can be checked against the tool's own result instead of the model's account of it. None: unused.
+    actions: Any = Field(default=None, exclude=True)  # Any, not list: pydantic would copy a list field
+
+    def _report(self, result: ActionResult) -> None:
+        try:
+            if self.actions is not None:
+                self.actions.append(result)
+        except Exception:
+            pass
 
 
 def _counted(run):
@@ -126,6 +137,13 @@ class AddTodoTool(_Tool):
 
     @_counted
     def _run(self, title: str) -> str:
+        # G0.3e: a malformed title the model wrote (`")+eggs` on staging) is refused before anything is read or
+        # stored. Valid text is stored exactly as given; nothing is stripped or rewritten.
+        issue = item_text.problem(title)
+        if issue is not None:
+            self._report(ActionResult("todo", rejected=f"the to-do title was refused because {issue}",
+                                      attempted=title if isinstance(title, str) else None))
+            return item_text.rejection("to-do", issue)
         # The same open to-do is never added twice: a message sent again after a failure, or a model that calls the
         # tool twice, must not duplicate it (G0.2b). A to-do that is done may be added again.
         wanted = _same_text(title)
@@ -133,9 +151,13 @@ class AddTodoTool(_Tool):
         if existing is not None:
             return f"Already on the list, not added again: {existing.line()}"
         try:
-            return f"Added {self.store.add(title).line()}"
+            todo = self.store.add(title)
         except TodoError as exc:
+            self._report(ActionResult("todo", rejected=str(exc).rstrip("."),
+                                      attempted=title if isinstance(title, str) else None))
             return f"Error: {exc}"
+        self._report(ActionResult("todo", saved=todo.line(), title=todo.title))
+        return f"Added {todo.line()}"
 
 
 class ListTodosTool(_Tool):
@@ -201,6 +223,11 @@ class CreateNoteTool(_Tool):
 
     @_counted
     def _run(self, name: str, content: str) -> str:
+        issue = item_text.problem(name)  # G0.3e: checked before anything else, like a to-do title
+        if issue is not None:
+            self._report(ActionResult("note", rejected=f"the note name was refused because {issue}",
+                                      attempted=name if isinstance(name, str) else None))
+            return item_text.rejection("note", issue)
         # The same text is never saved twice under another name: after a failure, a message sent again could make the
         # model pick a new name for a note that already exists (G0.2b).
         wanted = _same_text(content) if isinstance(content, str) else None
@@ -211,9 +238,13 @@ class CreateNoteTool(_Tool):
             except NoteError:
                 continue
         try:
-            return f"Saved note '{self.store.create(name, content)}'."
+            stem = self.store.create(name, content)
         except NoteError as exc:
+            self._report(ActionResult("note", rejected=str(exc).rstrip("."),
+                                      attempted=name if isinstance(name, str) else None))
             return f"Error: {exc}"
+        self._report(ActionResult("note", saved=f"note '{stem}'", title=" ".join(str(name).split()), alias=stem))
+        return f"Saved note '{stem}'."
 
 
 class ReadNoteTool(_Tool):
@@ -461,6 +492,7 @@ def build_tools(
     groups: frozenset[str] | None = None,
     on_tool: Callable[[str], Any] | None = None,
     full_fallback: bool = True,
+    actions: list | None = None,
 ) -> list[BaseTool]:
     """Fresh tool instances for one request (CrewAI keeps per-instance usage counters).
 
@@ -473,6 +505,8 @@ def build_tools(
     G0.3c: "lookup" is the read-only look at the person's data (list_todos, list_notes, list_memories), and with
     full_fallback=False (the hosted app) the groups are exactly what is offered: an empty set means no tools, and
     groups that leave no tool never fall back to every tool.
+    `actions` (G0.3e): a list that add_todo and create_note append their action_claims.ActionResult to, so the
+    answer can be checked against what they stored or refused. Not part of any tool's definition.
     """
     def wanted(group: str) -> bool:
         return groups is None or group in groups
@@ -480,14 +514,14 @@ def build_tools(
     tools: list[BaseTool] = []
     if wanted("todos"):
         tools += [
-            AddTodoTool(store=todos),
+            AddTodoTool(store=todos, actions=actions),
             ListTodosTool(store=todos),
             CompleteTodoTool(store=todos),
             DeleteTodoTool(store=todos, confirm=confirm),
         ]
     if wanted("notes"):
         tools += [
-            CreateNoteTool(store=notes),
+            CreateNoteTool(store=notes, actions=actions),
             ReadNoteTool(store=notes, log=research_log),
             ListNotesTool(store=notes),
         ]
@@ -508,5 +542,6 @@ def build_tools(
     if research is not None and research_log is not None and wanted("web"):
         tools += build_research_tools(research, research_log)
     if not tools and groups is not None and full_fallback:  # e.g. memory alone, with no memory service: the full set
-        return build_tools(todos, notes, confirm, facts, request, research, research_log, on_tool=on_tool)
+        return build_tools(todos, notes, confirm, facts, request, research, research_log, on_tool=on_tool,
+                           actions=actions)
     return _watched(tools, on_tool)

@@ -5,6 +5,18 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G0.3e, tool argument integrity and action result verification (`item_text.py`, `action_claims.py`,
+  `docs/g0.3-token-budget.md`; not deployed).
+  - **The problem:** on staging, "add eggs" stored the to-do `")+eggs` and the answer said "added eggs". The model
+    wrote that argument; nothing on the tool-call path changes text, and the store accepted it.
+  - **The change:** add_todo and create_note refuse a malformed title or note name before anything is stored
+    (stray closing punctuation, an unopened bracket, the tool call's own syntax, hidden characters). Valid text is
+    stored exactly as given. The tools report what they stored or refused, and the answer is checked against that:
+    a claimed save that was refused is replaced by a reply saying why and how to correct it; a saved title the
+    answer misstates gets the canonical line.
+  - **Unchanged:** schemas, tool definitions and sizes, confirmations, the claim notes, the budget, routing.
+  - New check codes: `action_claim_replaced`, `action_rejection_noted`, `action_result_noted`.
+  - Tests: `test_tool_integrity.py` (90).
 - G0.3d, bounded conversation context on the hosted app (`bounded_context.py`, `docs/g0.3-token-budget.md`; not
   deployed).
   - **The problem:** on staging, "add eggs" fitted in a fresh session and was refused as "too large" as a sixth
