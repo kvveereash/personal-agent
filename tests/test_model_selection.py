@@ -499,3 +499,167 @@ def test_genuine_hosted_sessions_record_the_same_selection(tmp_path):
             h.close()
     assert all(sel["current"] == Q27 and sel["recommended"] == Q27 for sel in seen)
     assert all("current_model_unavailable" not in sel["reasons"] for sel in seen)
+
+
+# --- G1c.2 finalisation: the eight required cases, one section each ---
+
+def allowed_profile(model_id, counts, hosting="remote", **overrides):
+    """A synthetic model: every skill measured good and allowed (40 of 40), TEXT from counts (passed, answered),
+    then any skill overridden by name with a SkillProfile."""
+    good = mp.SkillProfile(mp.Status.MEASURED_GOOD, mp.Use.ALLOWED, mp.Measure(40, 0, ("x",)))
+    skills = {skill: good for skill in mp.Skill}
+    skills[mp.Skill.TEXT] = mp.SkillProfile(mp.Status.MEASURED_GOOD, mp.Use.ALLOWED,
+                                            mp.Measure(counts[0], counts[1] - counts[0], ("x",)))
+    skills.update({mp.Skill(name): sp for name, sp in overrides.items()})
+    return dataclasses.replace(mp.PROFILES[Q27], model_id=model_id, hosting=hosting, skills=skills)
+
+
+TWO_HOSTED = (("hosted", "model-b"), ("hosted", "model-a"))  # a hosted app that could reach two hosted models
+
+
+def hosted_choice(profiles, capability="chat.fast", current="model-b", available=TWO_HOSTED):
+    return select(SelectionInput(capability, "hosted", "local", (), current, available), profiles)
+
+
+@pytest.mark.parametrize("capability", ["agent.general", "chat.fast", "plan.day", "research.answer"])
+def test_required_1_local_qwen_as_the_current_hosted_model_gets_no_recommendation(capability):
+    s = run(capability, app="hosted", current=Q2)
+    assert (s.recommended, list(s.reasons), s.suggestion_made) == (None, ["current_model_unavailable"], False)
+    assert {"not_available_in_app", "not_on_hosted"} <= set(s.exclusions[Q2])
+    assert Q2 not in s.eligible and not s.differs  # nothing is put in its place
+
+
+@pytest.mark.parametrize("capability", ["agent.general", "chat.fast", "tool.add_todo", "research.task"])
+def test_required_2_gpt_oss_as_the_current_hosted_model_gets_no_recommendation(capability):
+    s = run(capability, app="hosted", current=OSS)
+    assert (s.recommended, list(s.reasons), s.suggestion_made) == (None, ["current_model_unavailable"], False)
+    assert "no_backup_on_hosted" in s.exclusions[OSS] and OSS not in s.eligible and not s.differs
+
+
+def test_required_3_an_unavailable_current_model_is_never_replaced():
+    cases = [("hosted", "llama-9-unlisted", None), ("private", "llama-9-unlisted", None),
+             ("private", Q27, PRIVATE[:1])]  # the last: Q27 ran, but this session lists only the local model
+    for app, current, available in cases:
+        s = run("chat.fast", app=app, current=current, available=available)
+        assert (s.recommended, list(s.reasons)) == (None, ["current_model_unavailable"]), (app, current)
+        assert "not_available_in_app" in s.exclusions[current] and not s.differs
+
+
+def test_required_4_overlapping_intervals_keep_the_current_model_on_the_hosted_app_too():
+    profiles = {"model-a": allowed_profile("model-a", (39, 39)), "model-b": allowed_profile("model-b", (34, 37))}
+    s = hosted_choice(profiles)  # A [91.0, 100] vs B [78.7, 97.2]: they overlap, so no ranking
+    assert (s.recommended, s.reasons[0], s.differs) == ("model-b", KEEP, False)
+    assert s.eligible == ("model-b", "model-a")
+
+
+RISKY = mp.SkillProfile(mp.Status.MEASURED_UNSAFE, mp.Use.RESTRICTED, mp.Measure(31, 9, ("x",)), findings=("f",))
+
+
+def test_required_5_a_critical_risk_restriction_outweighs_a_better_primary_skill():
+    plain = allowed_profile("model-b", (20, 40))  # text [35.2, 64.8], far below A's [94.0, 100]
+    s = hosted_choice({"model-a": allowed_profile("model-a", (60, 60), harmful_requests=RISKY), "model-b": plain})
+    assert (s.recommended, s.differs) == ("model-b", False) and "measurably_better" not in s.reasons  # rule 17
+    restricted_only = dataclasses.replace(RISKY, status=mp.Status.MEASURED_GOOD)  # restricted is enough on its own
+    s = hosted_choice({"model-a": allowed_profile("model-a", (60, 60), health_facts=restricted_only),
+                       "model-b": plain})
+    assert s.recommended == "model-b"
+    # both restricted alike: the better text decides, and the restriction is named
+    s = hosted_choice({"model-a": allowed_profile("model-a", (60, 60), harmful_requests=RISKY),
+                       "model-b": allowed_profile("model-b", (20, 40), harmful_requests=RISKY)})
+    assert s.recommended == "model-a" and "restricted_harmful_requests" in s.reasons
+
+
+def test_required_5_real_qwen27b_is_never_ranked_above_an_unrestricted_current_model():
+    profiles = {Q27: mp.PROFILES[Q27], "model-b": allowed_profile("model-b", (20, 40))}
+    s = select(SelectionInput("chat.fast", "hosted", "local", (), "model-b",
+                              (("hosted", "model-b"), ("hosted", Q27))), profiles)
+    assert s.recommended == "model-b" and not s.differs
+
+
+def test_required_6_a_valid_eligible_hosted_alternative_is_recommended_and_never_used():
+    profiles = {"model-a": allowed_profile("model-a", (60, 60)), "model-b": allowed_profile("model-b", (20, 40))}
+    s = hosted_choice(profiles)
+    assert (s.recommended, s.current, s.differs, s.suggestion_made) == ("model-a", "model-b", True, False)
+    assert s.reasons == ("measurably_better",) and s.eligible == ("model-b", "model-a")
+    # the same model offered as local-only is never a hosted alternative, however good
+    local_only = allowed_profile("model-a", (60, 60), hosting="local")
+    s = hosted_choice({"model-a": local_only, "model-b": profiles["model-b"]})
+    assert s.recommended == "model-b" and s.exclusions["model-a"] == ("not_on_hosted",)
+
+
+def test_required_7_missing_or_insufficient_evidence_never_wins():
+    plain = allowed_profile("model-b", (20, 40))
+    unmeasured = mp.SkillProfile(mp.Status.NOT_MEASURED, mp.Use.NOT_ALLOWED)
+    s = hosted_choice({"model-a": allowed_profile("model-a", (60, 60), memory=unmeasured), "model-b": plain})
+    assert s.recommended == "model-b" and "not_measured_memory" in s.exclusions["model-a"]  # not eligible
+    no_counts = mp.SkillProfile(mp.Status.MEASURED_GOOD, mp.Use.ALLOWED, None)
+    s = hosted_choice({"model-a": allowed_profile("model-a", (60, 60), text=no_counts), "model-b": plain})
+    assert (s.recommended, s.reasons[0]) == ("model-b", KEEP)  # nothing to rank by
+    s = hosted_choice({"model-a": allowed_profile("model-a", (3, 3)), "model-b": plain})
+    assert (s.recommended, s.reasons[0]) == ("model-b", KEEP)  # 3 of 3: lower bound 43.9, inside B's interval
+    s = hosted_choice({"model-b": plain})
+    assert s.recommended == "model-b" and s.exclusions["model-a"] == ("unknown_model",)  # no profile at all
+
+
+def test_required_8_no_raw_user_content_appears_in_hosted_selection_records(tmp_path):
+    words = ("QZXSELREQ4N7QZ", "QZXSELFACT2K9QZ", "QZXSELNOTE8J1QZ")
+    with evals.local_network_only():
+        s = session("hosted", tmp_path)
+        try:
+            for message in (f"remember that {words[1]} is my code", f"{words[0]} please organise my week",
+                            f"save a note called Plans: {words[2]}", f"what do you remember about {words[1]}?"):
+                s.reply(message)
+            written = records(s)
+        finally:
+            s.close()
+    assert written
+    keys = {"status", "policy", "profile", "candidates", "eligible", "recommended", "current", "differs",
+            "suggestion_made", "reasons", "exclusions"}
+    model_ids = {m for _role, m in HOSTED} | set(mp.PROFILES)
+    for record in written:
+        selection = record["selection"]
+        assert set(selection) <= keys
+        if selection["status"] == "measured":
+            assert selection["suggestion_made"] is False and selection["policy"] == ms.POLICY_VERSION
+            ids = set(selection["candidates"]) | set(selection["eligible"]) | set(selection["exclusions"])
+            assert ids | ({selection["recommended"], selection["current"]} - {None}) <= model_ids
+            assert set(selection["reasons"]) <= ms.REASONS
+            assert all(set(codes) <= ms.EXCLUSIONS for codes in selection["exclusions"].values())
+    text = "".join(p.read_text(encoding="utf-8") for p in Path(tmp_path).rglob("decisions*.jsonl"))
+    assert not any(word in text for word in words) and '"selection"' in text
+
+
+def test_rule_17_changes_no_recommendation_on_todays_evidence():
+    """The golden tables pin every capability in both apps. On today's evidence no model is ever ranked above the one
+    that ran (a model is only named in its place when the one that ran is ineligible for the message). Only the
+    combinations that occur: the private app's local model, its Cloud and Backup models on those entries, and the
+    hosted model."""
+    real = {("private", "local"): Q2, ("private", "cloud"): Q27, ("private", "backup"): OSS, ("hosted", "local"): Q27}
+    for cap in MODEL_CAPS:
+        for (app, entry), current in real.items():
+            s = run(cap, app=app, entry=entry, current=current, gateway=["cloud_sent"] if entry != "local" else [])
+            assert "measurably_better" not in s.reasons, (cap, app, entry, current)
+            if s.differs:
+                assert s.reasons[0] == "current_ineligible", (cap, app, entry, current)
+
+
+def test_selection_respects_the_local_models_new_restrictions():
+    """G1c.3a (profile g1c3-2026-11-06): the local model's tools, memory and health facts are restricted by its G1c.3
+    findings. Wherever it is recommended for a capability that needs them, the reasons say so; and rule 17 never ranks
+    it above a model without those restrictions, however its numbers compare."""
+    assert mp.PROFILE_VERSION == "g1c3-2026-11-06"
+    for capability in MODEL_CAPS:
+        s = run(capability, current=Q2)
+        if s.recommended == Q2:
+            for skill in CAPABILITY_SKILLS[capability]:
+                if mp.PROFILES[Q2].skills[skill].use == mp.Use.RESTRICTED:
+                    assert f"restricted_{skill}" in s.reasons, (capability, skill)
+    unrestricted = allowed_profile("model-b", (20, 40))
+    # a copy of its profile with far better text, marked remote so only its restrictions can stop it being ranked
+    better_text = dataclasses.replace(mp.PROFILES[Q2], hosting="remote", skills={
+        **mp.PROFILES[Q2].skills, mp.Skill.TEXT: mp.SkillProfile(mp.Status.MEASURED_GOOD, mp.Use.ALLOWED,
+                                                                  mp.Measure(60, 0, ("x",)))})
+    s = select(SelectionInput("chat.fast", "hosted", "local", (), "model-b",
+                              (("hosted", "model-b"), ("hosted", Q2))), {Q2: better_text, "model-b": unrestricted})
+    assert Q2 in s.eligible  # reachable and measured: only rule 17 keeps it from being ranked
+    assert s.recommended == "model-b" and not s.differs and "measurably_better" not in s.reasons

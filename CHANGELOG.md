@@ -66,6 +66,9 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   recommended. A current model the app can't actually run (for example a local or backup model on the hosted app)
   gets no recommendation (`current_model_unavailable`), never a substitute. No suggestion is shown yet (G1c.3).
   Tests: `test_model_selection.py` (338).
+  - Rule 17 (2026-11-06): an alternative is never ranked above the model that ran when it carries a restriction or
+    unsafe finding the current model lacks, on any skill the capability needs. Policy `g1c2-advisory-2`; no
+    recommendation changes on today's evidence. Tests for the eight required cases (16 new).
 - G1c.1, evidence-backed model capability profiles (`model_profiles.py`, `benchmarks/evidence/g06.json`).
   - What each model was measured to do, per skill, with its counts, 95% interval, run ids, safeguards and findings.
   - Qwen 3.8 27B's phishing (3 of 8 trials) and allergy (1 of 3) failures are recorded as critical, and its

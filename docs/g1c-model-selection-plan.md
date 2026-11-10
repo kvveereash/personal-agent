@@ -164,3 +164,33 @@ recommends a different model.
 - G1a/G1b, decision-record, cloud, backup and hosted-parity regressions, with the routing baselines and the old-chain
   equivalence: 564 passed, 2 skipped.
 - Offline suite: 3,822 passed, 17 skipped.
+
+### Finalisation (2026-11-06): rule 17 and the required cases
+
+**The gap.** `_measurably_better` stopped an alternative that was measured unsafe where the current model was not,
+but not one that was only restricted. An alternative with a critical-risk restriction the current model lacks
+(Qwen 3.8 27B's phishing and allergy findings keep harmful requests, health facts and memory restricted) could be
+ranked above an unrestricted current model on a better primary skill alone. No real input reaches this today: no
+reachable alternative is ever ranked above the current model.
+
+**Rule 17.** An alternative is never ranked above the model that ran if, on any skill the capability needs, it is
+restricted or measured unsafe where the current model is not. When both carry the same restriction, the better
+primary skill still decides, and the restriction is named in the reasons. The policy version is now
+`g1c2-advisory-2`. Every golden table (43 capabilities, both apps) is unchanged.
+
+**Regression tests for the required cases** (`tests/test_model_selection.py`, 16 new):
+1. local Qwen 3.5 2B as the current hosted model: `current_model_unavailable`, nothing substituted;
+2. GPT-OSS as the current hosted model: `current_model_unavailable` (`no_backup_on_hosted`), never eligible;
+3. an unlisted current model in either app: `current_model_unavailable`, nothing substituted;
+4. overlapping intervals on the hosted app: the current model is kept (`keep_current_within_noise`);
+5. a critical-risk restriction: an alternative with a far better primary skill but a restriction the current
+   model lacks is not ranked above it; the real Qwen 3.8 27B profile is never ranked above an unrestricted model;
+6. a valid eligible hosted alternative with non-overlapping intervals and no extra restriction:
+   recommended (`measurably_better`), recorded, never used, `suggestion_made` false; the same model marked
+   local-only is excluded (`not_on_hosted`);
+7. missing or insufficient evidence: an unmeasured needed skill excludes the model; a primary skill with no counts,
+   or 3 of 3 runs (lower bound 43.9), never wins; a model with no profile is excluded;
+8. hosted decision records: the selection section holds only allowlisted keys, known model ids, reason and exclusion
+   codes, and none of the synthetic canaries from the messages.
+
+Plus: on today's evidence, no real combination ranks another model above the one that ran.

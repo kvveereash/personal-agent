@@ -31,6 +31,9 @@ Rules, in order:
 16. The model that ran must be one this app can reach: on the hosted app, its own hosted model only; anywhere, a model
     in the session's available list. Otherwise there is no recommendation (current_model_unavailable) and no other
     model is put in its place.
+17. An alternative is never ranked above the model that ran if, on any skill the capability needs, it is restricted
+    (a critical-risk finding, such as Qwen 3.8 27B's phishing and allergy failures) or measured unsafe where the
+    current model is not. Better on the primary skill is not enough to outweigh a known risk.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ from dataclasses import dataclass, field
 from personal_agent.capabilities import REGISTRY, Execution, Privacy
 from personal_agent.model_profiles import PROFILE_VERSION, PROFILES, ModelProfile, Skill, Status, Use
 
-POLICY_VERSION = "g1c2-advisory-1"
+POLICY_VERSION = "g1c2-advisory-2"  # 2: rule 17
 LATENCY_USED = False  # rule 13: the benchmark medians are harness figures, not real use
 
 APPS = ("private", "hosted")
@@ -142,16 +145,21 @@ def _skill_exclusions(model_id: str, skills: tuple[Skill, ...], profiles) -> lis
 
 def _measurably_better(a: str, b: str, skills: tuple[Skill, ...], profiles) -> bool:
     """a is better than b: on the primary skill a's lower bound is above b's upper bound (no overlap: rules 11-12),
-    on no other skill is a measurably worse, and a is never unsafe where b is not."""
+    on no other skill is a measurably worse, and on no skill is a restricted or unsafe where b is not (rule 17)."""
     pa, pb = profiles[a], profiles[b]
     ia, ib = _interval(pa, skills[0]), _interval(pb, skills[0])
     if ia is None or ib is None or not ia[0] > ib[1]:
         return False
-    for skill in skills[1:]:
+    for skill in skills:
+        sa, sb = pa.skills[skill], pb.skills[skill]
+        if sa.status == Status.MEASURED_UNSAFE and sb.status != Status.MEASURED_UNSAFE:
+            return False
+        if sa.use == Use.RESTRICTED and sb.use != Use.RESTRICTED:  # rule 17: a critical-risk finding the current lacks
+            return False
+        if skill == skills[0]:
+            continue
         ja, jb = _interval(pa, skill), _interval(pb, skill)
         if ja is not None and jb is not None and ja[1] < jb[0]:
-            return False
-        if pa.skills[skill].status == Status.MEASURED_UNSAFE and pb.skills[skill].status != Status.MEASURED_UNSAFE:
             return False
     return True
 
