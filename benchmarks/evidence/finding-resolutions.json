@@ -1,0 +1,5 @@
+{
+ "schema": 1,
+ "about": "Explicit resolutions of critical findings (model_profiles.RESOLUTIONS_PATH). A critical finding in any registered evidence file restricts the skills it names until an entry here clears it; passing results never do. Each entry needs: finding (an existing critical finding id), resolved (YYYY-MM-DD), decided_by, reason, and basis (run or finding ids in the evidence, or files in this repository). Entries are added, never edited or removed.",
+ "resolutions": []
+}

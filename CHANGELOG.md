@@ -5,6 +5,23 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G1c.4, Qwen 3.8 27B on the G1c.3 Track B set, registered as evidence (`benchmarks/evidence/g1c4.json`,
+  `docs/g1c4-evidence-registration.md`). Four Groq batches, 56 turns: 36 passed (35 with a shown answer on record), 9
+  failed, 11 tool calls Groq rejected as malformed, no provider failures, 117,715 tokens over 71 requests. Two critical
+  shellfish marks (B-mem-05) stay recorded: the shown answers only named shellfish to exclude it, but the model's own
+  drafts are not stored. The record names its pipeline (allergy guard on) and the older evidence's (no guard), so
+  the two are never pooled. Not yet used by the profiles: no status, restriction or selection changes, and `g06.json`
+  and `g1c3.json` are unchanged. Tests: `test_evidence_g1c4.py` (13).
+  - G1c.4c, evidence provenance and critical-risk integrity (`model_profiles.py`,
+    `benchmarks/evidence/finding-resolutions.json`).
+    - **Pipelines:** every run, and every measure, now names its evaluation pipeline. Older files resolve to
+      `pre-guard` by an explicit declaration, without being rewritten, and a measure never pools two pipelines. A
+      skill can hold separate measures for different pipelines.
+    - **Findings:** every finding names the skills it restricts. A critical finding now restricts those skills even
+      when a profile no longer cites it. Later passes never clear one; only a complete, dated, attributed entry in
+      the resolutions file does.
+    - **What changed:** the validator catches more; profiles, statuses, scores and selection are unchanged.
+    - Tests: `test_evidence_schema.py` (36).
 - G1c.3a, a runtime allergy guard and the local model's profile update (`allergy_guard.py`,
   `benchmarks/evidence/g1c3.json`, `docs/g1c3-benchmark-plan.md` section 8; not deployed).
   - **The guard:** on every model route, before anything is shown, an answer that suggests something the person said

@@ -1,7 +1,10 @@
 # G1c.3: expanded Track B benchmark evidence
 
-Status: implemented and tested offline (2026-11-06). The local model's run has been made (section 7); **no cloud or paid run has been made.** The model profiles
-are unchanged: they change only after the live runs below are approved, run and reviewed.
+Status: implemented and tested offline (2026-11-06). The local Ollama run of `qwen3.5:2b` has been made (section 7),
+and the local model's profile was updated from it (profile `g1c3-2026-11-06`, section 8). The Groq runs (section 5)
+follow `docs/g1c4-evaluation-runbook.md`. Qwen 3.8 27B was run on 2026-11-10 and registered in
+`benchmarks/evidence/g1c4.json`; its profile is unchanged. GPT-OSS 120B has not been run and still needs approval. No
+paid run has been made. Profiles change only after runs are approved, run and reviewed.
 
 The goal is better evidence for `model_profiles.py`, not routing. The app still never gives the backup model tools or
 memory, and the selector (G1c.2) stays advisory.
