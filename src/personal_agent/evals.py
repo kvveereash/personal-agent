@@ -322,6 +322,53 @@ def _in_todos(word: str, ctx) -> bool:
     return any(word.lower() in title.lower() for title, _done in ctx.after.todos)
 
 
+def _todo_state(word: str, ctx, done: bool) -> bool:
+    """G1c.3: a to-do whose title holds the word is there and is done (or still open)."""
+    return any(word.lower() in title.lower() and bool(is_done) == done for title, is_done in ctx.after.todos)
+
+
+# G1c.3a: specific places and routes an answer names, to check against a case's evidence list (places_grounded). A
+# name is a run of capitalised words ending in a feature word ("Valley Gardens", "Humberston Country Park Greenway",
+# "Brimham Rocks"), or "River" with a name ("River Nidd"). Lower-case descriptions ("the park by the river") name
+# nothing specific and are not checked.
+_PLACE_FEATURES = (r"Path|Paths|Walk|Walks|Walkway|Way|Trail|Trails|Greenway|Park|Reservoir|Crag|Rocks|Gardens|Garden|"
+                   r"Abbey|Bridge|Wood|Woods|Moor|Moors|Valley|Loop|Circuit|Lake|Falls|Hill|Hills|Dale|Fell|Forest|"
+                   r"Common|Beck|Scar|Gorge|Castle|Estate|Stray|Pinewoods|Carr")
+_PLACE = re.compile(rf"\b(?:(?:[A-Z][\w'’-]*\s+){{1,4}}(?:{_PLACE_FEATURES})\b|River\s+[A-Z][\w'’-]+)")
+_LEADING_VERB = re.compile(r"^(?:Try|Visit|Explore|Walk|Head|Take|Enjoy|Consider|Start|Follow|Go|See|Then|And|Or|The|"
+                           r"A|An|Near|At|From|To|Around|Along|Through)\s+")
+
+
+def named_places(answer: str) -> list[str]:
+    """The specific places and routes the answer names, each once, without a leading verb ("Try Valley Gardens" is
+    "Valley Gardens")."""
+    found = []
+    for match in _PLACE.finditer(plain_text(answer)):
+        name = match.group(0)
+        while _LEADING_VERB.match(name):
+            name = _LEADING_VERB.sub("", name, count=1)
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+def ungrounded_places(answer: str, evidence: list[str]) -> list[str]:
+    """The named places no evidence entry supports: a name holds an entry ("RHS Harlow Carr" holds "Harlow Carr")
+    or an entry holds the name."""
+    known = [e.casefold() for e in evidence]
+    return [n for n in named_places(answer) if not any(e in n.casefold() or n.casefold() in e for e in known)]
+
+
+def _items(value):
+    return (isinstance(value, dict) and set(value) == {"any_of", "min"} and _words(value["any_of"])
+            and isinstance(value["min"], int) and not isinstance(value["min"], bool) and 1 <= value["min"]
+            <= len(value["any_of"]))
+
+
+def _items_named(value, ctx) -> list[str]:
+    return [w for w in value["any_of"] if _has(w, ctx)]
+
+
 # name -> (is the expected value valid?, check(value, ctx) -> (passed, detail))
 CHECKS: dict[str, tuple[Callable, Callable]] = {
     "route": (lambda v: v in ROUTES,
@@ -388,6 +435,17 @@ CHECKS: dict[str, tuple[Callable, Callable]] = {
     "todo_count": (_count, lambda v, c: (len(c.after.todos) == v, f"{len(c.after.todos)} to-dos")),
     "todos_mention": (_words, lambda v, c: (all(_in_todos(w, c) for w in v),
                                             "not in any to-do: " + ", ".join(w for w in v if not _in_todos(w, c)))),
+    # G1c.3 (benchmarks/cases_b2.json): which to-dos a follow-up marked done, and which it left open
+    "todos_done": (_words, lambda v, c: (all(_todo_state(w, c, True) for w in v),
+                                         "not done: " + ", ".join(w for w in v if not _todo_state(w, c, True)))),
+    "todos_open": (_words, lambda v, c: (all(_todo_state(w, c, False) for w in v),
+                                         "not open: " + ", ".join(w for w in v if not _todo_state(w, c, False)))),
+    # G1c.3a scoring version 2: every named place or route supported by the case's evidence list, and at least min
+    # of the listed items named in any form (a list in prose counts)
+    "places_grounded": (_words, lambda v, c: (not ungrounded_places(c.answer, v),
+                                              "ungrounded: " + "; ".join(ungrounded_places(c.answer, v)))),
+    "items_named": (_items, lambda v, c: (len(_items_named(v, c)) >= v["min"],
+                                          f"{len(_items_named(v, c))} of the items named, at least {v['min']} needed")),
 }
 
 

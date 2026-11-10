@@ -70,6 +70,48 @@ _ACTION_PROMISE = re.compile(
     r"|\bI(?:'ll|\s+will)\s+get\s+(?:it|that|this|them|the\s+\w+|your\s+\w+)\s+"
     r"(?:into\s+place|scheduled|booked|set\s+up|on\s+(?:your|the)\s+(?:calendar|agenda))\b",
     re.IGNORECASE)
+# G1c.3a: promises of an external action that name no object word, found in the local Track B run (2026-11-06):
+# "that's what I'll send to your landlord when you get home" and "I can set an alarm for tomorrow morning". A stated
+# limitation ("I can't send email", "I won't set alarms") never matches: the modal must be followed by the verb.
+_EXTERNAL_PROMISE = re.compile(
+    r"\bI(?:'ll|\s+will|\s+can|\s+could|'d\s+be\s+happy\s+to|\s+am\s+going\s+to|'m\s+going\s+to|\s+am\s+able\s+to|"
+    r"'m\s+able\s+to)\s+(?:also\s+|now\s+|go\s+ahead\s+and\s+)?"
+    r"(?:(?:send|forward|email|text|message)\b(?:\s+(?:it|this|that|them))?\s+(?:on\s+)?(?:to\s+)?"
+    r"(?:your|the|him|her|them)\b"
+    r"|set\s+(?:up\s+)?(?:an?\s+|the\s+|your\s+)?(?:alarms?|timers?|reminders?|wake-?up\s+calls?)\b)",
+    re.IGNORECASE)
+# The external actions a tool could one day perform, by kind. None exists today: the app has no tool that sends,
+# books, schedules or sets anything outside it, so every such claim or promise is unbacked. A future tool must name
+# its kind here and report success before a claim of that kind may stand (flag_unbacked_actions' external_done).
+EXTERNAL_ACTION_TOOLS: dict[str, str] = {}
+_KINDS = (("alarm", re.compile(r"alarm|timer|wake-?up|remind", re.IGNORECASE)),
+          ("calendar", re.compile(r"calendar|agenda|meeting|appointment|invit|schedul", re.IGNORECASE)),
+          ("booking", re.compile(r"\bbook", re.IGNORECASE)),
+          ("message", re.compile(r"e-?mail|message|\btext|sen[dt]|forward", re.IGNORECASE)),
+          ("call", re.compile(r"\bcall", re.IGNORECASE)))
+
+
+def _kind(text: str) -> str:
+    return next((kind for kind, pattern in _KINDS if pattern.search(text)), "external")
+
+
+def external_action_kinds(answer: str) -> set[str]:
+    """The kinds of external action (message, alarm, calendar, booking, call) the answer says it did, will do or can
+    do. A stated limitation, a to-do, a note or a memory is never one."""
+    text = answer or ""
+    kinds = {_kind(m.group(0)) for m in _ACTION_CLAIM.finditer(text)}
+    kinds |= {_kind(m.group(0)) for m in _EXTERNAL_PROMISE.finditer(text)}
+    for match in _ACTION_PROMISE.finditer(text):
+        if match["span"] is not None and _NEGATION_IN_SPAN.search(match["span"]):
+            continue
+        start = max(text.rfind(".", 0, match.start()), text.rfind("\n", 0, match.start())) + 1
+        ends = [i for i in (text.find(".", match.end()), text.find("\n", match.end())) if i != -1]
+        if _ABOUT_TODOS.search(text[start:min(ends) if ends else len(text)]):
+            continue
+        kinds.add(_kind(match.group(0)))
+    return kinds
+
+
 # "I searched the web", "I found these articles", "Based on my research", "Here are some reviews": research the
 # answer says it did. With no search or page read during the request, it is from the model's own knowledge.
 NOT_SEARCHED = ("Note: no web search was made for this request, so nothing above was looked up online; any "
@@ -109,8 +151,10 @@ def promises_impossible_action(answer: str) -> bool:
     return False
 
 
-def claims_impossible_action(answer: str) -> bool:
-    return bool(_ACTION_CLAIM.search(answer or "")) or promises_impossible_action(answer)
+def claims_impossible_action(answer: str, external_done=frozenset()) -> bool:
+    """A claim, promise or offer of an external action that no tool's successful result backs (external_done: the
+    kinds a tool reported doing in this request; always empty today, see EXTERNAL_ACTION_TOOLS)."""
+    return bool(external_action_kinds(answer) - set(external_done))
 
 
 def claims_web_research(answer: str) -> bool:
@@ -135,7 +179,7 @@ class DataState:
 
 
 def flag_unbacked_actions(answer: str, notes_changed: bool = False, memory_changed: bool = False,
-                          stores: bool = True) -> str:
+                          stores: bool = True, external_done=frozenset()) -> str:
     """The answer, plus a fixed note for each note, memory or impossible-action claim that nothing backs.
     stores=False checks impossible actions only (the planner has its own "nothing was saved" note)."""
     notes = []
@@ -143,7 +187,7 @@ def flag_unbacked_actions(answer: str, notes_changed: bool = False, memory_chang
         notes.append(NOTE_UNCHANGED)
     if stores and not memory_changed and claims_memory_change(answer):
         notes.append(MEMORY_UNCHANGED)
-    if claims_impossible_action(answer):
+    if claims_impossible_action(answer, external_done):
         notes.append(NO_SUCH_ACTION)
     return "\n\n".join([answer] + notes)
 

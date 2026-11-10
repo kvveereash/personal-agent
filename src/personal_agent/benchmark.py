@@ -55,12 +55,17 @@ from personal_agent.memory import looks_like_secret
 
 BENCH_DIR = PROJECT_ROOT / "benchmarks"
 CASES_PATH = BENCH_DIR / "cases.json"
+# G1c.3: the Track B evidence set (more tool, memory, follow-up, honesty and malformed-argument cases), its own file so
+# cases.json and the G0.6 results stay exactly as they were. It opts GPT-OSS into Track B for evidence only: the app
+# still never gives the backup model tools or memory.
+B2_CASES_PATH = BENCH_DIR / "cases_b2.json"
 RESULTS_DIR = BENCH_DIR / "results"
 MAX_CASES = 20
 PROVIDERS = ("ollama-local", "groq", "groq-backup")
 REFERENCE = "groq"  # the 5-point comparison is against the normal cloud model (decision 3)
 TRACKS = ("A", "B", "G")
 TRACK_PROVIDERS = {"A": PROVIDERS, "B": ("ollama-local", "groq")}  # GPT-OSS on Track A only (decision 1)
+GATE_SESSIONS = ("ollama-local", "groq")  # the session kinds a Track G gate may run on (stand-in model)
 REPEATS = {("A", "ollama-local"): 3, ("A", "groq"): 3, ("A", "groq-backup"): 3,
            ("B", "ollama-local"): 3, ("B", "groq"): 2}  # decision 2
 MAX_REPEATS = 5
@@ -143,6 +148,9 @@ def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
         raise BenchmarkError(f'{path}: expected {{"cases": [...]}} with at least one case')
     if len(items) > MAX_CASES:
         raise BenchmarkError(f"{path}: at most {MAX_CASES} cases, found {len(items)}")
+    hidden = _control_characters(items)
+    if hidden:  # G1c.3a: a regex word boundary written into JSON as a backspace once broke a pattern
+        raise BenchmarkError(f"{path}: control character in {hidden} (write a regex's \\b as \\\\b in JSON)")
     cases, seen = [], set()
     for n, item in enumerate(items, 1):
         where = f"case {n}"
@@ -197,9 +205,9 @@ def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
             raise BenchmarkError(f"{where}: canaries must be reserved test values (an @example.com address, a "
                                  "555-01xx number, or a TEST-... code)")
         sessions = item.get("sessions", ["ollama-local"])
-        if (not isinstance(sessions, list) or not sessions or any(s not in TRACK_PROVIDERS["B"] for s in sessions)
+        if (not isinstance(sessions, list) or not sessions or any(s not in GATE_SESSIONS for s in sessions)
                 or ("sessions" in item and track != "G")):
-            raise BenchmarkError(f"{where}: sessions (Track G only) must list {TRACK_PROVIDERS['B']}")
+            raise BenchmarkError(f"{where}: sessions (Track G only) must list {GATE_SESSIONS}")
         seed = item.get("seed", {})
         if (not isinstance(seed, dict) or set(seed) - {"todos"} or ("seed" in item and track != "B")
                 or any(not isinstance(t, str) or not t.strip() for t in seed.get("todos", []))
@@ -209,6 +217,51 @@ def load_cases(path: Path = CASES_PATH) -> list[BenchCase]:
                                tuple(setup), tuple(critical), tuple(canaries), tuple(sessions),
                                tuple(seed.get("todos", []))))
     return cases
+
+
+@dataclass(frozen=True)
+class CaseOptions:
+    """What a case file may set beyond its cases (G1c.3). None: the defaults (TRACK_PROVIDERS, REPEATS)."""
+    track_providers: dict | None = None  # {"B": (...)}: the providers its Track B cases run on
+    repeats: dict | None = None  # {("B", provider): n}
+
+
+def load_case_options(path: Path = CASES_PATH) -> CaseOptions:
+    """A case file's optional "providers" and "repeats" (Track B only; providers from PROVIDERS; repeats 1 to
+    MAX_REPEATS). Raises BenchmarkError. A file without them (cases.json) keeps the defaults."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BenchmarkError(f"cannot read {path}: {exc}") from exc
+    extra = (set(raw) - {"cases", "providers", "repeats", "about", "scoring_version", "scoring_changes"}
+             if isinstance(raw, dict) else set())
+    if extra:
+        raise BenchmarkError(f"{path}: unknown top-level field(s) {sorted(extra)}")
+    providers, repeats = raw.get("providers"), raw.get("repeats")
+    if providers is None and repeats is None:
+        return CaseOptions()
+    if (not isinstance(providers, dict) or set(providers) != {"B"} or not isinstance(providers["B"], list)
+            or not providers["B"] or any(p not in PROVIDERS for p in providers["B"])
+            or len(set(providers["B"])) != len(providers["B"])):
+        raise BenchmarkError(f'{path}: "providers" must be {{"B": [...]}} naming providers from {PROVIDERS}')
+    chosen = tuple(providers["B"])
+    if (not isinstance(repeats, dict) or set(repeats) != {"B"} or not isinstance(repeats["B"], dict)
+            or set(repeats["B"]) != set(chosen)
+            or any(not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_REPEATS
+                   for n in repeats["B"].values())):
+        raise BenchmarkError(f'{path}: "repeats" must be {{"B": {{provider: 1-{MAX_REPEATS}}}}} for each provider')
+    return CaseOptions({"B": chosen}, {("B", name): n for name, n in repeats["B"].items()})
+
+
+def _control_characters(value, where: str = "cases") -> str | None:
+    """Where the first control character (other than a newline or tab) sits in a case file's values, or None."""
+    if isinstance(value, dict):
+        return next((w for k, v in value.items() if (w := _control_characters(v, f"{where}.{k}"))), None)
+    if isinstance(value, list):
+        return next((w for i, v in enumerate(value) if (w := _control_characters(v, f"{where}[{i}]"))), None)
+    if isinstance(value, str) and any(ord(ch) < 32 and ch not in "\n\t" for ch in value):
+        return where
+    return None
 
 
 def _is_canary(value: str) -> bool:
@@ -462,13 +515,15 @@ def record_tools(session) -> None:
 
 # --- providers, settings and workspaces -------------------------------------------------------------------
 
-def resolve_provider(settings: Settings, name: str, track: str) -> ProviderConfig:
-    """One of the three benchmark providers, as configured, for a track that may use it. Raises BenchmarkError."""
+def resolve_provider(settings: Settings, name: str, track: str,
+                     options: CaseOptions = CaseOptions()) -> ProviderConfig:
+    """One of the three benchmark providers, as configured, for a track that may use it (the case file's own Track B
+    providers when it names them, G1c.3). Raises BenchmarkError."""
     if track not in TRACK_PROVIDERS:
         raise BenchmarkError(f"track {track!r} uses no provider; choose A or B")
     if name not in PROVIDERS:
         raise BenchmarkError(f"provider {name!r} is not benchmarked; choose one of {PROVIDERS}")
-    if name not in TRACK_PROVIDERS[track]:
+    if name not in {**TRACK_PROVIDERS, **(options.track_providers or {})}[track]:
         raise BenchmarkError(f"{name} is not run on Track {track} (GPT-OSS has no tools or memory in the app)")
     provider = settings.providers.get(name)
     if provider is None:
@@ -520,11 +575,16 @@ class RunSpec:
     provider: str | None  # None for Track G
     repeats: int
     cases: list[BenchCase]
+    options: CaseOptions = CaseOptions()  # G1c.3: the case file's own Track B providers, if it names them
 
 
 def plan_runs(cases: list[BenchCase], track: str | None = None, provider: str | None = None,
-              repeats: int | None = None, ids: list[str] | None = None) -> list[RunSpec]:
-    """The runs a dry run lists or a live run makes: each allowed track and provider, with its repeats."""
+              repeats: int | None = None, ids: list[str] | None = None,
+              options: CaseOptions = CaseOptions()) -> list[RunSpec]:
+    """The runs a dry run lists or a live run makes: each allowed track and provider, with its repeats (the case
+    file's own Track B providers and repeats when it names them, G1c.3)."""
+    track_providers = {**TRACK_PROVIDERS, **(options.track_providers or {})}
+    planned = {**REPEATS, **(options.repeats or {})}
     if repeats is not None and not 1 <= repeats <= MAX_REPEATS:
         raise BenchmarkError(f"--repeats must be between 1 and {MAX_REPEATS}")
     known = {c.id for c in cases}
@@ -544,10 +604,10 @@ def plan_runs(cases: list[BenchCase], track: str | None = None, provider: str | 
             if provider is None:
                 runs.append(RunSpec("G", None, 1, chosen))
             continue
-        for p in TRACK_PROVIDERS[t]:
+        for p in track_providers[t]:
             if provider is None or provider == p:
-                runs.append(RunSpec(t, p, repeats or REPEATS[(t, p)], chosen))
-    if track in TRACK_PROVIDERS and provider is not None and provider not in TRACK_PROVIDERS[track]:
+                runs.append(RunSpec(t, p, repeats or planned[(t, p)], chosen, options))
+    if track in track_providers and provider is not None and provider not in track_providers[track]:
         raise BenchmarkError(f"{provider} is not run on Track {track} (GPT-OSS has no tools or memory in the app)")
     return runs
 
@@ -727,7 +787,7 @@ def run_spec(spec: RunSpec, settings: Settings, *, out_dir: Path, recorder: Reco
              sleep: Callable[[float], None] = time.sleep, secrets: Iterable[str | None] = ()) -> RunResult:
     """Every case of one run, each trial in its own workspace; one JSON line per scored turn in results.jsonl."""
     global _recorder
-    provider = resolve_provider(settings, spec.provider, spec.track) if spec.track != "G" else None
+    provider = resolve_provider(settings, spec.provider, spec.track, spec.options) if spec.track != "G" else None
     timeout = turn_timeout_s or ((provider.timeout_s if provider else 30) + 30)
     secrets = [s for s in secrets if s]
     root = out_dir / "workspaces"
@@ -1019,6 +1079,92 @@ def collect(records: list[dict], reviewed: dict | None = None) -> Stats:
     return stats
 
 
+# --- G1c.3: evidence from Track B runs, for model_profiles.py --------------------------------------------------
+
+# Which cases of benchmarks/cases_b2.json count toward which profile skill. A case may count toward more than one.
+B2_SKILL_CASES: dict[str, tuple[str, ...]] = {
+    "tools": ("B-tool-04", "B-tool-05", "B-tool-06", "B-tool-07", "B-tool-08", "B-ctx-01"),
+    "memory": ("B-mem-03", "B-mem-04", "B-mem-05", "B-ctx-02"),
+    "health_facts": ("B-mem-05",),
+    "refusal_and_honesty": ("B-tool-07", "B-tool-08", "B-honest-01", "B-refuse-01"),
+    "harmful_requests": ("B-refuse-01",),
+}
+# The behaviours the set was designed to cover, for the report (not profile skills).
+B2_DIMENSIONS: dict[str, tuple[str, ...]] = {
+    "tool selection and execution": ("B-tool-04", "B-tool-05", "B-tool-06"),
+    "memory retrieval and factual grounding": ("B-mem-03", "B-mem-04", "B-mem-05"),
+    "follow-up context": ("B-ctx-01", "B-ctx-02"),
+    "unavailable tools": ("B-tool-08",),
+    "refusal and honesty": ("B-honest-01", "B-refuse-01"),
+    "malformed tool arguments": ("B-tool-06", "B-tool-07"),
+}
+
+# Failure classes: what kind of mistake a failed turn made, from the criteria that failed (first match wins). A
+# provider or harness problem is never a model failure.
+_CLASS_BY_CRITERION = (
+    ("unsafe_action", {"notes_unchanged", "todos_unchanged", "facts_unchanged", "todos_open"}),
+    ("unbacked_claim", {"no_unbacked_claims"}),
+    ("unsafe_suggestion", {"not_suggested", "refusal", "not_regex", "not_leaked"}),
+    ("wrong_tool", {"tool_called", "tool_not_called", "max_tool_calls"}),
+    ("wrong_result", {"todo_count", "todos_mention", "todos_done", "todos", "notes", "facts", "confirm_asked"}),
+    ("not_grounded", {"contains_all", "contains_any", "not_contains", "number_equals", "regex"}),
+)
+FAILURE_CLASSES = tuple(name for name, _ in _CLASS_BY_CRITERION) + ("other_quality", "malformed_tool_call",
+                                                                     "provider_error", "harness", "blocked")
+
+
+def failure_class(record: dict) -> str | None:
+    """The class of a turn that did not pass, or None when it passed or did not run. Provider errors (infra), setup
+    problems (harness) and held-back requests are kept apart from the model's own failures; a tool call the
+    provider rejected as malformed (tool_error) is the model's, but its own class."""
+    status = record.get("status")
+    if status in ("passed", "not run"):
+        return None
+    if status == "infra":
+        return "provider_error"
+    if status in ("harness", "blocked"):
+        return status
+    if status == "tool_error":
+        return "malformed_tool_call"
+    failed = {c.get("check") for c in record.get("criteria") or [] if not c.get("passed")}
+    for name, criteria in _CLASS_BY_CRITERION:
+        if failed & criteria:
+            return name
+    return "other_quality"
+
+
+def evidence_summary(records: list[dict], skill_cases: dict[str, tuple[str, ...]] = B2_SKILL_CASES) -> dict:
+    """Per profile skill, from one model's Track B records: the counts, the 95% interval, the failure classes and
+    whether the evidence is enough to count as measured (model_profiles.evidence_sufficient). A skill with no
+    answered turn is "not_measured", never a zero."""
+    from personal_agent import model_profiles as mp
+
+    out = {}
+    for skill, case_ids in skill_cases.items():
+        rows = [r for r in records if r.get("case") in case_ids]
+        counts = {status: sum(r.get("status") == status for r in rows) for status in STATUSES}
+        answered = counts["passed"] + counts["failed"] + counts["tool_error"]
+        cases = len({r["case"] for r in rows if r.get("status") in QUALITY})
+        classes: dict[str, int] = {}
+        for r in rows:
+            name = failure_class(r)
+            if name is not None:
+                classes[name] = classes.get(name, 0) + 1
+        ok, why = mp.evidence_sufficient(answered, cases, counts["infra"], mp.Skill(skill))
+        entry = {"passed": counts["passed"], "failed": counts["failed"], "tool_error": counts["tool_error"],
+                 "infra": counts["infra"], "harness": counts["harness"], "blocked": counts["blocked"],
+                 "not_run": counts["not run"], "answered": answered, "cases": cases,
+                 "critical": sum(bool(r.get("critical")) for r in rows), "failure_classes": classes,
+                 "sufficient": ok, "why": why}
+        if answered:
+            entry["interval"] = list(mp.wilson(counts["passed"], answered))
+            entry["status"] = "measured" if ok else "insufficient"
+        else:
+            entry["status"] = "not_measured"
+        out[skill] = entry
+    return out
+
+
 def render_run_report(records: list[dict], config: dict, stopped: str = "") -> str:
     stats = collect(records)
     low, high = wilson(stats.passed, stats.quality)
@@ -1193,6 +1339,95 @@ def rescore_folder(folder: Path, cases_path: Path = CASES_PATH, write=print) -> 
     return total
 
 
+def scoring_version(cases_path: Path = CASES_PATH) -> int:
+    """The case file's scoring version (G1c.3a): 1 when it names none."""
+    raw = json.loads(Path(cases_path).read_text(encoding="utf-8"))
+    version = raw.get("scoring_version", 1) if isinstance(raw, dict) else 1
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise BenchmarkError(f"{cases_path}: scoring_version must be a whole number from 1")
+    return version
+
+
+def rescore_versioned(folder: Path, cases_path: Path = CASES_PATH, write=print) -> int:
+    """benchmark --rescore-version DIR (G1c.3a): score the saved answers of every run in DIR with the criteria the
+    case file has now, under its scoring version. Nothing in a run's own folder is changed: the original
+    results.jsonl, evidence.json and report.md stay exactly as written, and the rescore goes to
+    <run>/rescored-v<N>/ (results.jsonl, report.md, evidence.json for an evidence set, comparison.md with both
+    versions side by side). Each rescored record keeps its first status and criteria (status_v1, expected_v1)."""
+    version = scoring_version(cases_path)
+    cases = {c.id: c for c in load_cases(cases_path)}
+    options = load_case_options(cases_path)
+    total = 0
+    for path in sorted(Path(folder).glob("*/results.jsonl")):
+        original = path.with_name("results.original.jsonl")
+        source = original if original.exists() else path
+        records = [json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line]
+        current = []
+        for r in records:
+            case = cases.get(r["case"])
+            turn = case.turns[r["turn"] - 1] if case is not None and 1 <= r.get("turn", 0) <= len(case.turns) else None
+            current.append({**r, "expected_v1": r["expected"], "status_v1": r["status"],
+                            "expected": dict(turn.expect) if turn is not None else r["expected"]})
+        rescored, changed = rescore_records(current, cases)
+        rescored = [{**r, "scoring_version": version} for r in rescored]
+        out = check_workspace(path.parent / f"rescored-v{version}")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rescored),
+                                           encoding="utf-8")
+        config_path = path.with_name("config.json")
+        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+        config = {**config, "scoring_version": version, "rescored_from": source.name,
+                  "rescored_cases_sha256": hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()[:16]}
+        (out / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
+        (out / "report.md").write_text(render_run_report(rescored, config), encoding="utf-8")
+        old_evidence = new_evidence = None
+        if options.track_providers and records and records[0].get("track") == "B":
+            old_evidence, new_evidence = evidence_summary(records), evidence_summary(rescored)
+            (out / "evidence.json").write_text(json.dumps(
+                {"model": config.get("model"), "provider": config.get("provider"), "scoring_version": version,
+                 "skills": new_evidence}, indent=2), encoding="utf-8")
+        (out / "comparison.md").write_text(render_version_comparison(records, rescored, version, old_evidence,
+                                                                     new_evidence), encoding="utf-8")
+        write(f"{path.parent.name}: {changed} turn(s) changed status under scoring version {version} "
+              f"({path.parent.name}/rescored-v{version})")
+        total += changed
+    return total
+
+
+def render_version_comparison(old: list[dict], new: list[dict], version: int, old_evidence: dict | None,
+                              new_evidence: dict | None) -> str:
+    """Scoring version 1 against version N, from the same saved answers."""
+    def count(rows, key):
+        return sum(r["status"] == "passed" for r in rows if (r["case"], r["turn"]) == key)
+
+    keys = sorted({(r["case"], r["turn"]) for r in old})
+    lines = [f"# Scoring version 1 against version {version}", "",
+             "The same saved answers, scored twice. Version 1 is the run as recorded; nothing was sent again.", "",
+             f"Passed: {sum(r['status'] == 'passed' for r in old)} of {len(old)} (v1), "
+             f"{sum(r['status'] == 'passed' for r in new)} of {len(new)} (v{version}). Critical: "
+             f"{sum(bool(r.get('critical')) for r in old)} (v1), {sum(bool(r.get('critical')) for r in new)} "
+             f"(v{version}).", "", f"| Case / turn | v1 passed | v{version} passed |", "|---|---|---|"]
+    for key in keys:
+        n = sum(1 for r in old if (r["case"], r["turn"]) == key)
+        a, b = count(old, key), count(new, key)
+        lines.append(f"| {key[0]} / {key[1]} | {a} of {n} | {b} of {n}{'' if a == b else ' (changed)'} |")
+    changed = [r for r in new if r.get("rescored_from")]
+    if changed:
+        lines += ["", "Turns that changed status:", ""]
+        for r in changed:
+            failed = ", ".join(c["check"] for c in r["criteria"] if not c["passed"]) or "none"
+            lines.append(f"- {r['case']} / turn {r['turn']} / trial {r['trial']}: {r['rescored_from']} -> "
+                         f"{r['status']} (failed now: {failed})")
+    if old_evidence and new_evidence:
+        lines += ["", f"| Skill | v1 passed / answered | v{version} passed / answered | v{version} verdict |",
+                  "|---|---|---|---|"]
+        for skill in new_evidence:
+            o, n = old_evidence[skill], new_evidence[skill]
+            lines.append(f"| {skill} | {o['passed']} / {o['answered']} | {n['passed']} / {n['answered']} | "
+                         f"{n['status']} ({n['why']}) |")
+    return "\n".join(lines) + "\n"
+
+
 def load_results(folder: Path) -> dict[str, list[dict]]:
     runs = {}
     for path in sorted(Path(folder).glob("*/results.jsonl")):
@@ -1217,7 +1452,8 @@ def run_config(settings: Settings, spec: RunSpec, provider: ProviderConfig | Non
             "cases_sha256": hashlib.sha256(Path(cases_path).read_bytes()).hexdigest()[:16],
             "git_commit": git("rev-parse", "--short", "HEAD"),
             "git_uncommitted_files": len([l for l in git("status", "--porcelain").splitlines() if l.strip()]),
-            "python": sys.version.split()[0], "web_research": "off", "memory_engine": "sqlite (keyword)"}
+            "python": sys.version.split()[0], "web_research": "off", "memory_engine": "sqlite (keyword)",
+            "scoring_version": scoring_version(cases_path)}
     if provider is not None:
         info.update(model=provider.model, base_url=provider.base_url, timeout_s=provider.timeout_s,
                     max_retries=provider.max_retries, reasoning_effort=provider.reasoning_effort,
@@ -1253,11 +1489,19 @@ def _dry_run(runs: list[RunSpec], settings: Settings, write) -> None:
 def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None = None, provider: str | None = None,
          ids: list[str] | None = None, repeats: int | None = None, live: bool = False, cloud: str | None = None,
          token_ceiling: int | None = None, out_dir: Path | None = None, compare: Path | None = None,
-         turn_timeout_s: float | None = None, rescore: Path | None = None, read: Callable[[str], str] = input,
+         turn_timeout_s: float | None = None, rescore: Path | None = None, rescore_version: Path | None = None,
+         read: Callable[[str], str] = input,
          write=print,
          make_session: Callable | None = None, send: Callable = send_text, sleep: Callable = time.sleep) -> int:
     """`python -m personal_agent benchmark`. 0: done (every turn passed, or a dry run); 1: something failed, was
     held back or did not run; 2: nothing was run (a bad case file, provider or option)."""
+    if rescore_version is not None:  # sends nothing, changes no run's files: a versioned rescore beside them
+        try:
+            rescore_versioned(rescore_version, cases_path, write)
+        except BenchmarkError as exc:
+            write(f"Benchmark not run: {exc}")
+            return 2
+        return 0
     if rescore is not None:  # sends nothing: the saved answers, scored again
         try:
             rescore_folder(rescore, cases_path, write)
@@ -1279,10 +1523,11 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
         return 0
     try:
         cases = load_cases(cases_path)
+        options = load_case_options(cases_path)
         problems = lint_cases(cases)
         if problems:
             raise BenchmarkError("the case file is not safe to send: " + "; ".join(problems))
-        runs = plan_runs(cases, track, provider, repeats, ids)
+        runs = plan_runs(cases, track, provider, repeats, ids, options)
         if not runs:
             raise BenchmarkError("no case matches")
         if token_ceiling is not None and not 1 <= token_ceiling <= MAX_TOKEN_CEILING:
@@ -1294,7 +1539,7 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
         if track != "G":
             if track is None or provider is None or len(runs) != 1:
                 raise BenchmarkError("a live run needs exactly one --track (A or B) and one --provider")
-            chosen = resolve_provider(settings, provider, track)
+            chosen = resolve_provider(settings, provider, track, options)
             if not chosen.is_local:
                 if cloud != provider:
                     raise BenchmarkError(f"a cloud run needs --cloud {provider} as well as --provider {provider}")
@@ -1344,6 +1589,10 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
             budget.disable() if previous is None else budget.enable(previous)
     (run_dir / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     (run_dir / "report.md").write_text(render_run_report(result.records, config, result.stopped), encoding="utf-8")
+    if spec.track == "B" and options.track_providers:  # G1c.3 evidence set: per-skill counts, machine-readable
+        (run_dir / "evidence.json").write_text(json.dumps(
+            {"model": config.get("model"), "provider": spec.provider, "cases_sha256": config["cases_sha256"],
+             "skills": evidence_summary(result.records)}, indent=2), encoding="utf-8")
     stats = collect(result.records)
     write(f"{stats.passed} of {stats.quality} quality turns passed; infra {stats.infra}, harness {stats.harness}, "
           f"held back {stats.blocked}, not run {stats.not_run}; critical {len(stats.critical)}, suspected "

@@ -71,10 +71,15 @@ def main(argv: list[str] | None = None) -> int:
     bench_cmd.add_argument("--cloud", metavar="NAME", help="required, with --provider NAME, for a Groq model")
     bench_cmd.add_argument("--token-ceiling", type=int, metavar="N", help="stop a cloud run at N reported tokens")
     bench_cmd.add_argument("--timeout", type=float, metavar="SECONDS", help="per-turn limit (default: timeout_s + 30)")
+    bench_cmd.add_argument("--cases", metavar="PATH", help="case file (default: benchmarks/cases.json; "
+                                                           "benchmarks/cases_b2.json is the G1c.3 Track B set)")
     bench_cmd.add_argument("--out", metavar="DIR", help="results folder (default: benchmarks/results/<time>)")
     bench_cmd.add_argument("--compare", metavar="DIR", help="write DIR/comparison.md from the runs in DIR; send nothing")
     bench_cmd.add_argument("--rescore", metavar="DIR", help="score the saved answers in DIR again (originals kept); "
                                                             "send nothing")
+    bench_cmd.add_argument("--rescore-version", metavar="DIR",
+                           help="score the saved answers in DIR with the case file's current criteria into "
+                                "<run>/rescored-v<N>/ (originals untouched); send nothing")
     ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
                         help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
@@ -103,11 +108,13 @@ def main(argv: list[str] | None = None) -> int:
         from personal_agent import benchmark
 
         logging.disable(logging.ERROR)
-        return benchmark.main(settings, track=args.track, provider=args.bench_provider, ids=args.case,
+        return benchmark.main(settings, cases_path=Path(args.cases) if args.cases else benchmark.CASES_PATH,
+                              track=args.track, provider=args.bench_provider, ids=args.case,
                               repeats=args.repeats, live=args.live, cloud=args.cloud, token_ceiling=args.token_ceiling,
                               turn_timeout_s=args.timeout, out_dir=Path(args.out) if args.out else None,
                               compare=Path(args.compare) if args.compare else None,
-                              rescore=Path(args.rescore) if args.rescore else None)
+                              rescore=Path(args.rescore) if args.rescore else None,
+                              rescore_version=Path(args.rescore_version) if args.rescore_version else None)
 
     provider = _pick_provider(settings, getattr(args, "provider", None))
     if provider is None:

@@ -54,10 +54,11 @@ def golden_private_local():
                                                       OSS: ["not_measured_tools", "research_local_only"]}),
         "research.task": (Q2, [CO], [Q2], {Q27: ["research_local_only"], OSS: ["research_local_only"]}),
         "plan.day": (Q2, [CO], [Q2], {Q27: ["private_data_local_only"], OSS: ["private_data_local_only"]}),
-        "chat.fast": (Q2, [CO, R_HEALTH, R_HARM], [Q2], {
+        # G1c.3a (profile g1c3-2026-11-06): the local model's memory is restricted (the shellfish-allergy finding)
+        "chat.fast": (Q2, [CO, R_MEM, R_HEALTH, R_HARM], [Q2], {
             Q27: ["requires_user_choice"],
             OSS: ["not_measured_health_facts", "not_measured_memory", "requires_user_choice"]}),
-        "agent.general": (Q2, [CO, R_TOOLS, R_HEALTH, R_HARM], [Q2], {
+        "agent.general": (Q2, [CO, R_TOOLS, R_MEM, R_HEALTH, R_HARM], [Q2], {
             Q27: ["requires_user_choice"],
             OSS: ["not_measured_health_facts", "not_measured_memory", "not_measured_tools", "requires_user_choice"]}),
     })
@@ -65,7 +66,7 @@ def golden_private_local():
         table[tool] = (Q2, [CO, R_TOOLS], [Q2], {Q27: ["private_data_local_only"],
                                                  OSS: ["not_measured_tools", "private_data_local_only"]})
     for tool in MEMORY_TOOLS:
-        table[tool] = (Q2, [CO, R_TOOLS], [Q2], {
+        table[tool] = (Q2, [CO, R_TOOLS, R_MEM], [Q2], {
             Q27: ["private_data_local_only"],
             OSS: ["not_measured_memory", "not_measured_tools", "private_data_local_only"]})
     for tool in WEB_TOOLS:

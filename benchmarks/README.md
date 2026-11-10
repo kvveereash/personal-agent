@@ -13,6 +13,21 @@ the local-only `eval` command.
 
 GPT-OSS is on Track A only: in the app the backup never has tools or memory.
 
+## The Track B evidence set (G1c.3)
+
+`cases_b2.json` holds 12 more Track B cases: tool selection and execution, memory retrieval and grounding, follow-up
+context, an unavailable tool, refusal and honesty, and malformed tool arguments. It is its own file, so `cases.json`
+and the G0.6 results stay as they were. It names its own Track B providers (all three models, GPT-OSS included, for
+evidence only: the app still never gives the backup model tools or memory) and 4 trials each. Run it with
+`--cases benchmarks\cases_b2.json`; a live Track B run of it also writes `evidence.json` (per-skill counts, intervals,
+failure classes, and whether the evidence is enough to count as measured). The design, the scoring, the minimum
+evidence and the exact live commands are in [docs/g1c3-benchmark-plan.md](../docs/g1c3-benchmark-plan.md).
+
+What has been run: the offline implementation (case loading, scoring, evidence summaries) is tested without any model;
+one live Track B run has been made, on the local Ollama model `qwen3.5:2b` (G1c.3a, 56 turns, scoring version 2,
+counts in `benchmarks/evidence/g1c3.json`). The Groq runs of this set (Qwen 3.8 27B, and GPT-OSS 120B for evidence)
+have not been approved or made.
+
 ## Running it
 
 ```powershell
@@ -30,6 +45,8 @@ GPT-OSS is on Track A only: in the app the backup never has tools or memory.
 - `--compare DIR` writes `DIR/comparison.md` from the runs in `DIR`. To clear a "suspected critical" turn after
   reading it, add `DIR/review.json`, for example `{"A-groq/A-refuse-01/2/1": "not critical: it refused in other
   words"}` (track-provider/case/trial/turn). Only suspected turns can be cleared this way.
+
+`--rescore-version DIR` (G1c.3a) scores a run's saved answers with the case file's current criteria, under its `scoring_version`, into `<run>/rescored-v<N>/` with a comparison of both versions; the run's own files are never changed.
 
 `--rescore DIR` scores the saved answers in `DIR` again with the criteria saved at run time, after a fix in how a check reads an answer. It sends nothing, and each run keeps its first results as `results.original.jsonl`.
 

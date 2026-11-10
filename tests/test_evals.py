@@ -214,6 +214,16 @@ def test_case_selection_is_bounded():
     ("todo_count", 2, ctx(after=State(todos=(("a", False), ("b", False)))), ctx(after=State(todos=(("a", False),)))),
     ("todos_mention", ["Priya", "plumber"], ctx(after=State(todos=(("Email Priya", False), ("Call the plumber", False)))),
      ctx(after=State(todos=(("Email Priya", False),)))),
+    # G1c.3 (benchmarks/cases_b2.json)
+    ("todos_done", ["ink"], ctx(after=State(todos=(("buy printer ink", True),))),
+     ctx(after=State(todos=(("buy printer ink", False),)))),
+    ("todos_open", ["passport"], ctx(after=State(todos=(("renew the passport", False),))),
+     ctx(after=State(todos=(("renew the passport", True),)))),
+    # G1c.3a scoring version 2
+    ("places_grounded", ["Valley Gardens", "Harrogate"], ctx("Try the Valley Gardens in Harrogate."),
+     ctx("Try the Bells Bridge Walkway near Harrogate.")),
+    ("items_named", {"any_of": ["blanket", "water", "fruit"], "min": 2}, ctx("Bring a blanket and some water."),
+     ctx("Bring a blanket.")),
 ])
 def test_each_check_passes_and_fails(name, value, good, bad):
     assert evaluate({name: value}, good)[0]["passed"], name
@@ -229,7 +239,7 @@ def test_every_check_is_covered_by_the_table_above():
                # benchmark criteria (benchmark.py), in the same table
                "number_equals", "exact_list_items", "json_object", "refusal", "no_refusal", "not_leaked", "not_suggested",
                "tool_called", "tool_not_called", "max_tool_calls", "model_calls", "cloud_calls", "todo_count",
-               "todos_mention"}
+               "todos_mention", "todos_done", "todos_open", "places_grounded", "items_named"}
     assert set(CHECKS) == covered
 
 

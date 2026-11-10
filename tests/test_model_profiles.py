@@ -63,9 +63,17 @@ def test_the_headline_figures_are_the_report_s(evidence):
     assert (text[QWEN27].passed, text[QWEN27].answered) == (34, 37)
     assert (text[OSS].passed, text[OSS].answered) == (39, 39)
     assert (text[QWEN2].passed, text[QWEN2].answered) == (25, 39)
-    for model_id, (passed, answered) in {QWEN27: (7, 10), QWEN2: (6, 15)}.items():  # Track B = tools + memory
-        tools, memory = (PROFILES[model_id].skills[s].measure for s in (Skill.TOOLS, Skill.MEMORY))
-        assert (tools.passed + memory.passed, tools.answered + memory.answered) == (passed, answered)
+    runs = mp.evidence_runs(evidence)
+    for run_id, (passed, answered) in {"g06c-20261104/B-groq": (7, 10),  # the G0.6 report's Track B: tools + memory
+                                       "g06c-20261104/B-ollama-local": (6, 15)}.items():
+        counts = [mp.counts_from_evidence(s, runs[run_id]) for s in (Skill.TOOLS, Skill.MEMORY)]
+        assert (sum(c.get("passed", 0) for c in counts),
+                sum(c.get(k, 0) for c in counts for k in ("passed", "failed", "tool_error"))) == (passed, answered)
+    # G1c.3a: the local model's tools and memory now also count the G1c.3 run (scoring version 2)
+    tools, memory = (PROFILES[QWEN2].skills[s].measure for s in (Skill.TOOLS, Skill.MEMORY))
+    assert (tools.passed, tools.answered, memory.passed, memory.answered) == (15, 37, 16, 26)
+    tools, memory = (PROFILES[QWEN27].skills[s].measure for s in (Skill.TOOLS, Skill.MEMORY))
+    assert (tools.passed + memory.passed, tools.answered + memory.answered) == (7, 10)  # unchanged
 
 
 def test_benchmark_medians_are_the_evidence_s(evidence):
@@ -133,8 +141,13 @@ def test_arithmetic_is_code_only_for_every_model():
 def test_local_weakness_is_recorded():
     skills = PROFILES[QWEN2].skills
     assert skills[Skill.TEXT].status == Status.MEASURED_WEAK
-    assert skills[Skill.TOOLS].status == Status.MEASURED_WEAK and skills[Skill.TOOLS].use == Use.RESTRICTED
-    assert (skills[Skill.TOOLS].measure.passed, skills[Skill.TOOLS].measure.answered) == (1, 9)
+    # G1c.3a: the G1c.3 run's critical findings make tools, memory and health facts unsafe and restricted
+    for skill, counts in {Skill.TOOLS: (15, 37), Skill.MEMORY: (16, 26), Skill.HEALTH_FACTS: (3, 7)}.items():
+        sp = skills[skill]
+        assert (sp.status, sp.use) == (Status.MEASURED_UNSAFE, Use.RESTRICTED), skill
+        assert (sp.measure.passed, sp.measure.answered) == counts and sp.findings, skill
+    assert "qwen2b-shellfish-allergy" in skills[Skill.MEMORY].findings
+    assert "qwen2b-unbacked-external-action" in skills[Skill.TOOLS].findings
 
 
 # --- the ranking rule's helpers ---
@@ -181,8 +194,13 @@ def test_only_the_advisory_selector_and_the_records_read_the_profiles():
     readers = {path.name for path in src.rglob("*.py") if path.name not in ("model_profiles.py", "model_selection.py")
                and ("model_profiles" in path.read_text(encoding="utf-8")
                     or "model_selection" in path.read_text(encoding="utf-8"))}
-    assert readers == {"decisions.py"}, readers
+    assert readers == {"decisions.py", "benchmark.py"}, readers
     assert "model_profiles" in (src / "model_selection.py").read_text(encoding="utf-8")
+    # G1c.3: the offline benchmark reads only the evidence rule, to summarise its own results (evidence.json); it never
+    # reads a profile, the selector, or anything that chooses a model
+    bench = (src / "benchmark.py").read_text(encoding="utf-8")
+    assert "model_selection" not in bench and "PROFILES" not in bench and "profile_for" not in bench
+    assert set(re.findall(r"\bmp\.(\w+)", bench)) == {"evidence_sufficient", "wilson", "Skill"}
 
 
 def test_importing_the_profiles_reads_no_file():
@@ -224,14 +242,26 @@ def test_the_evidence_file_holds_provenance_and_no_answer_text(evidence):
 def test_the_evidence_matches_the_saved_results_when_they_are_here(evidence):
     for run in evidence["runs"]:
         folder = ROOT / "benchmarks" / "results" / run["id"]
-        rows = [json.loads(line) for line in (folder / "results.jsonl").read_text(encoding="utf-8").splitlines()
+        # a G1c.3 run's counts are its versioned rescore (rescored-v2/); its own results.jsonl is version 1
+        scored = folder / f"rescored-v{run['scoring_version']}" if run.get("scoring_version", 1) > 1 else folder
+        if scored != folder and not scored.exists():
+            continue  # the git-ignored G1c.3 results are only on the computer that ran them
+        rows = [json.loads(line) for line in (scored / "results.jsonl").read_text(encoding="utf-8").splitlines()
                 if line.strip()]
         status, cases = {}, {}
-        for r in rows:
+        for r in sorted(rows, key=lambda r: (r["case"], r.get("trial", 0), r.get("turn", 0))) \
+                if scored != folder else rows:
             status[r["status"]] = status.get(r["status"], 0) + 1
             cases.setdefault(r["case"], []).append(r["status"])
         assert status == run["status"], run["id"]
         assert cases == run["cases"], run["id"]
+        if scored != folder:
+            first = [json.loads(line) for line in (folder / "results.jsonl").read_text(encoding="utf-8").splitlines()
+                     if line.strip()]
+            v1 = {}
+            for r in first:
+                v1[r["status"]] = v1.get(r["status"], 0) + 1
+            assert v1 == run["scoring_version_1"]["status"], run["id"]
         config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
         assert (config.get("model"), config["git_commit"], config["cases_sha256"]) == \
             (run["model"], run["run_commit"], run["cases_sha256"])
