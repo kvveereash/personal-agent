@@ -17,6 +17,11 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
   - **Unchanged:** schemas, tool definitions and sizes, confirmations, the claim notes, the budget, routing.
   - New check codes: `action_claim_replaced`, `action_rejection_noted`, `action_result_noted`.
   - Tests: `test_tool_integrity.py` (90).
+  - Fixed a flaky test: the decision-record privacy test no longer scans for short strings such as "391", which
+    random session ids could contain. It uses high-entropy canaries, checks every field of the parsed records and
+    their schema, and has a regression test of its own.
+  - Found, not changed: CrewAI's lock streams on `%TEMP%\crewai` (2,521 on the development machine) make new
+    locks fail on Windows. Tests were run with a fresh temp folder; cleanup steps are in the G0.3 doc.
 - G0.3d, bounded conversation context on the hosted app (`bounded_context.py`, `docs/g0.3-token-budget.md`; not
   deployed).
   - **The problem:** on staging, "add eggs" fitted in a fresh session and was refused as "too large" as a sixth

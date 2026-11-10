@@ -351,34 +351,103 @@ def test_a_missing_key_and_cloud_off_are_refusals(cloud, monkeypatch):  # noqa: 
 
 # --- no private text, ever ---
 
+# High-entropy synthetic canaries, one per kind of private data. Each holds Q, Z and X, which are never hex digits,
+# so no record id (lowercase hex), timing or count can contain one by chance. The calculator's answer is checked as
+# the calculator writes it and without grouping: 12 digits no record field can produce by coincidence.
+CANARIES = {
+    "request": "QZXREQ7K2M9TQZ",
+    "fact": "QZXFACT4V8N1QZ",
+    "todo": "QZXTODO6J3P5QZ",
+    "note_name": "QZXNOTEN2R7WQZ",
+    "note_body": "QZXNOTEB9L4CQZ",
+    "chat": "QZXCHAT1H6YDQZ",
+    "research": "QZXRSRCH5G8UQZ",
+    "verify": "QZXVRFY3F7KEQZ",
+    "agent": "QZXAGNT8D2SBQZ",
+    "cloud": "QZXCLOUD4T9MQZ",
+    "long": "QZXLONG7W1VAQZ",
+}
+CALC_QUESTION, CALC_ANSWERS = "what is 104729 * 1299709?", ("136117223861", "136,117,223,861")
+SECRETS = (baseline.FAKE_KEY, baseline.DEMO_KEY)
+
+
+def leaked(lines: list[str], words) -> list[tuple[str, str]]:
+    """(word, where) for every canary found: in any key or string value of the parsed records, every field included,
+    and in the raw line as written (so nothing hides in an escape)."""
+    found = []
+    for line in lines:
+        strings = []
+
+        def walk(value, path):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    strings.append((str(key), f"{path}.{key} (key)"))
+                    walk(item, f"{path}.{key}")
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    walk(item, f"{path}[{i}]")
+            elif value is not None:
+                strings.append((str(value), path))
+        walk(json.loads(line), "record")
+        strings.append((line, "raw line"))
+        found += [(word, where) for word in words for text, where in strings if word in text]
+    return found
+
+
+def test_the_canary_check_ignores_random_ids_and_metrics_and_catches_a_leak():
+    """The old check looked for "391" (17 * 23) in the raw bytes and failed whenever a random session id held it."""
+    clean = {"v": 1, "id": "45dc339195754edca0a47d42cec0391a", "session": "391391391391391391391391391391ab",
+             "latency_ms": {"total": 391, "model": 136117}, "tokens": {"status": "measured", "prompt": 391}}
+    words = list(CANARIES.values()) + list(CALC_ANSWERS) + list(SECRETS)
+    assert leaked([json.dumps(clean)], words) == []
+    for where in ("id", "reason"):
+        dirty = dict(clean, **{where: f"x{CANARIES['fact']}x"})
+        assert leaked([json.dumps(dirty)], words) == [(CANARIES["fact"], f"record.{where}"),
+                                                      (CANARIES["fact"], "raw line")]
+    nested = dict(clean, checks={"codes": [CALC_ANSWERS[1]]})
+    assert (CALC_ANSWERS[1], "record.checks.codes[0]") in leaked([json.dumps(nested)], words)
+    escaped = json.dumps({"reason": f"café {CANARIES['todo']}"})  # json escapes the é in the raw line
+    assert (CANARIES["todo"], "record.reason") in leaked([escaped], words)
+
+
 def test_no_request_data_answer_or_key_reaches_the_records(tmp_path):
+    c = CANARIES
     messages = [
-        f"remember that {CANARY}fact Zebulon lives in Quixville",
-        f'add "{CANARY}todo buy zircon" to my to-dos',
-        f"save a note called {CANARY}note: {CANARY}body text",
-        f"read note {CANARY}note",
-        "what is 17 * 23?",
-        f"tell me about {CANARY}chat",
-        f"research the history of {CANARY}research",
-        f"verify {CANARY}verify is true",
-        f"{CANARY}agent please organise my week",
+        f"remember that {c['fact']} Zebulon lives in Quixville",
+        f'add "{c["todo"]} buy zircon" to my to-dos',
+        f"save a note called {c['note_name']}: {c['note_body']} text",
+        f"read note {c['note_name']}",
+        CALC_QUESTION,
+        f"tell me about {c['chat']}",
+        f"research the history of {c['research']}",
+        f"verify {c['verify']} is true",
+        f"{c['agent']} please organise my week",
         "delete #1",
-        f"/cloud {CANARY}cloud question",
-        "x" * (chat.MAX_REQUEST_CHARS + 1) + CANARY,
+        f"/cloud {c['cloud']} question",
+        "x" * (chat.MAX_REQUEST_CHARS + 1) + c["long"],
         "memory status",
     ]
+    replies = []
     with evals.local_network_only():
         for config in ("private-web", "private-noweb"):
             s = session(config, tmp_path)
             try:
                 for message in messages:
-                    s.reply(message)
-                assert len(records(s)) == len(messages)
+                    replies.append(s.reply(message).text)
+                written = records(s)
+                assert len(written) == len(messages)
+                for record in written:  # the schema's own fields, nothing else, already validated
+                    assert tuple(record) == decisions.FIELDS and validate(record) == record
             finally:
                 s.close()
-    text = all_bytes(tmp_path)
-    for word in (CANARY, "Zebulon", "Quixville", "zircon", "stand-in", "1. Gym", baseline.FAKE_KEY, "391"):
-        assert word not in text, word
+    assert any(answer in reply for reply in replies for answer in CALC_ANSWERS)  # the calculator did answer
+    lines = [line for p in tmp_path.rglob("decisions*.jsonl") for line in p.read_text(encoding="utf-8").splitlines()]
+    assert lines
+    replies_seen = [r for r in replies if len(r) >= 12 and not r.startswith(("Personal Agent", "Memory"))]
+    words = (list(c.values()) + list(CALC_ANSWERS) + list(SECRETS)
+             + ["Zebulon", "Quixville", "zircon", "stand-in agent answer", "stand-in chat answer"])
+    assert leaked(lines, words) == []
+    assert leaked(lines, replies_seen) == []  # no reply as shown, whole
 
 
 # --- recording never gets in the way ---
