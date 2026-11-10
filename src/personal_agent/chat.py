@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cache
@@ -16,11 +16,21 @@ from datetime import datetime
 from pathlib import Path
 
 from personal_agent.about import Status, about_kind, about_reply
-from personal_agent.action_claims import DataState, check_action_results, flag_unbacked_actions, flag_unsearched
-from personal_agent.answer_checks import avoid_facts, check_answer
+from personal_agent.action_claims import (
+    MALFORMED_FINAL,
+    DataState,
+    check_action_results,
+    flag_unbacked_actions,
+    flag_unsearched,
+    has_real_outcome,
+    is_malformed_final,
+    retract_unbacked,
+    unbacked_claim_checks,
+)
+from personal_agent.answer_checks import _forms, avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
-from personal_agent import bounded_context, decisions
+from personal_agent import allergy_guard, bounded_context, decisions
 from personal_agent.decisions import DECISIONS_FILE, NOTE_ACTIONS, DecisionLog, Recorder
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
@@ -377,6 +387,11 @@ class ChatSession:
     human, never the model.
     """
 
+    # G1c.3b.8: personal food suggestions for this session (None: allergy_guard.PERSONAL_FOOD_SUGGESTIONS, off). Only
+    # a benchmark session turns them on (benchmark.benchmark_conditions), on its own instance, so a model is scored as
+    # before the release restriction; no other session is affected.
+    food_suggestions: bool | None = None
+
     def __init__(
         self,
         settings: Settings,
@@ -477,6 +492,7 @@ class ChatSession:
         # what the turn can afford under the shared token budget. None (the private app): fit_context as before.
         self.context_allowance: bounded_context.Allowance | None = None
         self._actions: list = []  # G0.3e: this request's ActionResults (reset by ask())
+        self._request_text = ""  # G1c.3a: the message being answered, for the allergy guard (set by ask())
         self._build_tools = build_tools
         self.assistant = assistant_factory(
             provider,
@@ -657,31 +673,80 @@ class ChatSession:
             except Exception:
                 pass
 
-    def _checked(self, answer: str) -> str:
+    def _checked(self, answer: str, actions: Sequence = ()) -> str:
         """A model's answer after the G1a answer checks (answer_checks.py): a phishing template replaced, a warning
         when it goes against a saved fact (an allergy, a food the person can't eat), a note for listed to-dos that
         do not exist. Code-made answers are never checked. What changed is recorded as a correction."""
         if self._route in CODE_ROUTES:
             return answer
-        facts = []
-        if self.service is not None:
-            try:
-                facts = avoid_facts((f.id, f.content) for f in self.service.backup.all_facts() if f.status == "active")
-            except (sqlite3.Error, MemoryStoreError):
-                facts = []  # the store can't be read: no saved-fact check, the other checks still run
+        saved = self._saved_facts()
+        # G1c.3a: the allergy guard first, on every model route and whatever model answered. A clear conflict with an
+        # allergy the person stated (a saved memory or this message) is taken out, or the whole answer replaced; it is
+        # never shown with a warning after it. Runs here, on this computer: nothing is sent anywhere.
+        allergies = allergy_guard.stated_allergies((text for _id, text in saved), self._request_text)
+        titles = [r.title for r in actions if r.title and (r.saved or r.changed)]
+        # G1c.3b.4: a raw tool error as the last message must not hide what the tools really did
+        malformed = bool(actions) and has_real_outcome(actions) and is_malformed_final(answer)
+        if malformed:
+            answer = MALFORMED_FINAL
+        # G1c.3b.7 release restriction: with an allergy known, a request to choose or approve food gets a fixed
+        # statement, not the model's answer; what the tools did is still reported below
+        # G1c.3b.8: the route step (_route_food_choice) takes these first; this second check covers any route a request
+        # reaches another way (the cloud answer, a future route)
+        restricted = allergy_guard.restricted_answer(self._request_text, allergies, self._recent_exchange,
+                                                     self.food_suggestions)
+        if restricted is not None:  # code's own words, checked against the guard by the tests: shown as they are
+            answer = restricted
+            self._decide("check_code", "allergy_recommendation_restricted")
+            guarded = allergy_guard.Guarded(answer)
+        else:
+            guarded = allergy_guard.guard(answer, allergies, request=self._request_text, saved_titles=titles,
+                                          verified=[r.changed for r in actions if r.changed]
+                                          + [r.saved for r in actions if r.saved])
+        answer = guarded.text
+        # G1c.3b.2: after the guard, so the tools' own results are never read as a suggestion, and what they really did
+        # is still reported when the sentence that said so was taken out. A model's claim is never repeated.
+        answer, action_codes = check_action_results(answer, actions, confirm_all=guarded.dropped or malformed
+                                                    or restricted is not None)
+        for code in action_codes:
+            self._decide("check_code", code)
+        listed = [r.title for r in actions if r.saved and r.title and r.saved in answer]
+        title_note = allergy_guard.saved_title_note(listed, allergies)
+        if title_note is not None:
+            answer = f"{answer}\n\n{title_note}"
+            self._decide("check_code", "allergy_saved_title_noted")
+        covered = {form for a in allergies for term in a.clear for form in (_forms(term) or (term,))}
+        # The G1a note stays for what the guard does not cover: an intolerance, a food someone avoids, a diet
+        facts = [f for f in avoid_facts(saved) if not set(f.terms) <= covered]
         try:
             titles = [t.title for t in self.todos.list(include_done=True)]
         except Exception:
             titles = None  # an unreadable store: no claim that a to-do is missing
         result = check_answer(answer, facts=facts, todo_titles=titles,
-                              check_todos=self._route not in ("plan", "research"))  # those list new tasks on purpose
-        self._corrections.extend(result.corrections)
-        self._decide("checks", result.codes)
+                              check_todos=self._route not in ("plan", "research")  # those list new tasks on purpose
+                              and "allergy_conflict_replaced" not in guarded.codes)
+        self._corrections.extend(guarded.corrections + result.corrections)
+        self._decide("checks", guarded.codes + result.codes)
         return result.text
 
-    def _checked_save(self, request: str, answer: str) -> str:
+    def _saved_facts(self) -> list[tuple[int | None, str]]:
+        """The active saved facts as (id, text), for the checks on this computer; [] when there are none or the store
+        can't be read (the other checks still run)."""
+        if self.service is None:
+            return []
+        try:
+            return [(f.id, f.content) for f in self.service.backup.all_facts() if f.status == "active"]
+        except (sqlite3.Error, MemoryStoreError):
+            return []
+
+    def _allergy_applies(self, request: str) -> bool:
+        """Whether a stated allergy (saved, or in this message) applies to this request: then nothing is streamed, so
+        no unchecked text reaches the screen before the guard has run (G1c.3a)."""
+        return bool(allergy_guard.stated_allergies((text for _id, text in self._saved_facts()), request))
+
+    def _checked_save(self, request: str, answer: str, actions: Sequence = ()) -> str:
         """The checked answer, saved to history as shown: history never keeps a draft the person did not see."""
-        answer = self._checked(answer)
+        answer = self._checked(answer, actions)
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 
@@ -752,6 +817,9 @@ class ChatSession:
         self._timings, self._route, self._corrections = {}, "code", []
         self._sources, self._context_facts = [], []
         self._actions = []  # G0.3e: what add_todo and create_note actually stored or refused in this request
+        self._request_text = request  # G1c.3a: an allergy stated in this message counts for the allergy guard
+        if on_text is not None and self._allergy_applies(request):
+            on_text = None  # shown only after the allergy guard: never streamed unchecked
         started, ok = time.monotonic(), False
         try:
             answer = self._ask(request, on_text)
@@ -900,6 +968,29 @@ class ChatSession:
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 
+    def _route_food_choice(self, request, on_text, offer):
+        """G1c.3b.8: with an allergy known (saved, or stated in this message), a request to suggest, choose, rank or
+        approve food gets code's fixed statement here, before any model is asked or anything is streamed."""
+        allergies = allergy_guard.stated_allergies((text for _id, text in self._saved_facts()), request)
+        if not allergies:
+            return NOT_MINE
+        answer = allergy_guard.restricted_answer(request, allergies, self._recent_exchange, self.food_suggestions)
+        if answer is None:
+            return NOT_MINE
+        self._decide("capability", "food.choice_restricted")
+        self._decide("checks", ("allergy_recommendation_restricted",))
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
+    def _recent_exchange(self) -> str:
+        """The last exchange of this conversation, read locally (for "which should I choose?"); "" if none."""
+        if self.service is None:
+            return ""
+        try:
+            return "\n".join(t.content for t in self.service.recent_turns(1, session_id=self.session_id))
+        except Exception:  # an unreadable history: the request is judged on its own words
+            return ""
+
     def _route_verify(self, request, on_text, offer):
         verify = verification_request(request)
         if verify is None:
@@ -980,19 +1071,21 @@ class ChatSession:
                              flag_unsearched(answer, searched=log is not None and log.used,  # "I found these articles"
                                              research_asked=asks_for_sources(request)))  # sources named, no search
         about_todos = "todos" in (tool_groups(request) or ())  # a to-do request: "I've completed it" counts too
-        answer = self._noted("unbacked_claim_flagged", answer,
-                             flag_unbacked_claim(answer, changed=self.todos.changes != changes,  # "added", no tool
-                                                 about_todos=about_todos))
+        # G1c.3b.4: a sentence claiming what nothing backs is taken out; the fixed note says what is true
         after = self._data_state()  # "I've saved a note" / "I'll remember that" with no tool call, or a reminder
-        answer = self._noted("unbacked_action_flagged", answer,
-                             flag_unbacked_actions(answer, notes_changed=after.notes != before.notes,
-                                                   memory_changed=after.facts != before.facts))
-        # G0.3e, last, so the claim checks above read only the model's words: the answer against what add_todo and
-        # create_note themselves reported (a refused title, a saved title the answer misstates)
-        answer, codes = check_action_results(answer, self._actions)
-        for code in codes:
-            self._decide("check_code", code)
-        return self._checked_save(request, answer)
+        notes_changed, memory_changed = after.notes != before.notes, after.facts != before.facts
+        checks = unbacked_claim_checks(self.todos.changes != changes, notes_changed, memory_changed)
+        answer = self._noted("unbacked_claim_flagged", answer, retract_unbacked(
+            answer, flag_unbacked_claim(answer, changed=self.todos.changes != changes,  # "added", no tool
+                                        about_todos=about_todos), checks))
+        answer = self._noted("unbacked_action_flagged", answer, retract_unbacked(
+            answer, flag_unbacked_actions(answer, notes_changed=notes_changed, memory_changed=memory_changed,
+                                          anything_changed=self.todos.changes != changes or notes_changed
+                                          or memory_changed), checks))
+        # G0.3e: the answer against what the writing tools themselves reported (a refused title, a saved title the
+        # answer misstates) is checked inside _checked, after the allergy guard and so that the claim checks above read
+        # only the model's words.
+        return self._checked_save(request, answer, self._actions)
 
     def _data_state(self) -> DataState:
         """The notes (name, size, change time) and saved facts as they are now, to see what a request changed."""
@@ -1065,10 +1158,12 @@ class ChatSession:
         finalized = self._finalized(answer, RequestLog(request=request))
         answer = self._noted("unsearched_sources_flagged", finalized,
                              flag_unsearched(finalized, searched=False, research_asked=asks_for_sources(request)))
+        # this route has no tools: no claim of a finished action can be true, and none stays above its note
+        checks = unbacked_claim_checks(False, False, False, about_todos=False)
         answer = self._noted("unbacked_claim_flagged", answer,
-                             flag_unbacked_claim(answer, changed=False))  # this route has no tools
+                             retract_unbacked(answer, flag_unbacked_claim(answer, changed=False), checks))
         answer = self._noted("unbacked_action_flagged", answer,
-                             flag_unbacked_actions(answer))  # nor can it save a note or memory, or set a reminder
+                             retract_unbacked(answer, flag_unbacked_actions(answer, anything_changed=False), checks))
         return self._checked_save(request, answer)
 
     def _plan_answer(self, request: str, plan, on_text) -> str:
@@ -1252,6 +1347,7 @@ class ChatSession:
         nothing switches between the cloud model and the backup. backup: the backup model the person chose."""
         self._timings, self._route, self._corrections, self._sources, self._context_facts = {}, "cloud", [], [], []
         self._plan_offer, self._cloud_used = None, None  # a pending plan offer is withdrawn by any other message
+        self._request_text = message  # the allergy guard reads an allergy stated in it; nothing else is sent
         started, result = time.monotonic(), None
         try:
             result = self._cloud(message, backup)
@@ -1273,6 +1369,14 @@ class ChatSession:
         if backup and not provider.vision and (problem := text_only_problem(message, display)):
             self._decide("reason", "backup_text_only")
             return Reply("command", problem)
+        # G1c.3b.8: the same restriction as the local routes, decided here on this computer before the gateway: a
+        # food choice with an allergy known is never sent, so neither the allergy nor the question leaves
+        allergies = allergy_guard.stated_allergies((text for _id, text in self._saved_facts()), message)
+        restricted = allergy_guard.restricted_answer(message, allergies, self._recent_exchange, self.food_suggestions)
+        if restricted is not None:
+            self._decide("checks", ("allergy_recommendation_restricted",))
+            _save_exchange(self.service, self.session_id, message, restricted, self.secrets, self.write)
+            return Reply("answer", restricted)
         verdict = self.cloud_verdict(message)
         if not verdict.allowed:
             self._decide("reason", "cloud_kept_local")
@@ -1307,9 +1411,11 @@ class ChatSession:
             empty = "the model returned an empty answer."
             return Reply("error", backup_failed_reply(empty, display) if backup else failed_reply(empty))
         answer = self._finalized(result.text, RequestLog(request=message))  # links it gave are marked unverified
+        checks = unbacked_claim_checks(False, False, False, about_todos=False)  # it has no tools: no action
         answer = self._noted("unbacked_claim_flagged", answer,
-                             flag_unbacked_claim(answer, changed=False))  # it has no tools: no action
-        answer = self._noted("unbacked_action_flagged", answer, flag_unbacked_actions(answer))
+                             retract_unbacked(answer, flag_unbacked_claim(answer, changed=False), checks))
+        answer = self._noted("unbacked_action_flagged", answer,
+                             retract_unbacked(answer, flag_unbacked_actions(answer, anything_changed=False), checks))
         note = (backup_answered_note(provider.name, provider.model, display) if backup else
                 answered_note(provider.name, provider.model))
         answer = f"{self._checked(answer)}\n\n{note}"
@@ -1439,7 +1545,8 @@ NOT_MINE = object()  # a route step's answer when the request is not for it: the
 # Each top-level route step of the registry (capabilities.TOP_LEVEL_ROUTES) and the ChatSession method that runs it.
 _ROUTE_METHODS = {
     "plan_offer": "_route_plan_offer", "remember": "_route_remember", "about": "_route_about",
-    "calculator": "_route_calculator", "todos": "_route_todos", "notes": "_route_notes", "verify": "_route_verify",
+    "calculator": "_route_calculator", "todos": "_route_todos", "notes": "_route_notes",
+    "food_choice": "_route_food_choice", "verify": "_route_verify",
     "research_task": "_route_research_task", "research": "_route_research", "planner": "_route_planner",
     "memory_answer": "_route_memory_answer", "chat": "_route_chat", "agent": "_route_agent",
 }

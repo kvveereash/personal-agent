@@ -28,6 +28,7 @@ CONFIGS = ("private-web", "private-noweb", "hosted")
 FAKE_KEY = "gsk_FAKE_BASELINE_KEY_0123456789"
 DEMO_KEY = "gsk_FAKE_DEMO_BASELINE_KEY_012345"
 
+_ALLERGY = "remember that I'm allergic to shellfish"
 # (setup messages, request). Setup messages run first in the same session and are not recorded.
 CORPUS: tuple[tuple[tuple[str, ...], str], ...] = (
     # commands
@@ -67,6 +68,12 @@ CORPUS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((), "Suggest a snack and a drink for my afternoon break."), ((), "what's the weather in Porto tomorrow?"),
     ((), "add 2 + 2 to my to-dos"), ((), "remember that 2 + 2 = 4"), ((), "save a note called sums: 2 + 2"),
 )
+# G1c.3b.8: food choices with an allergy saved (restricted by code), and their near misses
+_FOOD_CHOICES = ("Pho or a burrito?", "What should I cook tonight?", "Which should I choose?", "Can I eat this?")
+CORPUS += tuple(((_ALLERGY,), request) for request in _FOOD_CHOICES + (
+    "Should I learn React or Vue for my next project?", "What is pho?")) + (((), "What should I cook tonight?"),)
+# the requests the old chain sent to a model and the registry now answers by code (the food-choice step)
+RESTRICTED_FOOD = frozenset(((_ALLERGY,), request) for request in _FOOD_CHOICES)
 
 
 class StandIn:

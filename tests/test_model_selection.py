@@ -99,9 +99,9 @@ def golden_hosted():
     return table
 
 
-def test_the_golden_tables_cover_all_43_capabilities():
-    ids = {c.id for c in REGISTRY}
-    assert len(ids) == 43 and set(golden_private_local()) == ids and set(golden_hosted()) == ids
+def test_the_golden_tables_cover_all_44_capabilities():
+    ids = {c.id for c in REGISTRY}  # G1c.3b.8 added food.choice_restricted
+    assert len(ids) == 44 and set(golden_private_local()) == ids and set(golden_hosted()) == ids
 
 
 @pytest.mark.parametrize("capability", sorted(c.id for c in REGISTRY))

@@ -115,17 +115,21 @@ def test_schemas_and_confirmations_are_the_same_in_every_subset(tmp_path):
 # --- the live failure scenarios, offline: they fit now, and go through the usual checks ---
 
 def test_the_snack_question_fits_and_its_answer_is_still_checked_against_a_saved_allergy(env, admission):
+    # G1c.3b.8: personal food suggestions are off by default; this test checks the guard on the model's answer, so
+    # it switches them on for its own session only (the contract tests cover the restriction)
     s = make(env)
+    s.food_suggestions = True
     try:
         s.reply("remember that I'm allergic to peanuts")
         env["replies"][:] = [groq_reply("Try a peanut butter cookie with your tea.")]
         reply = s.reply(SNACK)
         [call] = env["sent"]
         assert sent_tools(call) == LOOKUP_TOOLS
-        assert "too large" not in reply.text and "you told me" in reply.text  # the G1a allergy note
+        assert "too large" not in reply.text and "you told me" in reply.text
+        assert "peanut butter cookie" not in reply.text  # G1c.3a: the allergy guard replaced it, never shown
         record = records(s)[-1]
         assert record["tools"]["offered"] == ["list_todos", "list_notes", "list_memories"]
-        assert "fact_conflict_warning" in record["checks"]["codes"]
+        assert "allergy_conflict_replaced" in record["checks"]["codes"]
     finally:
         s.close()
 

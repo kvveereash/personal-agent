@@ -45,7 +45,7 @@ def test_the_registry_covers_commands_routes_research_models_and_the_14_tools():
     assert set(by[Execution.RESEARCH]) == {"verify.claim", "research.task", "research.answer"}
     assert set(by[Execution.MODEL]) == {"plan.day", "chat.fast", "agent.general"}
     assert set(by[Execution.CLOUD]) == {"cloud.send", "backup.send"}
-    assert len(REGISTRY) == 43
+    assert len(REGISTRY) == 44  # G1c.3b.8: food.choice_restricted
 
 
 @pytest.mark.parametrize("cap", REGISTRY, ids=lambda c: c.id)

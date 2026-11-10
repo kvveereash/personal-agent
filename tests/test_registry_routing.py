@@ -18,6 +18,8 @@ from personal_agent.capabilities import FALLBACK_STEP, REGISTRY, Execution, rout
 BACKUP_STAMP = re.compile(r"memory_backup-\d{8}-\d{6}(?:-\d{1,3})?\.db")  # memory_service.BACKUP_NAME
 LEGACY_ORDER = ("plan_offer", "remember", "about", "calculator", "todos", "notes", "verify", "research_task",
                 "research", "planner", "memory_answer", "chat", "agent")
+# G1c.3b.8: the one step added since: food choices with an allergy known, by code, before any step that asks a model
+ORDER = LEGACY_ORDER[:6] + ("food_choice",) + LEGACY_ORDER[6:]
 
 # Requests that more than one step could take: the earlier step must win, as in the old chain.
 MULTI = [
@@ -86,6 +88,12 @@ def test_the_registry_router_does_what_the_old_chain_did(config, tmp_path):
         for setup, request in list(baseline.CORPUS) + MULTI:
             old = run(config, setup, request, tmp_path, legacy=True)
             new = run(config, setup, request, tmp_path, legacy=False)
+            if (setup, request) in baseline.RESTRICTED_FOOD:  # G1c.3b.8: the one deliberate difference
+                assert old["model"] and new["model"] == [] and new["route"] == "code", (config, request)
+                assert new["text"].startswith("You told me you're allergic to shellfish"), (config, request)
+                assert {k: v for k, v in new.items() if k not in ("route", "text", "model")} == {
+                    k: v for k, v in old.items() if k not in ("route", "text", "model")}, (config, request)
+                continue
             assert new == old, (config, setup, request)
 
 
@@ -104,7 +112,9 @@ def test_requests_that_match_several_steps_go_to_the_earliest(config, tmp_path):
 
 
 def test_the_step_table_is_the_registry_s_and_keeps_the_old_order():
-    assert route_steps() == LEGACY_ORDER and route_steps()[-1] == FALLBACK_STEP
+    assert route_steps() == ORDER and route_steps()[-1] == FALLBACK_STEP
+    model_steps = ("verify", "research_task", "research", "planner", "chat", "agent")
+    assert all(route_steps().index("food_choice") < route_steps().index(step) for step in model_steps)
     assert set(chat._ROUTE_METHODS) == set(route_steps())
     for step, method in chat._ROUTE_METHODS.items():
         assert callable(getattr(chat.ChatSession, method)), step

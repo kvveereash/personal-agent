@@ -183,9 +183,11 @@ class CompleteTodoTool(_Tool):
     @_counted
     def _run(self, todo_id: int) -> str:
         try:
-            return f"Completed {self.store.complete(todo_id).line()}"
+            todo = self.store.complete(todo_id)
         except TodoError as exc:
             return f"Error: {exc}"
+        self._report(ActionResult("todo", title=todo.title, changed=f"Completed {todo.line()}"))
+        return f"Completed {todo.line()}"
 
 
 class DeleteTodoTool(_Tool):
@@ -210,6 +212,7 @@ class DeleteTodoTool(_Tool):
         if not self.confirm(f"Delete to-do {todo.line()}?"):
             return f"Deletion cancelled. To-do {todo.line()} was not deleted and remains unchanged."
         self.store.delete(todo.id)
+        self._report(ActionResult("todo", title=todo.title, changed=f"Deleted {todo.line()}"))
         return f"Deleted {todo.line()}"
 
 
@@ -343,7 +346,9 @@ class RememberFactTool(_Tool):
         if not asked_to_remember(self.request):
             return "Not saved: the user did not ask to remember anything. Say 'remember that ...' to save a fact."
         # The message states exactly which copies were written (backup, semantic index).
-        return self.store.remember(content, category, source="user asked to remember").message
+        message = self.store.remember(content, category, source="user asked to remember").message
+        self._report(ActionResult("memory", changed=message))
+        return message
 
 
 class SearchMemoryTool(_Tool):
@@ -393,7 +398,9 @@ class UpdateMemoryTool(_Tool):
             return f"Error: {exc}"
         if not self.confirm(f"Change memory #{fact.id} from '{fact.content[:120]}' to '{new[:120]}'?"):
             return f"Update cancelled. Memory #{fact.id} was not changed."
-        return self.store.update(fact.id, new).message
+        message = self.store.update(fact.id, new).message
+        self._report(ActionResult("memory", changed=message))
+        return message
 
 
 class ForgetMemoryTool(_Tool):
@@ -412,7 +419,9 @@ class ForgetMemoryTool(_Tool):
             return f"Error: {exc}"
         if not self.confirm(f"Forget memory {fact.line()}?"):
             return f"Forget cancelled. Memory #{fact.id} remains saved unchanged."
-        return self.store.forget(fact.id).message
+        message = self.store.forget(fact.id).message
+        self._report(ActionResult("memory", changed=message))
+        return message
 
 
 # --- read-only web research tools ---
@@ -505,7 +514,7 @@ def build_tools(
     G0.3c: "lookup" is the read-only look at the person's data (list_todos, list_notes, list_memories), and with
     full_fallback=False (the hosted app) the groups are exactly what is offered: an empty set means no tools, and
     groups that leave no tool never fall back to every tool.
-    `actions` (G0.3e): a list that add_todo and create_note append their action_claims.ActionResult to, so the
+    `actions` (G0.3e, G1c.3b.2): a list that the writing tools append their action_claims.ActionResult to, so the
     answer can be checked against what they stored or refused. Not part of any tool's definition.
     """
     def wanted(group: str) -> bool:
@@ -516,8 +525,8 @@ def build_tools(
         tools += [
             AddTodoTool(store=todos, actions=actions),
             ListTodosTool(store=todos),
-            CompleteTodoTool(store=todos),
-            DeleteTodoTool(store=todos, confirm=confirm),
+            CompleteTodoTool(store=todos, actions=actions),
+            DeleteTodoTool(store=todos, confirm=confirm, actions=actions),
         ]
     if wanted("notes"):
         tools += [
@@ -527,11 +536,11 @@ def build_tools(
         ]
     if facts is not None and wanted("memory"):
         tools += [
-            RememberFactTool(store=facts, request=request),
+            RememberFactTool(store=facts, request=request, actions=actions),
             SearchMemoryTool(store=facts, log=research_log),
             ListMemoriesTool(store=facts, log=research_log),
-            UpdateMemoryTool(store=facts, confirm=confirm),
-            ForgetMemoryTool(store=facts, confirm=confirm),
+            UpdateMemoryTool(store=facts, confirm=confirm, actions=actions),
+            ForgetMemoryTool(store=facts, confirm=confirm, actions=actions),
         ]
     if groups is not None and "lookup" in groups:  # read-only: list what there is, change nothing
         have = {t.name for t in tools}

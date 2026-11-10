@@ -368,7 +368,10 @@ def test_a_multi_step_request_keeps_its_newest_exchange(env, admission):
 # --- memory, research, privacy, concurrency ---
 
 def test_a_matching_saved_fact_is_sent_even_in_a_long_session(env, admission):
+    # G1c.3b.8: personal food suggestions are off by default; this test checks the guard on the model's answer, so
+    # it switches them on for its own session only (the contract tests cover the restriction)
     s = make(env)
+    s.food_suggestions = True
     try:
         s.service.remember("I am allergic to peanuts")
         s.service.remember("My afternoon tea snack is usually fruit")

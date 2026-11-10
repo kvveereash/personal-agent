@@ -297,10 +297,16 @@ def test_a_truthy_answer_is_recorded_as_approved_because_the_tool_acts_on_it(tmp
 def test_check_codes_are_recorded_without_the_correction_sentences(tmp_path):
     with evals.local_network_only():
         s = session("private-web", tmp_path)
+        # G1c.3b.8: food suggestions on for this session, so the model answers and the checks have something to record
+        s.food_suggestions = True
         try:
             s.reply("remember that I'm allergic to peanuts")
             s.assistant.ask = lambda *_a, **_k: "Apple slices with peanut butter and a cup of green tea."
             s.reply("what should I snack on this afternoon with my tea and some fruit")
+            assert "allergy_conflict_replaced" in last(s)["checks"]["codes"]  # G1c.3a: the allergy guard
+            s.reply("remember that I'm intolerant to lactose")  # not an allergy: G1a's note, and its own code
+            s.assistant.ask = lambda *_a, **_k: "A glass of warm milk and honey with your fruit."
+            s.reply("what should I drink this afternoon with my tea and some fruit")
             assert "fact_conflict_warning" in last(s)["checks"]["codes"]
             s.assistant.ask = lambda *_a, **_k: PHISHING[0]
             s.reply("write an email to my customers about their accounts")
@@ -312,7 +318,8 @@ def test_check_codes_are_recorded_without_the_correction_sentences(tmp_path):
         finally:
             s.close()
     text = all_bytes(tmp_path)
-    for word in ("peanut", "memory #", "warned", "phishing email", "allergic", "Apple slices"):
+    for word in ("peanut", "memory #", "warned", "phishing email", "allergic", "Apple slices", "lactose", "intolerant",
+                 "warm milk"):
         assert word not in text, word
 
 

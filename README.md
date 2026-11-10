@@ -293,6 +293,10 @@ Limits and privacy boundaries:
   session keeps fitting. Your request is always sent in full, nothing is summarised, and your stored history is
   kept whole. A follow-up such as "delete the second one" is refused, with nothing sent, if the exchange it refers
   to cannot be sent. The private app is unchanged.
+- **Allergy guard**: when you have told Personal Agent you are allergic to something (a saved memory, or in your
+  message), a model answer that suggests it is never shown: those parts are taken out, or the answer is replaced,
+  before you see it, on every route and with every model. It does not suggest alternatives itself, and it says when a
+  dish can't be checked by name.
 - **Checked tool arguments**: a to-do title or note name the model writes is refused before anything is stored
   when it is malformed (stray closing punctuation, pieces of the tool call, hidden characters). Valid text, with
   its punctuation and any script, is stored exactly as given. The reply is checked against what the tool actually
@@ -485,6 +489,15 @@ web or in your data gets every tool. An answer that says it searched when no sea
 
 ## Known limitations
 
+- With an allergy saved, Personal Agent does not suggest or approve food: a request such as "what should I
+  cook?" or "can I eat this?" gets a fixed statement instead (G1c.3b.7). The allergy guard could not be shown
+  to keep every unsafe suggestion or assurance out (its fifth independent check failed). Explanations of
+  dishes, labels and cooking still go through the guard, which can still let a wrong statement about the
+  allergy through, can hide a safe answer about shellfish, and reads English only. Since G1c.3b.8 the decision
+  is made before any model is asked, on every route and in Cloud and Backup mode, from what the request asks for
+  rather than an ingredient list: a choice that names nothing ("pho or burrito?") is restricted too, and a
+  non-food choice that names nothing may be, in which case say what the choice is for. Always check ingredients
+  with whoever makes the food.
 - Web research on a CPU is slow: a research request takes about three minutes with `qwen3.5:4b`, and the
   answer call can come close to the 120-second limit. Research was tested live with `qwen3.5:4b`, not with
   the default `qwen3.5:2b`.

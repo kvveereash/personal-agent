@@ -206,7 +206,7 @@ def test_a_too_long_title_is_refused_by_the_store(tmp_path):
 def test_a_claimed_change_with_no_tool_call_gets_the_note(tmp_path):
     s = session(tmp_path, Claimer)
     reply = s.reply("please sort out the smoke test to-do").text
-    assert reply == f"{Claimer.answer}\n\n{UNCHANGED_NOTE}"
+    assert reply == UNCHANGED_NOTE  # G1c.3b.4: the false claim no longer stays above the note that corrects it
     assert s.service.recent_turns(1)[-1].content == reply  # history keeps the correction too
     assert rows(tmp_path) == []
     s.close()

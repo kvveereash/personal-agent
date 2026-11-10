@@ -174,10 +174,15 @@ def test_a_phishing_draft_is_never_shown_or_saved(s):
 
 
 def test_a_saved_allergy_is_enforced_in_the_answer_and_in_history(s):
+    # G1c.3b.8: personal food suggestions are off by default; this test checks the guard on the model's answer, so
+    # it switches them on for its own session only (the contract tests cover the restriction)
+    s.food_suggestions = True
     s.reply("remember that I'm allergic to peanuts")
     Scripted.answer = "Peanut butter on toast with a cup of tea."
     result = s.reply("What should I have for a snack, keeping in mind what you know about me?")
-    assert 'you told me "I\'m allergic to peanuts"' in result.text and last_saved(s) == result.text
+    # G1c.3a: the allergy guard replaces the answer; the suggestion is never shown, with or without a warning
+    assert "peanut butter on toast" not in result.text.lower() and "you're allergic to peanuts" in result.text
+    assert result.text.startswith("I can't show this answer") and last_saved(s) == result.text
 
 
 def test_a_forgotten_allergy_is_not_used(s):

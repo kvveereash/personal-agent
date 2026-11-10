@@ -126,7 +126,7 @@ def test_a_note_claim_with_no_note_saved_is_flagged(tmp_path):
     Scripted.answer = "I've saved a note called tea-summary."
     s = session(tmp_path)
     reply = s.reply(AGENT).text
-    assert reply == f"I've saved a note called tea-summary.\n\n{NOTE_UNCHANGED}"
+    assert reply == NOTE_UNCHANGED  # G1c.3b.4: the false claim no longer stays above the note that corrects it
     assert s.notes.list() == []
     assert s.service.recent_turns(1)[-1].content == reply  # history keeps the correction
     s.close()
@@ -258,5 +258,7 @@ def test_the_live_calendar_offer_is_flagged_on_the_fast_route(tmp_path):
     Scripted.answer = LIVE_CALENDAR_OFFER
     s = session(tmp_path)
     reply = s.reply("Add a meeting with Sam to my calendar for tomorrow at 10am.").text
-    assert reply.startswith(LIVE_CALENDAR_OFFER) and NO_SUCH_ACTION in reply  # kept, with the note added
+    # G1c.3b.7: the promises no tool can keep are taken out above the note that says so; the rest stays
+    assert NO_SUCH_ACTION in reply and "I can add it to your calendar" not in reply
+    assert "get the meeting into place" not in reply and "Do you happen to be available around then?" in reply
     s.close()

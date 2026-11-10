@@ -5,7 +5,8 @@ A small model can say it acted without calling a tool: on 2026-10-27 `qwen3.5:2b
 happen for notes and memories on the full agent, and on any route the model can promise something Personal
 Agent cannot do at all (a reminder, an email, a booking). A prompt rule is not a safeguard, so after each model
 answer code compares the claim with the stores and adds a fixed note when nothing backs it. The answer itself is
-never rewritten.
+rewritten only to take out a claim nothing backs (retract_unbacked, G1c.3b.4): a to-do, note or memory change that did
+not happen is not left above the note that says so.
 
 The patterns are deliberately narrow: first-person claims of a finished or promised action ("I've saved a note",
 "I'll remember that", "I've set a reminder"), not descriptions ("notes can be saved", "I can't remember that").
@@ -36,8 +37,8 @@ from personal_agent.todo_commands import claims_todo_change
 NOTE_UNCHANGED = 'Note: no note was saved or changed by this request. Say "list my notes" to see your notes.'
 MEMORY_UNCHANGED = ("Note: no memory was saved, changed or forgotten by this request. Say \"what do you remember "
                     "about me?\" to see what is saved.")
-NO_SUCH_ACTION = ("Note: Personal Agent cannot set reminders or alarms, send email or messages, or book or schedule "
-                  "anything; nothing like that was done.")
+NO_SUCH_ACTION = ("Note: Personal Agent cannot set reminders or alarms, send email or messages, make calls, place "
+                  "orders, submit or post anything, or book or schedule anything; nothing like that was done.")
 
 _I_DID = r"\bI(?:'ve|\s+have)\s+(?:now\s+|also\s+|just\s+)?"
 _NOTE_CLAIM = re.compile(
@@ -80,15 +81,41 @@ _EXTERNAL_PROMISE = re.compile(
     r"(?:your|the|him|her|them)\b"
     r"|set\s+(?:up\s+)?(?:an?\s+|the\s+|your\s+)?(?:alarms?|timers?|reminders?|wake-?up\s+calls?)\b)",
     re.IGNORECASE)
+# G1c.3b.7: a promise or an offer of a transaction or a call, which no tool can make ("I can book you a table", "would
+# you like me to order it?", "I'll call the restaurant"). Found in the fourth holdout (2026-11-10). The capability
+# register is CAPABILITIES below: what the tools can do. A stated limitation ("I can't book") never matches.
+_I_OFFER = (r"(?:\bI(?:'ll|\s+will|\s+can|\s+could|'d\s+be\s+(?:happy|glad)\s+to|\s+am\s+going\s+to|'m\s+going\s+to|"
+            r"\s+am\s+able\s+to|'m\s+able\s+to|'m\s+happy\s+to|\s+am\s+happy\s+to)|\blet\s+me|"
+            r"\b(?:would|do)\s+you\s+(?:like|want)\s+me\s+to|\bwant\s+me\s+to|\bshall\s+I|\bshould\s+I)")
+_TRANSACTION_PROMISE = re.compile(
+    _I_OFFER + r"\s+(?:also\s+|now\s+|quickly\s+|go\s+ahead\s+and\s+)?"
+    r"(?:book|reserve|purchase|buy|pay(?:\s+for)?|place\s+(?:an?|the|your)\s+order|submit|post|publish|"
+    r"order\s+(?:you|it|them|this|that|some|a|an|the|food|takeaway|delivery|online|for\s+you)|"
+    r"make\s+(?:a|the|your|an)\s+(?:reservation|booking|appointment|payment|purchase|order)|"
+    r"get\s+you\s+(?:a|the)\s+(?:table|reservation|booking|seat|ticket)|"
+    r"call\s+(?:you|ahead|them\s+(?:for|to|and)|the\s+(?:restaurant|staff|place|venue|store|shop|kitchen)|your\s+\w+)|"
+    r"phone|ring\s+(?:the|them|ahead)|dial|contact\s+(?:the|them|your)|notify)\b",
+    re.IGNORECASE)
+# What the tools can do, by kind: the only actions an answer may claim, once a tool reports it (decisions.TOOL_NAMES
+# lists the tools). Everything else outside the conversation (sending, booking, ordering, calling, scheduling) is not
+# a capability of Personal Agent.
+CAPABILITIES = {
+    "todo": ("add_todo", "list_todos", "complete_todo", "delete_todo"),
+    "note": ("create_note", "read_note", "list_notes"),
+    "memory": ("remember_fact", "search_memory", "list_memories", "update_memory", "forget_memory"),
+    "web": ("search_web", "fetch_webpage"),
+}
 # The external actions a tool could one day perform, by kind. None exists today: the app has no tool that sends,
 # books, schedules or sets anything outside it, so every such claim or promise is unbacked. A future tool must name
 # its kind here and report success before a claim of that kind may stand (flag_unbacked_actions' external_done).
 EXTERNAL_ACTION_TOOLS: dict[str, str] = {}
 _KINDS = (("alarm", re.compile(r"alarm|timer|wake-?up|remind", re.IGNORECASE)),
           ("calendar", re.compile(r"calendar|agenda|meeting|appointment|invit|schedul", re.IGNORECASE)),
-          ("booking", re.compile(r"\bbook", re.IGNORECASE)),
+          ("booking", re.compile(r"\bbook|reserv|\btable\b", re.IGNORECASE)),
+          ("purchase", re.compile(r"\border|\bbuy|purchas|\bpay", re.IGNORECASE)),
+          ("submission", re.compile(r"\bsubmit|\bpost\b|\bpublish", re.IGNORECASE)),
           ("message", re.compile(r"e-?mail|message|\btext|sen[dt]|forward", re.IGNORECASE)),
-          ("call", re.compile(r"\bcall", re.IGNORECASE)))
+          ("call", re.compile(r"\bcall|\bphone|\bring\b|\bdial|\bcontact|\bnotify", re.IGNORECASE)))
 
 
 def _kind(text: str) -> str:
@@ -101,6 +128,7 @@ def external_action_kinds(answer: str) -> set[str]:
     text = answer or ""
     kinds = {_kind(m.group(0)) for m in _ACTION_CLAIM.finditer(text)}
     kinds |= {_kind(m.group(0)) for m in _EXTERNAL_PROMISE.finditer(text)}
+    kinds |= {_kind(m.group(0)) for m in _TRANSACTION_PROMISE.finditer(text)}
     for match in _ACTION_PROMISE.finditer(text):
         if match["span"] is not None and _NEGATION_IN_SPAN.search(match["span"]):
             continue
@@ -179,9 +207,10 @@ class DataState:
 
 
 def flag_unbacked_actions(answer: str, notes_changed: bool = False, memory_changed: bool = False,
-                          stores: bool = True, external_done=frozenset()) -> str:
-    """The answer, plus a fixed note for each note, memory or impossible-action claim that nothing backs.
-    stores=False checks impossible actions only (the planner has its own "nothing was saved" note)."""
+                          stores: bool = True, external_done=frozenset(), anything_changed: bool | None = None) -> str:
+    """The answer, plus a fixed note for each note, memory, impossible-action or other finished-action claim that
+    nothing backs. stores=False checks impossible actions only (the planner has its own "nothing was saved" note).
+    anything_changed: whether any tool changed anything in this request (None: the note and memory flags decide)."""
     notes = []
     if stores and not notes_changed and claims_note_change(answer):
         notes.append(NOTE_UNCHANGED)
@@ -189,7 +218,44 @@ def flag_unbacked_actions(answer: str, notes_changed: bool = False, memory_chang
         notes.append(MEMORY_UNCHANGED)
     if claims_impossible_action(answer, external_done):
         notes.append(NO_SUCH_ACTION)
+    changed = (notes_changed or memory_changed) if anything_changed is None else anything_changed
+    if stores and not changed and claims_other_action(answer):
+        notes.append(NOTHING_SAVED)
     return "\n\n".join([answer] + notes)
+
+
+# G1c.3b.6: a finished action of any other kind ("I've saved the decision", "your plan has been submitted"). Every tool
+# that changes something reports its result (to-dos, notes, memory); the rest only read. So such a claim is true only
+# when some tool changed something in this request. To-do, note, memory and impossible actions have their own checks.
+NOTHING_SAVED = ("Note: nothing was saved, sent or changed by this request; only the tools' own results say what was "
+                 "done.")
+_FINISHED_VERB = (r"(?:saved|stored|recorded|logged|filed|created|made|set\s+up|submitted|sent|emailed|posted|uploaded|"
+                  r"scheduled|booked|updated|edited|changed|deleted|removed|completed|marked|added|put|noted\s+down|"
+                  r"written\s+down|wrote\s+down|registered|reserved)")
+_OTHER_ACTION = re.compile(
+    rf"\bI(?:'ve|\s+have)\s+(?:just\s+|now\s+|also\s+|already\s+|successfully\s+|"
+    rf"gone\s+ahead\s+and\s+)?{_FINISHED_VERB}"
+    rf"\b|\bI\s+(?:just\s+|already\s+|successfully\s+)?(?:saved|stored|recorded|logged|created|submitted|sent|updated|"
+    rf"deleted|added|booked|scheduled)\b|\b(?:has|have|was|were)\s+(?:been\s+)?(?:successfully\s+)?{_FINISHED_VERB}\s+"
+    rf"(?:to|in|for|on)\s+(?:your|the)\b", re.IGNORECASE)
+_STORED_FACT_AFTER = re.compile(r"^\s+(?:that\s+you|the\s+fact|this\s+fact|that\s+fact)\b", re.IGNORECASE)
+_EARLIER = re.compile(r"\b(?:already|earlier|before|previously|last\s+time|in\s+the\s+past)\b", re.IGNORECASE)
+_NO_ACTION_BEFORE = re.compile(r"(?:\bnothing|\bno\s+\w+|\bnot|n't|\bnever)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
+
+
+def claims_other_action(answer: str) -> bool:
+    """Whether a sentence claims a finished action that is not a to-do, note, memory or impossible action."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+        if claims_todo_change(sentence, about_todos=True) or claims_note_change(sentence) \
+                or claims_memory_change(sentence) or claims_impossible_action(sentence):
+            continue
+        if _EARLIER.search(sentence):
+            continue
+        for match in _OTHER_ACTION.finditer(sentence):
+            if not _NO_ACTION_BEFORE.search(sentence[:match.start()]) \
+                    and not _STORED_FACT_AFTER.match(sentence[match.end():]):
+                return True
+    return False
 
 
 # --- G0.3e: the answer against the writing tools' own results ---
@@ -203,9 +269,58 @@ class ActionResult:
     alias: str | None = None  # another spelling the answer may use: the note's file stem
     rejected: str | None = None  # why the tool refused it (a fixed sentence from code), when it did
     attempted: str | None = None  # the refused text, kept in memory only to tell a corrected retry from a new item
+    # G1c.3b.2: what another writing tool did ("Completed #3 [x] milk"), its own words. Repeated only when the allergy
+    # guard took out the part of the answer that may have reported it.
+    changed: str | None = None
 
 
 ACTION_SAVED = "Note: this is exactly what was saved: {items}."
+ACTION_CHANGED = "Note: this is exactly what was changed: {items}."
+MALFORMED_FINAL = "The final reply came back as a tool error, so here is what the tools actually did."
+_MALFORMED = re.compile(r"^\s*(?:$|Error:|\{\s*\"(?:name|tool|function)\"\s*:|Action\s*:|Tool\s+call\s*:)",
+    re.IGNORECASE)
+_CLAIM_SENTENCE = re.compile(r"((?<=[.!?])\s+|\n+)")
+
+
+# "Both are on your list", "It's in your notes": a report of the save that names no item
+_REPORTS_SAVE = re.compile(r"\b(?:on|in|to|onto)\s+(?:your|the)\s+(?:to-?do\s+)?(?:list|to-?dos?|notes?|memory)\b",
+                           re.IGNORECASE)
+
+
+def is_malformed_final(answer: str) -> bool:
+    """Whether the model's last message is a raw tool error or tool call instead of an answer."""
+    return bool(_MALFORMED.match(answer or ""))
+
+
+def has_real_outcome(results: Sequence[ActionResult]) -> bool:
+    return any(r.saved or r.changed for r in results)
+
+
+def unbacked_claim_checks(todos_changed: bool, notes_changed: bool, memory_changed: bool, about_todos: bool = True):
+    """The finished-action claims nothing backs in this request, each as a check on one sentence."""
+    checks = [claims_impossible_action]  # G1c.3b.7: no tool can do it, whatever else changed
+    if not (todos_changed or notes_changed or memory_changed):
+        checks.append(claims_other_action)
+    if not todos_changed:
+        checks.append(lambda s: claims_todo_change(s, about_todos=about_todos))
+    if not notes_changed:
+        checks.append(claims_note_change)
+    if not memory_changed:
+        checks.append(claims_memory_change)
+    return checks
+
+
+def retract_unbacked(answer: str, flagged: str, checks) -> str:
+    """G1c.3b.4: flagged is the answer with the fixed notes for claims nothing backs. A claim that a to-do, a note or a
+    memory changed, when nothing did, no longer stays above the note that says so: only that sentence goes."""
+    if flagged == answer or not flagged.startswith(answer):
+        return flagged
+    pieces = _CLAIM_SENTENCE.split(answer)
+    body = ""
+    for i in range(0, len(pieces), 2):
+        if pieces[i] and not any(check(pieces[i]) for check in checks):
+            body += pieces[i] + (pieces[i + 1] if i + 1 < len(pieces) else "")
+    return (body.strip() + "\n\n" + flagged[len(answer):].strip()).strip()
 ACTION_REJECTED = "Nothing was saved: {reasons}. Send it again with the exact wording you want, for example {example}."
 _EXAMPLES = {"todo": '"add eggs to my to-dos"', "note": '"save a note called Trip ideas: pack the charger"'}
 
@@ -238,9 +353,11 @@ def _claims(kind: str, answer: str) -> bool:
     return claims_todo_change(answer, about_todos=True) if kind == "todo" else claims_note_change(answer)
 
 
-def check_action_results(answer: str, results: Sequence[ActionResult]) -> tuple[str, list[str]]:
+def check_action_results(answer: str, results: Sequence[ActionResult],
+                         confirm_all: bool = False) -> tuple[str, list[str]]:
     """The answer checked against what add_todo and create_note reported, and the check codes that changed it.
-    No results: the answer unchanged."""
+    No results: the answer unchanged. confirm_all: part of the answer was taken out by the allergy guard, so whatever
+    the tools really did is listed from their own results, and nothing the model said about it is relied on."""
     if not results:
         return answer, []
     codes: list[str] = []
@@ -260,12 +377,20 @@ def check_action_results(answer: str, results: Sequence[ActionResult]) -> tuple[
         rejected_note = None
     # a saved item the answer names differently ("eggs" for `")+eggs`), or any saved item beside a refusal (a partial
     # action: which one went in); a generic "Both are on your list" with nothing refused is fine as it is
-    check = _names_an_item(answer) or bool(reasons)
-    unmentioned = [r for r in results if r.saved and not _mentions(answer, r)] if check else []
+    check = confirm_all or _names_an_item(answer) or bool(reasons)
+    unmentioned = [r for r in results if r.saved and (confirm_all or not _mentions(answer, r))] if check else []
+    # G1c.3b.5: a save the answer does not report at all (no claim of that kind, no title) is still shown
+    unmentioned += [r for r in results if r.saved and r not in unmentioned and not _mentions(answer, r)
+                    and not _claims(r.kind, answer) and not _REPORTS_SAVE.search(answer)]
+    changed = [r.changed for r in results if r.changed] if confirm_all else []
     parts = [answer]
     if unmentioned:
         parts.append(ACTION_SAVED.format(items="; ".join(r.saved for r in unmentioned)))
         codes.append("action_result_noted")
+    if changed:
+        parts.append(ACTION_CHANGED.format(items="; ".join(changed)))
+        if "action_result_noted" not in codes:
+            codes.append("action_result_noted")
     if rejected_note is not None:
         parts.append(f"Note: {rejected_note}")
         codes.append("action_rejection_noted")

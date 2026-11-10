@@ -123,6 +123,15 @@ CHECK_CODES = frozenset({
     "unsupported_terms_noted", "coverage_noted",  # research run by code
     # G0.3e: the answer against add_todo's and create_note's own results (action_claims.check_action_results)
     "action_claim_replaced", "action_result_noted", "action_rejection_noted",
+    # G1c.3a: the allergy guard (allergy_guard.py)
+    "allergy_conflict_replaced", "allergy_conflict_removed", "allergy_unverified_noted",
+    "allergy_offer_withheld", "allergy_restatement_corrected", "allergy_safety_unverified",
+    "allergy_saved_title_noted", "allergy_safety_claim_removed", "allergy_user_content_noted",
+    "allergy_fallback_replaced",
+    # G1c.3b.7: a dish whose ingredients vary, not suggested in answer to a request for food
+    "allergy_unverified_withheld",
+    # G1c.3b.7 release restriction: a request to choose or approve food, with an allergy known, got the fixed statement
+    "allergy_recommendation_restricted",
 })
 STORES = ("todos", "notes", "memory")
 CONFIRM_RESULTS = ("approved", "declined", "timed_out", "interrupted")

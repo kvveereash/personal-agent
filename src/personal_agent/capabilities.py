@@ -95,6 +95,7 @@ _TODO = 'add "buy milk" to my to-dos'
 _NOTE = "save a note called ideas: try the new cafe"
 _TEA = "remember that I prefer green tea"
 _PLAN = "plan my day: gym 1h, groceries 30m"
+_ALLERGY = "remember that I'm allergic to shellfish"
 
 COMMANDS = (
     Capability("command.help", "help", "Help", "Shows example requests and the commands.", ("command",),
@@ -227,6 +228,18 @@ CODE_ROUTES = (
                not_examples=ex("what do I prefer to drink?", setup=(_TEA,)),
                note="Not in the local-only check today; the gateway's own personal-data check catches such "
                     "questions (\"about me\"). Recorded, not changed (G1b keeps the local-only decisions)."),
+    Capability("food.choice_restricted", "is_food_choice_request", "Personal food suggestions (restricted)",
+               "While an allergy is known, a request to suggest, choose, rank or approve food gets a fixed statement "
+               "from code, before any model is asked (G1c.3b.8).", ("request", "question"), Execution.CODE, "code",
+               "personal_agent.chat:ChatSession._route_food_choice", "text:the request", Privacy.PRIVATE_DATA,
+               Confirmation.NONE, BOTH, Gateway.NONE,
+               conditions=("memory",),
+               examples=ex("Pho or a burrito?", "What should I cook tonight?", "Which should I choose?",
+                           "Can I eat this?", setup=(_ALLERGY,)),
+               not_examples=ex("Should I learn React or Vue for my next project?", "What is pho?",
+                               setup=(_ALLERGY,)) + ex("What should I cook tonight?"),
+               note="Gateway NONE: the cloud gateway is unchanged; Cloud and Backup mode apply the same restriction "
+                    "in ChatSession._cloud before anything is sent. Without a known allergy the step takes nothing."),
 )
 
 RESEARCH_AND_PLANNER = (
@@ -429,13 +442,15 @@ TOP_LEVEL_ROUTES = {
     "calc.arithmetic": (4, "calculator"),
     "todos.add": (5, "todos"), "todos.list": (5, "todos"), "todos.complete": (5, "todos"), "todos.delete": (5, "todos"),
     "notes.save": (6, "notes"), "notes.read": (6, "notes"), "notes.list": (6, "notes"),
-    "verify.claim": (7, "verify"),
-    "research.task": (8, "research_task"),
-    "research.answer": (9, "research"),
-    "plan.day": (10, "planner"),
-    "memory.answer": (11, "memory_answer"),
-    "chat.fast": (12, "chat"),
-    "agent.general": (13, "agent"),
+    # G1c.3b.8: before every step that can ask a model (verify, research, the planner, chat and the agent)
+    "food.choice_restricted": (7, "food_choice"),
+    "verify.claim": (8, "verify"),
+    "research.task": (9, "research_task"),
+    "research.answer": (10, "research"),
+    "plan.day": (11, "planner"),
+    "memory.answer": (12, "memory_answer"),
+    "chat.fast": (13, "chat"),
+    "agent.general": (14, "agent"),
 }
 FALLBACK_STEP = "agent"
 

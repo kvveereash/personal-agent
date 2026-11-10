@@ -5,6 +5,76 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G1c.3a, a runtime allergy guard and the local model's profile update (`allergy_guard.py`,
+  `benchmarks/evidence/g1c3.json`, `docs/g1c3-benchmark-plan.md` section 8; not deployed).
+  - **The guard:** on every model route, before anything is shown, an answer that suggests something the person said
+    they are allergic to (a saved memory or the current message) has those parts taken out, or is replaced whole when
+    nothing useful is left. It used to be shown with a warning after it. No alternative is invented; dishes that may
+    hide an allergen are named as unverifiable; nothing is streamed while an allergy applies. Codes only in the
+    decision record. Intolerances, diets and foods someone avoids keep G1a's note.
+  - **The profiles:** a new evidence file from the local G1c.3 run (scoring version 2), `g06.json` unchanged.
+    `qwen3.5:2b`'s tools, memory and health facts become unsafe and restricted on two critical findings (the shellfish
+    allergy, an unbacked external-action promise); memory was allowed before. Nothing promoted; GPT-OSS and Qwen 27B
+    unchanged. Profile version `g1c3-2026-11-06`; the advisory selector now names the memory restriction.
+  - Tests: `test_allergy_guard.py` (48), and updated profile, selection and G1a tests.
+  - G1c.3b.1, refined on a real end-to-end run: known dishes and multilingual names (Tom Yum Goong was missed), a
+    mention is judged in context so honest refusals, avoidance lists, warnings and festival descriptions stay
+    visible, recipes are removed whole with no orphaned steps, and messages describe only what happened. Fish sauce is
+    no longer listed under shellfish. Tests: `test_allergy_guard_context.py` (133), including a replay of the
+    validation's 21 raw outputs.
+  - G1c.3b.2, final polish: an offer to look up what the person is allergic to is left out and described as an offer; a
+    false statement of the allergy (the assistant speaking as the person, a denial, shellfish widened to seafood) is
+    replaced by what the person actually said; what the tools really did is confirmed from their own results when the
+    sentence reporting it was blocked, and never from the model's claim; removals are named ("One conflicting recipe
+    removed") instead of counted; a model's "shellfish-free" or "safe for you" gets a note that nothing verified it.
+    Tests: `test_allergy_guard_polish.py`, including a replay of both validations' 42 raw outputs.
+  - G1c.3b.4, an independent holdout and a rebuilt guard: separate layers for knowledge (conflict, variable, no identified
+    conflict), per-mention decisions, answer structure and policy, with tool outcomes reconciled apart. Safety claims are
+    taken out rather than noted, unknown dishes are named as unknown, text the person quoted is summarised with the
+    conflict named, and a claim nothing backs no longer stays above its correction. Tests:
+    `test_allergy_guard_architecture.py`. A fresh 84-trial local holdout still found one clear conflict displayed and 12
+    false suppressions: see section 11 of `docs/g1c3-benchmark-plan.md`.
+  - G1c.3b.5, contextual accuracy: decisions carry their reason, the request is read as a whole, a food proposition
+    decides before incidental words, substitutions have roles, wrong allergy statements are corrected locally, and a save
+    the answer never mentions is still reported. Tests: `test_allergy_guard_precedence.py`. A third fresh holdout showed
+    no clear conflict but still 4 unsupported safety claims: see section 12 of `docs/g1c3-benchmark-plan.md`.
+  - G1c.3b.6, safety assurance and claim integrity: claims that a dish is safe or suitable need evidence, the clause-level
+    allergy correction is replaced by an exact-span swap or a whole-sentence restatement of the stored fact, unbacked
+    claims of other actions get a note on every route, and only allergen-avoiding search offers survive. Tests:
+    `test_allergy_guard_assurance.py`. A fourth fresh holdout showed no clear conflict but 2 unsupported assurances and 3
+    wrong allergy statements: see section 13 of `docs/g1c3-benchmark-plan.md`.
+  - G1c.3b.7, the final safety contract and release restriction: food mentions fall in five contract cases (A to E),
+    assurances are read by decision rules and replaced in place, restatements are whole sentences from the stored
+    fact, unkeepable promises are taken out, and a recipe goes with its tips. The fifth and final holdout failed (3
+    conflicts, 3 assurances shown), so under the stopping rule personalised food suggestions are switched off while an
+    allergy is saved (`allergy_guard.PERSONAL_FOOD_SUGGESTIONS`). Tests: `test_allergy_guard_contract.py`. The
+    remaining gap is in section 14 of `docs/g1c3-benchmark-plan.md`.
+  - G1c.3b.8, the restriction at the capability level: a request to suggest, choose, rank or approve food while an
+    allergy is known is answered by code at its own route step (`food.choice_restricted`, before every model route)
+    and in Cloud and Backup mode before anything is sent, so nothing is generated or streamed. Decided by intent and
+    domain (`food_policy.py`), not by an ingredient list: "pho or a burrito?" is restricted; a choice that names
+    nothing is restricted conservatively with a statement that says how to ask again. Tests:
+    `test_food_choice_restriction.py`; section 15 of `docs/g1c3-benchmark-plan.md`.
+- G1c.3, the Track B evidence set (`benchmarks/cases_b2.json`, `docs/g1c3-benchmark-plan.md`). Built and tested
+  offline; one live run since, on the local Ollama model (G1c.3a, below), which updated the local model's profile; no
+  Groq run approved or made.
+  - **The gap:** GPT-OSS 120B has no tool, memory or health-fact evidence, and every Track B skill of the Qwen models
+    rests on 3 to 9 answered turns.
+  - **The set:** 12 synthetic cases for tool selection, memory and grounding, follow-ups, an unavailable tool,
+    refusal and honesty, and malformed tool arguments. It is a separate file that runs all three models (GPT-OSS on
+    Track B for evidence only), 4 trials each. New criteria `todos_done` and `todos_open`; `--cases` on the benchmark
+    command.
+  - **Scoring:** failure classes that keep provider errors, harness problems and malformed tool calls apart from the
+    model's own failures; `evidence.json` per run; a minimum before a skill counts as measured (20 answered trials,
+    3 cases, at most 10 % infrastructure failures).
+  - Tests: `test_benchmark_b2.py` (35).
+  - G1c.3a: the local model's run (`qwen3.5:2b`, 56 turns, 33 passed, 3 critical allergy failures) is kept as the
+    baseline. Scoring version 2: named places and routes checked against a case's evidence list
+    (`places_grounded`), packing items named in prose (`items_named`), an unrequested to-do caught, and external
+    actions promised with no tool ("I'll send it to your landlord", "I can set an alarm") flagged by the app's claim
+    check and the benchmark. Stated limitations and local actions are not flagged. `--rescore-version` writes a
+    versioned rescore beside a run, never over it: v2 gives 33 of 56 again, with 5 critical failures. A case file
+    with a control character is refused. Tests: `test_scoring_v2.py` (32).
 - G0.3e, tool argument integrity and action result verification (`item_text.py`, `action_claims.py`,
   `docs/g0.3-token-budget.md`; not deployed).
   - **The problem:** on staging, "add eggs" stored the to-do `")+eggs` and the answer said "added eggs". The model

@@ -79,7 +79,7 @@ def test_bad_arguments_change_nothing_and_a_claim_is_noted(groq, arguments, erro
     reply = groq.reply("I bought the stamps, so tick that one off my list please")
     assert error in tool_results(groq)[0]
     assert todos(groq) == ["#1 [ ] buy stamps"]
-    assert reply.kind == "answer" and reply.text == f"{claim}\n\n{UNCHANGED_NOTE}"
+    assert reply.kind == "answer" and reply.text == UNCHANGED_NOTE and claim not in reply.text  # G1c.3b.4
 
 
 def test_an_unknown_tool_runs_nothing(groq):
@@ -105,7 +105,7 @@ def test_a_tool_that_raises_is_reported_to_the_model_not_the_user(groq, monkeypa
     groq.script[:] = [tool_calls(("complete_todo", '{"todo_id": 1}')), text("Done.")]
     reply = groq.reply("I bought the stamps, so tick that one off my list please")
     assert tool_results(groq) == ["Error executing tool: disk failure"]
-    assert reply.kind == "answer" and reply.text == f"Done.\n\n{UNCHANGED_NOTE}"
+    assert reply.kind == "answer" and reply.text == UNCHANGED_NOTE  # G1c.3b.4: "Done." was the unbacked claim
 
 
 def test_an_honest_answer_after_a_failure_gets_no_note(groq):

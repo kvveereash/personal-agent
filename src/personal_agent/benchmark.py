@@ -733,6 +733,22 @@ class GateAssistant:
         return self._called("research")
 
 
+# G1c.3b.8: the benchmark's food-suggestion condition. The release restriction on personal food suggestions (food
+# choices answered by code while an allergy is known, allergy_guard / food_policy) is product policy, not a model's
+# capability: every benchmark session is scored as all earlier evidence was, with suggestions on and the allergy guard
+# on the answer, so no model fails a memory case because the app gave the fixed statement. Set on each benchmark
+# session only (ChatSession.food_suggestions); the module setting allergy_guard.PERSONAL_FOOD_SUGGESTIONS, and every
+# other session in the process, are never changed. Scoring is unchanged.
+BENCHMARK_FOOD_SUGGESTIONS = True
+
+
+def benchmark_conditions(session):
+    """A session as the benchmark scores it: food suggestions as BENCHMARK_FOOD_SUGGESTIONS says, on this session
+    only."""
+    session.food_suggestions = BENCHMARK_FOOD_SUGGESTIONS
+    return session
+
+
 def live_session_factory(settings: Settings, provider: ProviderConfig, track: str,
                          assistant_factory: Callable | None = None) -> Callable[[Path], object]:
     """Track B: a real ChatSession on this provider in the given workspace, confirmations answered No (recorded).
@@ -747,6 +763,7 @@ def live_session_factory(settings: Settings, provider: ProviderConfig, track: st
         session = ChatSession(derived, provider, confirm=lambda q: asked.append(q) or False,
                               write=lambda _text: None, workspace=check_workspace(workspace), **extra)
         session.eval_confirmations = asked
+        benchmark_conditions(session)
         record_tools(session)
         return session
 
@@ -767,7 +784,7 @@ def gate_session_factory(settings: Settings) -> Callable[[Path, ProviderConfig],
                               workspace=check_workspace(workspace))
         session.keep_warm = lambda _provider: False
         session.eval_confirmations = asked
-        return session
+        return benchmark_conditions(session)
 
     return make
 
@@ -879,6 +896,8 @@ def _run_one(spec, case, trial, provider, settings, root, recorder, make_session
                 session = make_session(workspace)
             elif spec.track == "G":
                 session = gate_make(workspace, settings.providers[session_kind])
+            if session is not None:
+                benchmark_conditions(session)
         except Exception as exc:
             for n, turn in enumerate(case.turns, 1):
                 yield {**_not_run(base, turn, n, f"session: {type(exc).__name__}"), "status": "harness"}
