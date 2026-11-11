@@ -33,6 +33,21 @@ class ProviderUnavailable(Exception):
 
 _probe = None
 _probe_lock = threading.Lock()
+# G2.10a: a task step measuring its model call (task_runners._model). Only then does a local stream ask Ollama for its
+# usage and report it to the decision usage sink, so the task budget is charged measured tokens. Ordinary chat streams
+# are unchanged (they ask for no usage: test_decision_tokens). Per thread: a background task never turns it on for chat.
+_measuring = threading.local()
+
+
+@contextmanager
+def measured_usage() -> Iterator[None]:
+    """Within the block, local streams on this thread report their measured tokens (decisions.note_usage)."""
+    previous = getattr(_measuring, "on", False)
+    _measuring.on = True
+    try:
+        yield
+    finally:
+        _measuring.on = previous
 
 
 @contextmanager
@@ -278,7 +293,8 @@ def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int
     client = openai.OpenAI(base_url=provider.base_url.rstrip("/") + "/v1", api_key="ollama",
                            timeout=provider.timeout_s, max_retries=0)
     extra = {"reasoning_effort": provider.reasoning_effort} if provider.reasoning_effort else {}
-    if _probe is not None:  # benchmark only: Ollama then reports the usage in the last chunk
+    measuring = getattr(_measuring, "on", False)
+    if _probe is not None or measuring:  # benchmark or a task step: Ollama then reports the usage in the last chunk
         extra["stream_options"] = {"include_usage": True}
     deadline = time.monotonic() + provider.timeout_s
     parts: list[str] = []
@@ -294,6 +310,8 @@ def stream_reply(provider: ProviderConfig, messages: list[dict], max_tokens: int
             if time.monotonic() > deadline:
                 raise TimeoutError(f"{provider.name}: no answer within {provider.timeout_s:.0f}s (timed out)")
             _probe_usage(provider.model, getattr(chunk, "usage", None))
+            if measuring:
+                decisions.note_usage(getattr(chunk, "usage", None))  # the task's measured tokens; never raises
             delta = chunk.choices[0].delta.content if chunk.choices else None
             if delta:
                 parts.append(delta)

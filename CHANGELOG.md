@@ -5,6 +5,105 @@
 Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
 
 ### Added
+- G2.0 and G2.1, the task execution model and its store (`docs/g2.0-task-model.md`, `task_store.py`; not yet used
+  by the app).
+  - **What it stores:** tasks and their steps, in `tasks.db` in the workspace.
+    - Task states: draft, awaiting confirmation, ready, running, waiting, completed, partially completed, failed,
+      cancelled.
+    - Step states: pending, ready, awaiting confirmation, running, succeeded, failed, skipped, cancelled.
+    - Each step also keeps its dependencies, confirmation kind, attempts, the tool's own result, what the attempt
+      changed, an error class and an idempotency key.
+  - **Rules enforced by code, whatever calls the store:**
+    - A succeeded step never runs again.
+    - A step starts only after its dependencies succeed and its confirmation is in place.
+    - A step is claimed in one write transaction, so two callers can never both run it.
+    - Nothing is retried after an unknown outcome unless the step is idempotent.
+    - No step starts past the task's token ceiling, attempt limit or deadline.
+    - A step cut off by a restart is marked interrupted.
+    - Another owner's tasks are invisible.
+    - Summaries and events hold no content.
+  - Schema version 1, created through a versioned migration. A newer or damaged file is refused, never overwritten.
+  - Tests: `test_task_store.py` (53).
+  - G2.2, task validation against the capability registry (`task_validation.py`, `docs/g2.2-task-validation.md`;
+    not yet used by the app).
+    - **What it checks:** every proposed step, by code only. The capability must exist and be allowed as a step (not
+      a Cloud or Backup send, a session command, the open-ended agent or a policy route). It must be in the app, its
+      conditions must hold, and the entry must be local. On the hosted app, its tool group must be one the
+      minimal-tool policy offers for the objective.
+    - **Privacy flow:** a web step may never depend on a step that reads the person's data.
+    - **Arguments** must fit the capability's own schema.
+    - **Dependencies** must name existing steps, never themselves, and form no cycle.
+    - **Confirmation:** the minimum comes from the registry (asks first → the step asks on its own; changes data →
+      the task's approval; reads → none). A proposal can never lower it, and nothing is approved.
+    - **Whole plans:** a plan passes whole or not at all, with content-free reason codes.
+    - **Registry:** one new field, `Capability.changes`, tied by tests to the tools' own code.
+    - Tests: `test_task_validation.py` (113).
+  - G2.3, decomposition templates (`decomposition.py`, `docs/g2.3-decomposition.md`; nothing runs).
+    - **plan_and_add:** the plan, a read of the to-do list, and one add per task not already on it, through the
+      same code path as the chat's plan offer.
+    - **research_and_save:** the research step (search, a page read, a summary from that page only), then a new
+      note filled only from the research step's own result.
+    - Every draft is validated whole; anything else stays ordinary chat.
+    - Steps may now refer to an earlier step's text result (G2.2 revision).
+    - Tests: `test_decomposition.py`.
+  - G2.4, the permission preview (`task_permissions.py`, `docs/g2.4-permission-preview.md`).
+    - **The preview:** every step in order, with what it reads, creates or changes, whether it uses the
+      web or leaves the computer, its confirmation, dependencies and side effects.
+    - **Approval:** only the person's exact approval (a button or an exact phrase) approves, for the
+      fingerprint of the plan they saw. A changed plan is refused; an approval lapses if unused.
+    - **Other answers:** reject, cancel and change requests end the plan before anything runs; steps
+      that ask on their own still ask.
+    - Task store schema version 2 (added columns only).
+    - Tests: `test_task_permissions.py`.
+  - G2.5, the task executor and retry policy (`task_executor.py`, `task_runners.py`,
+    `docs/g2.5-executor.md`).
+    - **Running:** approved tasks run step by step through the registered capabilities' own code. Each
+      step is checked again, claimed, run and recorded from the tool's own result.
+    - **Retries:** only for transient failures, within limits; an unknown outcome is never retried
+      blindly.
+    - **Partial completion:** independent work survives a failure, and dependent steps are skipped.
+    - Tests: `test_task_executor.py`.
+  - G2.6, resume, idempotency and recovery (`task_recovery.py`, `docs/g2.6-recovery.md`).
+    - **Intent before writing:** each writing step records its intent (key, expected item, the store's
+      high-water mark) first.
+    - **After a restart:** an interrupted step is reconciled against the store. It is found done, safe to
+      retry, or left for the person, and never repeated blindly.
+    - Tests: `test_task_recovery.py`.
+  - G2.7, task-level verification (`task_verification.py`, `docs/g2.7-verification.md`).
+    - **What it checks:** each template's expected outcome, read back from the stores themselves:
+      verified, partially verified, failed verification or unverifiable.
+    - **Completion:** a task is completed only when verified.
+    - Tests: `test_task_verification.py`.
+  - G2.8, the Tasks view (`ui/tasks.py`, `task_service.py`, `docs/g2.8-task-ui.md`).
+    - **What it shows:** tasks and their steps from the store, with the preview, approve, reject, step
+      confirmations, cancel and resume.
+    - **Apps:** private and hosted, each visitor with their own task file.
+    - Tests: `test_task_ui.py`.
+  - G2.9, task records, budgets and limits (`task_service.py`, `docs/g2.9-task-controls.md`).
+    - **Budget:** a per-task token ceiling, checked before each model call and charged with measured
+      usage. On the hosted app it sits inside the shared G0.3 budget, never beside it.
+    - **Limits:** concurrent tasks per owner, step and task time limits, and deleting finished tasks
+      under the retention rule.
+    - Tests: `test_task_controls.py`.
+  - G2.10, end-to-end validation (`tests/test_g2_end_to_end.py`, `docs/g2-release-report.md`).
+    - Scenarios A to H run through decomposition, the preview, approval, the executor, recovery,
+      verification, budgets and isolation.
+    - **Fixed, found while checking acceptance:** the allergy guard and food-choice restriction now apply to a task's
+      model-written text (the plan, the research summary), as they do to every chat answer. A food-choice task
+      while an allergy is known is restricted before anything is looked up.
+    - Not yet done: the hand-read local holdout, and the G1a answer checks on task text.
+  - G2.10a, final acceptance (`docs/g2-release-report.md` section 17).
+    - **G1a answer checks on task text:** the plan, the research summary and any model text passed to a later step
+      get the same checks as a chat answer. A phishing draft is refused and never saved; a saved-fact conflict
+      keeps its note; the person's own text is stored as written. Tests: `test_task_answer_checks.py` (11).
+    - **A local holdout, read by hand:** scenarios A-L on `qwen3.5:2b`, loopback only, synthetic data
+      (`benchmarks/results/g2-task-holdout-1/`, not committed). All pass.
+    - **Fixed, found by the holdout:**
+      - a task step on the local model now charges its measured tokens (they were 0, so a task's budget never
+        accumulated); chat streams are unchanged;
+      - a delete in a task is verified only when the item is gone;
+      - the preview no longer says "Nothing here changes your data" when a delete will ask on its own.
+      Tests: `test_task_local_usage.py` (3), `test_task_holdout_findings.py` (5).
 - G1c.4, Qwen 3.8 27B on the G1c.3 Track B set, registered as evidence (`benchmarks/evidence/g1c4.json`,
   `docs/g1c4-evidence-registration.md`). Four Groq batches, 56 turns: 36 passed (35 with a shown answer on record), 9
   failed, 11 tool calls Groq rejected as malformed, no provider failures, 117,715 tokens over 71 requests. Two critical

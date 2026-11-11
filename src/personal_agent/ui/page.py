@@ -102,6 +102,30 @@ class Profile:
     def settings_panel(self, state, worker: backend.ChatWorker, idle: bool) -> None:
         """Inside the sidebar's "Settings and help" fold."""
 
+    task_app = "private"  # G2.8: the app the Tasks view validates against ("private" or "hosted")
+    task_limits = None  # G2.9: TaskLimits for each task; None: task_service's defaults for the app
+
+    def task_owner(self, state) -> str:
+        """Whose tasks these are: the private app has one person; the demo gives each visitor their own."""
+        return "local"
+
+    def task_service(self, state):
+        """G2.8: the Tasks view's service, built once the chat has started; None before then."""
+        worker = state.get("worker")
+        session = getattr(worker, "session", None) if worker is not None else None
+        if session is None:
+            return None
+        if state.get("task_service_for") is not session:
+            from pathlib import Path
+
+            from personal_agent.task_service import TaskService, conditions_for, services_for
+            state.task_service = TaskService(Path(session.todos.db_path).parent, self.task_owner(state),
+                                             self.task_app, conditions_for(session),
+                                             lambda: services_for(session), session.provider.is_local,
+                                             self.task_limits)
+            state.task_service_for = session
+        return state.task_service
+
 
 def markdown(text: str) -> str:
     return text.replace("$", "\\$")  # a dollar sign is money here, not the start of a formula
@@ -458,6 +482,9 @@ def render(profile: Profile) -> None:
             if st.button(label, key=key, icon=icon, type="tertiary", width="stretch", disabled=not idle):
                 send(request)
                 st.rerun()
+        st.button("Tasks", key="nav_tasks", icon=":material/checklist_rtl:", type="tertiary", width="stretch",
+                  on_click=lambda: state.update(view="chat" if state.get("view") == "tasks" else "tasks"),
+                  help="Multi-step tasks: see the plan, approve it, follow its progress")
 
         # This tab's chats, newest first; an empty chat is not listed (it is the one on screen)
         chats = [(cid, msgs) for cid, msgs in sorted(state.chats.items(), reverse=True) if msgs]
@@ -496,6 +523,11 @@ def render(profile: Profile) -> None:
                 st.warning(warning)
             with st.expander("Settings and help", icon=":material/tune:"):
                 profile.settings_panel(state, state.worker, idle)
+
+    if state.get("view") == "tasks":  # G2.8: the Tasks view instead of the conversation; the chat is kept
+        from personal_agent.ui.tasks import render_tasks
+        render_tasks(profile.task_service(state), state, lambda: state.update(view="chat"))
+        return
 
     # --- top bar ----------------------------------------------------------------------------------------
     with st.container(key="topbar"):

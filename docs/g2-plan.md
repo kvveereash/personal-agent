@@ -1,7 +1,20 @@
 # G2 plan: multi-step tasks that can be trusted
 
-Status: plan only (2026-11-10). Nothing in this document is implemented. G2 builds on G1 (commits `b5586d4` to
-`49c9061` on `hosted-parity`) and does not rebuild what already works.
+Status (updated 2026-11-10): **G2.0 to G2.10 done, not committed.**
+- **G2.0:** the design record, `docs/g2.0-task-model.md`.
+- **G2.1:** the task store, `task_store.py` and `tests/test_task_store.py`.
+- **G2.2:** task validation against the registry, `task_validation.py` and `docs/g2.2-task-validation.md`.
+- **G2.3:** decomposition templates, `decomposition.py` and `docs/g2.3-decomposition.md`.
+- **G2.4:** `task_permissions.py` and `docs/g2.4-permission-preview.md`.
+- **G2.5:** `task_executor.py` and `docs/g2.5-executor.md`.
+- **G2.6:** `task_recovery.py` and `docs/g2.6-recovery.md`.
+- **G2.7:** `task_verification.py` and `docs/g2.7-verification.md`.
+- **G2.8:** `ui/tasks.py` and `docs/g2.8-task-ui.md`.
+- **G2.9:** `task_service.py` and `docs/g2.9-task-controls.md`.
+- **G2.10:** `tests/test_g2_end_to_end.py` and `docs/g2-release-report.md`.
+
+Until the Tasks view (G2.8), nothing in the app uses the task engine, so no acceptance item below is met at the app
+level before then. Milestones not marked done are a plan. G2 builds on G1 (commits `b5586d4` to `96df267` on `hosted-parity`) and doesn't rebuild what already works.
 
 ## 1. What G2 is for
 
@@ -57,35 +70,42 @@ result. Cost and progress are visible throughout.
 
 | Step | Scope | Builds on |
 | --- | --- | --- |
-| G2.0 | Design record: task, step, permission class, state machine (pending, running, waiting for confirmation, done, failed, cancelled, skipped); an ADR, no code | registry, decisions |
-| G2.1 | Task store: SQLite tables for tasks and steps with status, attempts, results and idempotency keys; content stays local | memory store patterns |
-| G2.2 | Step model over the registry: each step names a capability and its arguments; a validator rejects unknown capabilities, private-only steps on the hosted app, and argument shapes the tool schema refuses | `capabilities.py`, `item_text.py` |
-| G2.3 | Decomposition: code templates for known shapes (research then save; plan then add; gather then summarise); a model may propose steps for other requests, validated by G2.2; nothing runs from an unvalidated plan | `planner.py`, `research_save.py` |
-| G2.4 | Permission preview: before the first step, show what the task will read, change and send, and ask once for the whole set of reversible changes; irreversible steps still ask on their own | tool confirmations |
-| G2.5 | Executor: runs steps in order, records state after each, enforces per-step timeouts and a retry policy by failure class (transient provider errors retried with backoff within the budget; malformed arguments retried once with the error; the model's own failure never retried silently) | `failures.py`, `llm.py` |
-| G2.6 | Recovery: resume a task from its last completed step after a crash or restart; idempotency keys stop a resumed step adding a to-do twice | G2.1 |
-| G2.7 | Task verification: at the end, compare the plan with the tools' recorded results; the final answer is built from those results, with a note for anything skipped or failed | `action_claims.py` |
-| G2.8 | Long-running tasks: progress lines, cancel, and continuation in the background for the private app; the hosted app keeps its per-message limits | Streamlit UI |
-| G2.9 | Observability and cost: a task record (steps, attempts, tokens, time, outcome codes) linked to the message records; a per-task token ceiling in the private app, the hosted budget unchanged | `decisions.py`, `budget.py` |
-| G2.10 | Validation: offline suite, a Track B-style task set, and a local-only holdout on fresh prompts with every displayed answer read by hand | `benchmark.py` |
+| G2.0 | **Done** (`docs/g2.0-task-model.md`). Design record: task, step, permission class, state machine (pending, running, waiting for confirmation, done, failed, cancelled, skipped); an ADR, no code | registry, decisions |
+| G2.1 | **Done** (`task_store.py`). Task store: SQLite tables for tasks and steps with status, attempts, results and idempotency keys; content stays local | memory store patterns |
+| G2.2 | **Done** (`task_validation.py`). Step model over the registry: each step names a capability and its arguments; a validator rejects unknown capabilities, private-only steps on the hosted app, and argument shapes the tool schema refuses | `capabilities.py`, `item_text.py` |
+| G2.3 | **Done** (`decomposition.py`). Decomposition: code templates for known shapes (research then save; plan then add; gather then summarise); a model may propose steps for other requests, validated by G2.2; nothing runs from an unvalidated plan | `planner.py`, `research_save.py` |
+| G2.4 | **Done** (`task_permissions.py`). Permission preview: before the first step, show what the task will read, change and send, and ask once for the whole set of reversible changes; irreversible steps still ask on their own | tool confirmations |
+| G2.5 | **Done** (`task_executor.py`). Executor: runs steps in order, records state after each, enforces per-step timeouts and a retry policy by failure class (transient provider errors retried with backoff within the budget; malformed arguments retried once with the error; the model's own failure never retried silently) | `failures.py`, `llm.py` |
+| G2.6 | **Done** (`task_recovery.py`). Recovery: resume a task from its last completed step after a crash or restart; idempotency keys stop a resumed step adding a to-do twice | G2.1 |
+| G2.7 | **Done** (`task_verification.py`). Task verification: at the end, compare the plan with the tools' recorded results; the final answer is built from those results, with a note for anything skipped or failed | `action_claims.py` |
+| G2.8 | **Done** (`ui/tasks.py`). Long-running tasks: progress lines, cancel, and continuation in the background for the private app; the hosted app keeps its per-message limits | Streamlit UI |
+| G2.9 | **Done** (`task_service.py`). Observability and cost: a task record (steps, attempts, tokens, time, outcome codes) linked to the message records; a per-task token ceiling in the private app, the hosted budget unchanged | `decisions.py`, `budget.py` |
+| G2.10 | **Done** (`tests/test_g2_end_to_end.py`). Validation: offline suite, a Track B-style task set, and a local-only holdout on fresh prompts with every displayed answer read by hand | `benchmark.py` |
 
 ## 6. Acceptance checklist
 
-- [ ] A task and its steps are stored locally and survive an app restart.
-- [ ] Every step is a registered capability; an unknown or disallowed step is refused before anything runs.
-- [ ] The person sees what a task will change before the first change, and irreversible steps still ask on their own.
-- [ ] A declined, timed-out or interrupted confirmation stops the task cleanly and says what was and was not done.
-- [ ] Transient failures are retried within limits; malformed arguments get one corrected retry; nothing else is
-      retried silently; every retry is in the record.
-- [ ] A crashed task resumes from its last completed step with no duplicated action.
-- [ ] The final answer reports only what tools' own results show; a claimed action without a result is never shown.
-- [ ] A long task shows progress and can be cancelled; cancelling leaves a consistent store.
-- [ ] Each task has a record with steps, attempts, tokens, time and outcome codes, and no content.
-- [ ] The private app enforces a per-task token ceiling; the hosted budget is unchanged.
-- [ ] The allergy restriction, privacy gateway and answer checks apply to every step (regression tests).
-- [ ] No step sends private data to a cloud model; Cloud and Backup stay one approved message with no tools.
-- [ ] Full offline suite green; a fresh local holdout of multi-step tasks inspected by hand, results reported as
-      measured, not certified.
+- [x] A task and its steps are stored locally and survive an app restart. (G2.1, G2.6, scenario C)
+- [x] Every step is a registered capability; an unknown or disallowed step is refused before anything runs. (G2.2, G2.5 revalidation)
+- [x] The person sees what a task will change before the first change, and irreversible steps still ask on their own. (G2.4, scenario E)
+- [x] A declined, timed-out or interrupted confirmation stops the task cleanly and says what was and was not done. (G2.4, G2.5, the report)
+- [~] Transient failures are retried within limits; malformed arguments get one corrected retry; nothing else is
+      retried silently; every retry is in the record. (Done except the corrected retry: template arguments are
+      written by code, so it is not offered; see docs/g2-release-report.md section 13.)
+- [x] A crashed task resumes from its last completed step with no duplicated action. (G2.6, scenario C)
+- [x] The final answer reports only what tools' own results show; a claimed action without a result is never shown. (G2.5, G2.7)
+- [x] A long task shows progress and can be cancelled; cancelling leaves a consistent store. (G2.8)
+- [x] Each task has a record with steps, attempts, tokens, time and outcome codes, and no content. (G2.9)
+- [x] The private app enforces a per-task token ceiling; the hosted budget is unchanged. (G2.9; hosted tasks are
+      also admitted against it)
+- [x] The allergy restriction, privacy gateway and answer checks apply to every step (regression tests). (G2.10:
+      the allergy guard and food-choice restriction; G2.10a: the G1a answer checks on the plan, the research
+      summary and any model text passed through a reference; the gateway is never bypassed.)
+- [x] No step sends private data to a cloud model; Cloud and Backup stay one approved message with no tools.
+      (G2.2, scenario H)
+- [x] Full offline suite green; a fresh local holdout of multi-step tasks inspected by hand, results reported as
+      measured, not certified. (G2.10a: 15 trials plus 1 added, scenarios A-L, on `qwen3.5:2b`, loopback only,
+      every trial read by hand: `benchmarks/results/g2-task-holdout-1/REVIEW.md`. It found three defects, fixed:
+      see docs/g2-release-report.md section 17.)
 
 ## 7. Out of scope for G2
 

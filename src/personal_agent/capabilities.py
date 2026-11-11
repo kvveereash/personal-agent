@@ -85,6 +85,9 @@ class Capability:
     # one step (the four to-do routes are the step "todos"). None for commands, Cloud and Backup, and the tools.
     route_step: str | None = None
     route_order: int | None = None
+    # G2.2: whether running it can change the person's data or the app's stores (set from CHANGES below). A capability
+    # that changes nothing needs no confirmation as a task step; one that does needs at least the task's approval.
+    changes: bool = False
 
 
 def ex(*requests: str, setup: tuple[str, ...] = ()) -> tuple[Example, ...]:
@@ -455,8 +458,20 @@ TOP_LEVEL_ROUTES = {
 FALLBACK_STEP = "agent"
 
 
+# G2.2: the capabilities that can change the person's data or the app's stores. Everything else only reads, computes,
+# searches or answers. tests/test_task_validation.py checks this against the code: every capability that asks first
+# is here, and a tool is here exactly when it reports what it stored (it takes `actions`, action_claims.ActionResult).
+CHANGES = frozenset({
+    "memory.backup", "memory.restore", "memory.reindex", "history.clear", "memory.remember",
+    "todos.add", "todos.complete", "todos.delete", "notes.save", "research.task", "agent.general",
+    "tool.add_todo", "tool.complete_todo", "tool.delete_todo", "tool.create_note", "tool.remember_fact",
+    "tool.update_memory", "tool.forget_memory",
+})
+
+
 def _routed(cap: Capability) -> Capability:
     order_step = TOP_LEVEL_ROUTES.get(cap.id)
+    cap = replace(cap, changes=cap.id in CHANGES)
     return replace(cap, route_order=order_step[0], route_step=order_step[1]) if order_step else cap
 
 

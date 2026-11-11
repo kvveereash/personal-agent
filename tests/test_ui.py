@@ -995,3 +995,14 @@ def test_a_declined_cloud_message_sends_nothing(page, fake_groq):
     at.run()
     assert not fake_groq and any("Not sent: you did not approve" in m.value for m in at.markdown)
     assert not any(FAKE_KEY in t for t in texts(at))
+
+
+def test_g28_the_tasks_view_opens_beside_the_chat_and_back(page):
+    at = page()
+    next(b for b in at.sidebar.button if b.label == "Tasks").click().run()
+    assert not at.exception, at.exception
+    assert any(h.value == "Tasks" for h in at.header) and "No tasks yet." in texts(at)
+    service = at.session_state["task_service"]
+    assert service.app == "private" and service.store.owner == "local"
+    next(b for b in at.button if b.label == "Back to chat").click().run()
+    assert at.session_state["view"] == "chat" and not any(h.value == "Tasks" for h in at.header)

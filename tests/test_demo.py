@@ -613,3 +613,17 @@ def test_the_hosted_theme_file_matches_the_private_theme():
             else:
                 flat[f"{table}.{key}"] = value
     assert {k: str(v).lower() if isinstance(v, bool) else v for k, v in flat.items()} == OPTIONS
+
+
+def test_g28_each_visitor_has_their_own_tasks(page, env):
+    first, second = page(), page()
+    services = []
+    for at in (first, second):
+        _wait_idle(at)
+        next(b for b in at.sidebar.button if b.label == "Tasks").click().run()
+        assert not at.exception, at.exception
+        services.append(at.session_state["task_service"])
+    a, b = services
+    assert (a.app, b.app) == ("hosted", "hosted") and a.store.owner != b.store.owner
+    assert a.store.db_path.parent == Path(first.session_state["sandbox"])  # inside the visitor's own sandbox
+    assert a.store.db_path != b.store.db_path

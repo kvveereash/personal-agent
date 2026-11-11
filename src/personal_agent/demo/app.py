@@ -87,6 +87,11 @@ class DemoProfile(page.Profile):
     route_labels = {"chat": "Cloud model"}
     cloud = None  # no Local/Cloud switch: everything here runs in the cloud
 
+    task_app = "hosted"
+
+    def task_owner(self, state) -> str:
+        return Path(state.sandbox).name  # each visitor's own sandbox, and their own tasks.db inside it
+
     def setup(self, state) -> None:
         for name in SECRET_NAMES:
             value = _secret(name)

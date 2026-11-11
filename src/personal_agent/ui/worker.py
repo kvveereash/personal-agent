@@ -91,6 +91,11 @@ class ChatWorker:
     def provider(self):
         return self._session.provider if self._session is not None else None
 
+    @property
+    def session(self) -> ChatSession | None:
+        """The chat session once it is built (G2.8: the Tasks view reads its stores, model and research)."""
+        return self._session if self.ready.is_set() else None
+
     def has_command(self, name: str) -> bool:
         """Whether `name` is a command handled by code in this chat (the memory commands need memory)."""
         session = self._session
