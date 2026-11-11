@@ -104,6 +104,30 @@ Changes since `v0.1.0`. Not released yet: `v0.1.0` is still the latest release.
       - a delete in a task is verified only when the item is gone;
       - the preview no longer says "Nothing here changes your data" when a delete will ask on its own.
       Tests: `test_task_local_usage.py` (3), `test_task_holdout_findings.py` (5).
+- Cloudflare Workers AI as an optional cloud-mode provider (`docs/cloudflare-workers-ai.md`). Off unless selected
+  (`AGENT_CLOUD_PROVIDER=cloudflare`); reached only through cloud mode's privacy gateway, one approved message at a
+  time, never as an agent, the chat stream or a fallback. Models: Qwen 3.8 27B and GPT-OSS 120B.
+  - Smoke-tested against the real API (`scripts/cloudflare_smoke.py`); conservative usage accounting with a local
+    ledger and a read-only analytics check (`cloudflare_ledger.py`, `scripts/cloudflare_usage.py`).
+  - Benchmarks: Track A run (G2.12, preliminary and unreviewed, not registered evidence); a benchmark-only Track B
+    agent route (G2.13) and its pre-flight, passed for both models (G2.14). GPT-OSS 120B Track B is **deferred**: its
+    first batch was stopped and marked aborted after an integration defect. No Cloudflare result is registered
+    evidence, and neither model has unrestricted agent capabilities (`docs/g2.15-cloud-agent-capabilities.md`).
+  - Tests: `test_cloudflare.py`, `test_cloudflare_usage.py`, `test_benchmark_cloudflare.py`,
+    `test_benchmark_cloudflare_b.py`, `test_cloudflare_trackb_preflight.py`; all offline.
+- G3 multi-user foundations (`docs/g3-architecture.md`, `docs/g3-roadmap-checklist.md`). Off by default: the private
+  app and today's hosted demo work as before.
+  - **Integration (G3.3, `docs/g3.3-integration.md`):** with sign-in and shared storage switched on, a signed-in
+    person's chat history, memory, notes, to-dos and tasks live in the shared database (`tenant_storage.py`). Not
+    deployed.
+  - **Tenant-scoped storage (G3.2a/b):** `tenancy.py` (`Tenant`, `LocalStore`) and `sql_store.py` (one shared
+    database; every statement filters on `tenant_id`). G2 tasks run on it per tenant (G3.3, `test_task_tenancy.py`).
+  - **PostgreSQL (G3.2c, `docs/g3-database.md`):** `db.py` serves SQLite and PostgreSQL; `psycopg` is an optional
+    extra. Verified against a local PostgreSQL 16 server only (85 tests); no hosted database has been tested, and
+    shared storage is not deployed.
+  - **Sign-in (G3.1, `docs/g3-authentication.md`):** `auth.py` and `ui/auth_gate.py`, integrated into the hosted app
+    and **off by default** (`PA_AUTH_MODE` unset is today's anonymous demo). Turning it on needs an approved identity
+    provider configuration.
 - G1c.4, Qwen 3.8 27B on the G1c.3 Track B set, registered as evidence (`benchmarks/evidence/g1c4.json`,
   `docs/g1c4-evidence-registration.md`). Four Groq batches, 56 turns: 36 passed (35 with a shown answer on record), 9
   failed, 11 tool calls Groq rejected as malformed, no provider failures, 117,715 tokens over 71 requests. Two critical
