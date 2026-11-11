@@ -85,14 +85,20 @@ HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
 class DemoChatSession(ChatSession):
     def __init__(self, sandbox: Path, confirm: Callable[[str], bool], write: Callable[[str], None],
                  limits: DemoLimits, quota: SessionQuota, ledger: DailyLedger, concurrency: Concurrency,
-                 assistant_factory=None, research_factory=None):
+                 assistant_factory=None, research_factory=None, storage=None):
         self.sandbox = Path(sandbox)
+        # G3.3: storage (tenant_storage.TenantStorage) puts a signed-in person's data in the shared database; the
+        # sandbox folder then holds only the session's content-free logs
         super().__init__(demo_settings(), demo_provider(), confirm, lambda text: write(self._hosted(text)),
                          assistant_factory=assistant_factory, workspace=self.sandbox,
-                         research_factory=research_factory, memory=True)
+                         research_factory=research_factory, memory=True, storage=storage)
         if self.service is not None:  # no semantic index here, so nothing to reindex; status in hosted words
             self.commands["memory reindex"] = lambda _arg: NO_REINDEX
             self.commands["memory status"] = lambda _arg: self._memory_status()
+            if storage is not None:  # the database service keeps the backups: no backup files to make or restore
+                from personal_agent.tenant_storage import NO_FILE_BACKUPS
+                for name in ("memory backup", "memory backups", "memory restore"):
+                    self.commands[name] = lambda _arg: NO_FILE_BACKUPS
         self.limits, self.quota, self.ledger, self.concurrency = limits, quota, ledger, concurrency
         llm = getattr(self.assistant, "llm", None)
         if llm is not None and hasattr(llm, "max_tokens"):

@@ -95,6 +95,19 @@ class Connection:
         if lock is not None:
             self.raw.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
 
+    def lock_session(self, lock: str) -> None:
+        """PostgreSQL: hold `lock` for this connection until unlock_session, taken OUTSIDE any transaction. Schema
+        changes need this: a transaction that began before another one committed new tables can keep a stale view of
+        the catalog even after it gets an advisory lock (found against a real server: a second process then tried to
+        create `tasks` again). Taking the lock first means the transaction begins after the other committed. SQLite:
+        nothing (BEGIN IMMEDIATE already serialises)."""
+        if self.dialect == "postgres":
+            self.raw.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+
+    def unlock_session(self, lock: str) -> None:
+        if self.dialect == "postgres":
+            self.raw.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock,))
+
     def commit(self) -> None:
         self.raw.execute("COMMIT")
 
@@ -109,8 +122,11 @@ class Connection:
     def schema_version(self, component: str) -> int:
         if self.dialect == "sqlite":
             return int(self.raw.execute("PRAGMA user_version").fetchone()[0])
-        self.raw.execute("CREATE TABLE IF NOT EXISTS pa_schema_versions (component TEXT PRIMARY KEY, "
-                         "version INTEGER NOT NULL)")
+        # Reading never creates anything: on PostgreSQL two connections running CREATE TABLE IF NOT EXISTS at the same
+        # instant can collide in the catalog (found by the concurrent-open test against a real server). The table is
+        # created only inside the locked migration step (set_schema_version).
+        if self.raw.execute("SELECT to_regclass('pa_schema_versions')").fetchone()[0] is None:
+            return 0
         row = self.raw.execute("SELECT version FROM pa_schema_versions WHERE component = %s",
                                (component,)).fetchone()
         return int(row[0]) if row else 0
@@ -119,6 +135,8 @@ class Connection:
         if self.dialect == "sqlite":
             self.raw.execute(f"PRAGMA user_version = {int(version)}")
             return
+        self.raw.execute("CREATE TABLE IF NOT EXISTS pa_schema_versions (component TEXT PRIMARY KEY, "
+                         "version INTEGER NOT NULL)")  # inside the migration's advisory lock
         self.raw.execute("INSERT INTO pa_schema_versions (component, version) VALUES (%s, %s) "
                          "ON CONFLICT (component) DO UPDATE SET version = EXCLUDED.version", (component, int(version)))
 

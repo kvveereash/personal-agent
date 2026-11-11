@@ -13,6 +13,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 ui = ["streamlit==1.66.1"]  # optional local web UI: python -m personal_agent ui
+postgres = ["psycopg[binary]>=3.2,<4"]  # optional (G3.2c): the shared multi-user store on PostgreSQL
 
 [build-system]
 requires = ["setuptools>=77"]  # 77 is the first version that reads license = "MIT" (PEP 639)
@@ -23,6 +24,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["live: calls a real model (local Ollama); skipped unless RUN_LIVE=1"]
+markers = ["live: calls a real model (local Ollama); skipped unless RUN_LIVE=1",
+           "postgres: needs a local test PostgreSQL database (PA_TEST_DATABASE_URL); skipped without one"]
 # Deprecation warnings raised inside CrewAI itself, not by this project.
 filterwarnings = ["ignore::DeprecationWarning:crewai.*"]

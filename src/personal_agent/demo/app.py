@@ -18,21 +18,29 @@ from pathlib import Path
 import streamlit as st
 
 from personal_agent import diagnostics
+from personal_agent.auth import AuthError, load_auth_settings
 from personal_agent.budget import TokenBudget
 from personal_agent.budget import enable as enable_token_budget
-from personal_agent.demo.config import (BACKUP_MODE_ENV, DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError,
+from personal_agent.demo.config import (DATABASE_PATH_ENV, DATABASE_URL_ENV, STORAGE_ENV, load_storage,
+                                        BACKUP_MODE_ENV, DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError,
                                         demo_provider, load_backup_mode, load_limits)
 from personal_agent.demo.export import FILE_NAME, export_zip
 from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
 from personal_agent.demo.sandbox import demo_root, new_sandbox, remove_sandbox, sweep
 from personal_agent.demo.session import DemoChatSession
-from personal_agent.ui import page
+from personal_agent.tenant_storage import storage_for
+from personal_agent.tenancy import LocalStore
+from personal_agent.ui import auth_gate, page
 from personal_agent.ui import worker as backend
 
 MODEL_NAME = DEMO_MODEL_NAME
 SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESSAGES_PER_SESSION", "PA_DEMO_MAX_INPUT_CHARS",
                 "PA_DEMO_MAX_OUTPUT_TOKENS", "PA_DEMO_DAILY_BUDGET", "PA_DEMO_MAX_CONCURRENT", "PA_DEMO_SANDBOX_TTL_S",
-                "PA_DEMO_TOKENS_PER_MINUTE", BACKUP_MODE_ENV)
+                "PA_DEMO_TOKENS_PER_MINUTE", BACKUP_MODE_ENV,
+                # G3.1: sign-in (off unless PA_AUTH_MODE = "oidc"); the [auth] section itself stays in st.secrets
+                "PA_AUTH_MODE", "PA_AUTH_ISSUERS", "PA_AUTH_MAX_SESSION_HOURS", "PA_AUTH_REQUIRE_VERIFIED_EMAIL",
+                # G3.3: where signed-in people's data lives (folders unless PA_STORAGE = "database")
+                STORAGE_ENV, DATABASE_URL_ENV, DATABASE_PATH_ENV)
 # Short on purpose: what leaves the browser and the one warning. Where data is kept is under Settings and help.
 NOTICE = ("Hosted demo: your messages and the data they need are sent to Groq; research also reads Wikipedia. "
           "Please don't type sensitive personal information.")
@@ -59,6 +67,26 @@ def _token_budget(root: str, tokens_per_minute: int) -> TokenBudget:
     that reloads budget.py (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
     return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute,
                                            primary_model=demo_provider().litellm_model, admission=True))
+
+
+def _open_tenant_store(storage, tenant):
+    """The signed-in person's store in the shared database. Fails closed with a message that names no secret."""
+    from personal_agent.sql_store import SqlStore, postgres_connector, sqlite_connector
+
+    try:
+        connector = postgres_connector(storage.url) if storage.url else sqlite_connector(storage.path)
+        return SqlStore(connector, tenant)
+    except Exception as exc:  # unreachable, misconfigured or no driver: stop, never fall back to another store
+        st.error(f"Your data can't be opened right now ({type(exc).__name__}), so the app is stopped. "
+                 "Nothing was changed.")
+        st.stop()
+
+
+def _tenant_log_folder(root: Path, tenant) -> Path:
+    """Database storage: a folder per person for the session's content-free logs (timings, decision records)."""
+    folder = (Path(root) / "tenant-logs" / tenant.id).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 class DemoProfile(page.Profile):
@@ -88,8 +116,11 @@ class DemoProfile(page.Profile):
     cloud = None  # no Local/Cloud switch: everything here runs in the cloud
 
     task_app = "hosted"
+    user = None  # G3.1: the signed-in person (auth.AuthUser) when sign-in is on; None for anonymous visitors
 
     def task_owner(self, state) -> str:
+        if self.user is not None:  # signed in: the tenant id from the verified identity, never the folder name
+            return self.user.tenant.id
         return Path(state.sandbox).name  # each visitor's own sandbox, and their own tasks.db inside it
 
     def setup(self, state) -> None:
@@ -109,18 +140,49 @@ class DemoProfile(page.Profile):
         if not os.environ.get(DEMO_KEY_ENV):
             st.error(f"The demo is not configured: the {DEMO_KEY_ENV} secret is missing, so it is stopped.")
             st.stop()
+        # G3.1: after the app's own configuration checks, before anything per-person: with sign-in on, nothing below
+        # runs until the person is verified; off (the default), nothing changes
+        try:
+            auth_settings = load_auth_settings()
+        except AuthError as exc:
+            st.error(f"Sign-in is not configured safely, so the demo is stopped: {exc}")
+            st.stop()
+        self.user = auth_gate.require_user(auth_settings, self.page_title)
+        try:
+            self.storage = load_storage(self.root)
+        except DemoConfigError as exc:
+            st.error(f"Storage is not configured safely, so the demo is stopped: {exc}")
+            st.stop()
+        if self.storage.database and self.user is None:
+            st.error("Database storage keeps each person's data under their account, so it needs sign-in "
+                     "(PA_AUTH_MODE = \"oidc\"). The demo is stopped.")
+            st.stop()
+        if self.storage.database and "tenant_store" not in state:
+            state.tenant_store = _open_tenant_store(self.storage, self.user.tenant)
         self.ledger, self.concurrency = _shared(str(self.root), self.limits.daily_budget, self.limits.max_concurrent)
         _token_budget(str(self.root), self.limits.tokens_per_minute)  # every Groq call must fit it before it is sent
         self.quota = state.setdefault("quota", SessionQuota(self.limits.max_messages_per_session))
         if "sandbox" not in state:
-            sweep(self.root, self.limits.sandbox_ttl_s)
-            state.sandbox = new_sandbox(self.root)
+            sweep(self.root, self.limits.sandbox_ttl_s)  # anonymous visitor folders only, never a tenant's
+            if self.user is not None and self.storage.database:  # data in the database; this folder: logs only
+                state.sandbox = _tenant_log_folder(self.root, self.user.tenant)
+            elif self.user is not None:  # the signed-in person's own space, by tenant id (tenancy.LocalStore layout)
+                state.sandbox = LocalStore(self.root, self.user.tenant).workspace
+            else:
+                state.sandbox = new_sandbox(self.root)
+
+    def tenant_tasks(self, state):
+        """Database storage: the signed-in person's tasks, from their own tenant store (owner = tenant id)."""
+        tenant_store = state.get("tenant_store")
+        return tenant_store.tasks() if tenant_store is not None else None
 
     def start_worker(self, state) -> backend.ChatWorker:
         sandbox, limits, quota, ledger, concurrency = (state.sandbox, self.limits, self.quota, self.ledger,
                                                        self.concurrency)  # the worker thread cannot read state
+        tenant_store = state.get("tenant_store")
+        storage = storage_for(tenant_store) if tenant_store is not None else None
         return backend.ChatWorker(lambda confirm, write: DemoChatSession(sandbox, confirm, write, limits, quota,
-                                                                         ledger, concurrency))
+                                                                         ledger, concurrency, storage=storage))
 
     @property
     def provider(self):
@@ -150,15 +212,24 @@ class DemoProfile(page.Profile):
     def settings_panel(self, state, worker: backend.ChatWorker, idle: bool) -> None:
         st.caption(f"Model: {MODEL_NAME} on Groq (cloud). Research: Wikipedia and the pages it links to.")
         st.caption(f"Messages left this session: {self.quota.left} of {self.quota.limit}.")
-        st.caption("Your to-dos, notes, memories and history are yours alone and are deleted after a while.")
+        if self.user is not None:
+            auth_gate.account_panel(self.user)
+            st.caption("Your to-dos, notes, memories and history are yours alone, kept under your account.")
+        else:
+            st.caption("Your to-dos, notes, memories and history are yours alone and are deleted after a while.")
         sandbox = state.sandbox  # built on click, on another thread, which cannot read state
-        st.download_button("Download my data", data=lambda: export_zip(sandbox), file_name=FILE_NAME,
-                           mime="application/zip", key="demo_export", icon=":material/download:", disabled=not idle,
-                           help="Your to-dos, notes, saved memories and chat history as a zip file.")
-        st.button("Reset demo data", key="demo_reset", icon=":material/restart_alt:", disabled=not idle,
-                  on_click=self.reset, args=(state,),
-                  help="Deletes your to-dos, notes, memories and history and starts again from the samples. "
-                       "Your message count stays.")
+        if self.storage.database:  # a database export comes with the account pages (G3.5)
+            st.caption("Your data is kept in the app's database under your account.")
+        else:
+            st.download_button("Download my data", data=lambda: export_zip(sandbox), file_name=FILE_NAME,
+                               mime="application/zip", key="demo_export", icon=":material/download:",
+                               disabled=not idle,
+                               help="Your to-dos, notes, saved memories and chat history as a zip file.")
+        if self.user is None:  # a signed-in account isn't a disposable demo copy (deleting an account: G3.5)
+            st.button("Reset demo data", key="demo_reset", icon=":material/restart_alt:", disabled=not idle,
+                      on_click=self.reset, args=(state,),
+                      help="Deletes your to-dos, notes, memories and history and starts again from the samples. "
+                           "Your message count stays.")
         if not os.environ.get(WEB_CONTACT_ENV):
             st.caption(f"Web search is off on this server until its {WEB_CONTACT_ENV} setting is set, so research "
                        "says so.")

@@ -109,6 +109,11 @@ class Profile:
         """Whose tasks these are: the private app has one person; the demo gives each visitor their own."""
         return "local"
 
+    def tenant_tasks(self, state):
+        """G3.3: a signed-in person's tasks in the shared database (their tenant store's), or None: the tasks.db in
+        the chat's folder, as before. The chat session itself never holds the tasks (G2: no chat code uses them)."""
+        return None
+
     def task_service(self, state):
         """G2.8: the Tasks view's service, built once the chat has started; None before then."""
         worker = state.get("worker")
@@ -119,10 +124,13 @@ class Profile:
             from pathlib import Path
 
             from personal_agent.task_service import TaskService, conditions_for, services_for
-            state.task_service = TaskService(Path(session.todos.db_path).parent, self.task_owner(state),
+            # G3.3: a signed-in person's tasks live in their tenant store (owner = tenant id); otherwise the folder's
+            store = self.tenant_tasks(state)
+            workspace = Path(session.workspace) if store is not None else Path(session.todos.db_path).parent
+            state.task_service = TaskService(workspace, self.task_owner(state),
                                              self.task_app, conditions_for(session),
                                              lambda: services_for(session), session.provider.is_local,
-                                             self.task_limits)
+                                             self.task_limits, store=store)
             state.task_service_for = session
         return state.task_service
 

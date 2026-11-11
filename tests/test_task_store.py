@@ -556,10 +556,11 @@ def test_the_store_is_local_and_not_yet_wired_into_any_route():
     # G2.2: validation hands a valid plan to the store as StepSpecs; no route, session or tool uses either yet (the
     # executor, G2.5, is the first)
     # G2.3+: only the task engine itself uses the store; no chat route does. G2.8: and the Tasks view (ui/tasks.py)
-    # G3.2a/b: and the tenant storage layer (tenancy.py, sql_store.py: storage scoped to one owner, not a route)
+    # G3.2a/b/G3.3: and the tenant storage layer (tenancy.py, sql_store.py, tenant_storage.py: storage scoped to one
+    # owner, not a route)
     assert users <= {"task_validation.py", "task_permissions.py", "task_executor.py", "task_runners.py",
                      "task_recovery.py", "task_verification.py", "task_service.py", "tasks.py", "tenancy.py",
-                     "sql_store.py"}
+                     "sql_store.py", "tenant_storage.py"}
     assert not users & {"chat.py", "tools.py", "routing.py", "agent.py", "llm.py", "cloud_gateway.py"}
     assert "task_validation.py" in users
     text = (src / "task_store.py").read_text(encoding="utf-8")

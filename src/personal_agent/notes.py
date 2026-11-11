@@ -80,3 +80,8 @@ class NoteStore:
 
     def list(self) -> list[str]:
         return sorted(p.stem for p in self.notes_dir.glob("*.md") if p.is_file() and not p.is_symlink())
+
+    def snapshot(self) -> tuple:
+        """What identifies the notes now (name, size, change time), to see whether a request changed one."""
+        return tuple(sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns)
+                            for p in self.notes_dir.glob("*.md") if p.is_file()))

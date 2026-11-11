@@ -54,7 +54,7 @@ from personal_agent.cloud_gateway import (
     text_only_problem,
 )
 from personal_agent.config import (CONTACT_ENV, WORKSPACE_DIR, ConfigError, MemorySettings, ProviderConfig, Settings,
-                                   get_api_key, model_display_name)
+                                   missing_credentials, model_display_name, secret_values)
 from personal_agent.doctor import ollama_models
 from personal_agent.failures import DataSnapshot, FailureKind, classify, completed_actions, failure_report
 from personal_agent.failures import message as failure_message
@@ -403,6 +403,7 @@ class ChatSession:
         index_factory=None,
         research_factory=None,
         memory: bool = True,
+        storage=None,
     ):
         """memory=False: no memory at all (no backup file, history, facts, memory tools or commands), as the public
         demo needs (demo/session.py)."""
@@ -436,13 +437,23 @@ class ChatSession:
         # it ended; the answer itself is passed back unchanged.
         confirm = self._recorded_confirm(confirm)
         self.confirm = confirm  # asked before anything is deleted: by the agent's tools and by "delete #N"
-        self.todos = todos = TodoStore(workspace / "todos.db")
-        self.notes = notes = NoteStore(workspace / "notes")
+        # G3.3: a signed-in person's stores in the shared database (tenant_storage.TenantStorage), or this folder's
+        self.workspace = workspace
+        if storage is not None:
+            self.todos = todos = storage.todos
+            self.notes = notes = storage.notes
+        else:
+            self.todos = todos = TodoStore(workspace / "todos.db")
+            self.notes = notes = NoteStore(workspace / "notes")
         self.mem = settings.memory
         # Saved facts and earlier sessions go to the model only if it runs locally,
         # or the user explicitly turned on sharing with remote models.
         self.persistent = provider.is_local or self.mem.share_with_remote
-        self.service = build_memory_service(settings, workspace, write, index_factory) if memory else None
+        if storage is not None:  # keyword memory in the shared database: no semantic index, no backup files
+            self.service = MemoryService(storage.memory, None, workspace / "backups",
+                                         disabled_reason="keyword search in the app's database") if memory else None
+        else:
+            self.service = build_memory_service(settings, workspace, write, index_factory) if memory else None
         self.session_id = uuid.uuid4().hex
         _announce_memory(provider, self.persistent, self.service, write)
 
@@ -499,7 +510,7 @@ class ChatSession:
             # only the tool groups the request names (routing.tool_groups): fewer definitions to read per call
             tools_factory=self._agent_tools,
         )
-        self.secrets = [get_api_key(p) for p in settings.providers.values()]
+        self.secrets = [s for p in settings.providers.values() for s in secret_values(p)]  # keys, Cloudflare account
         self.commands = _memory_commands(self.service, confirm) if self.service is not None else {}
 
     def reply(self, request: str, before_model: Callable[[], None] = lambda: None,
@@ -1089,8 +1100,7 @@ class ChatSession:
 
     def _data_state(self) -> DataState:
         """The notes (name, size, change time) and saved facts as they are now, to see what a request changed."""
-        notes = tuple(sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns)
-                             for p in self.notes.notes_dir.glob("*.md") if p.is_file()))
+        notes = self.notes.snapshot()
         facts: tuple = ()
         if self.service is not None:
             try:
@@ -1314,7 +1324,7 @@ class ChatSession:
             extra = unread_results(log.search_snippets, {p.url for p in log.pages})
             saved = []
             if task.destination == NOTE:
-                taken = {p.stem.casefold() for p in self.notes.notes_dir.glob("*.md")}
+                taken = {name.casefold() for name in self.notes.list()}
                 content = f"{answer}\n\nRequest: {request}\nSearched the web for: {task.query}"
                 saved.append(CreateNoteTool(store=self.notes)._run(name=note_name(task.query, taken), content=content))
             elif task.destination == TODOS:
@@ -1381,10 +1391,10 @@ class ChatSession:
         if not verdict.allowed:
             self._decide("reason", "cloud_kept_local")
             return Reply("command", kept_local_reply(verdict.reasons))
-        if not get_api_key(provider):
+        if missing := missing_credentials(provider):  # names only (Cloudflare also needs its account ID)
             self._decide("reason", "cloud_key_missing")
-            return Reply("error", f"{provider.api_key_env} is not set, so nothing was sent to {provider.name}. "
-                                  "To answer it here, send it again in Local mode.")
+            return Reply("error", f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set, so nothing "
+                                  f"was sent to {provider.name}. To answer it here, send it again in Local mode.")
         question = (backup_approval_question(message, provider.name, provider.model, display) if backup else
                     approval_question(message, provider.name, provider.model))
         if not self.confirm(question):

@@ -6,9 +6,12 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
+from pathlib import Path
 
 from personal_agent.config import (
     HOSTED_BACKUP_MODES,
+    PROJECT_ROOT,
+    WORKSPACE_DIR,
     ConfigError,
     MemorySettings,
     ProviderConfig,
@@ -144,3 +147,42 @@ def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
                                     local_research_fetches=HOSTED_PAGE_READS,
                                     max_text_chars=HOSTED_EVIDENCE_CHARS),
                     cloud=None, backup=demo_backup_provider(), backup_mode=backup_mode)
+
+
+# --- G3.3 integration: where signed-in people's data lives ---
+
+STORAGE_ENV, DATABASE_URL_ENV, DATABASE_PATH_ENV = "PA_STORAGE", "PA_DATABASE_URL", "PA_DATABASE_PATH"
+STORAGE_MODES = ("folders", "database")
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    """"folders" (the default): each visitor or person in their own folder, as before. "database": signed-in people's
+    chat, memory, notes, to-dos and tasks in the shared database (sql_store.SqlStore): PostgreSQL when PA_DATABASE_URL
+    is set (the optional psycopg driver), else a SQLite file (PA_DATABASE_PATH, default <demo root>/shared.db)."""
+    mode: str = "folders"
+    url: str | None = None
+    path: Path | None = None
+
+    @property
+    def database(self) -> bool:
+        return self.mode == "database"
+
+
+def load_storage(root: Path, env: Mapping[str, str] | None = None) -> StorageConfig:
+    env = os.environ if env is None else env
+    mode = (env.get(STORAGE_ENV) or "folders").strip().lower()
+    if mode not in STORAGE_MODES:
+        raise DemoConfigError(f"{STORAGE_ENV} must be one of {STORAGE_MODES}")
+    if mode == "folders":
+        return StorageConfig()
+    url = (env.get(DATABASE_URL_ENV) or "").strip()
+    if url:
+        if not url.startswith(("postgresql://", "postgres://")):
+            raise DemoConfigError(f"{DATABASE_URL_ENV} must be a postgresql:// URL")  # the value is never shown
+        return StorageConfig("database", url=url)
+    path = Path(env.get(DATABASE_PATH_ENV) or (Path(root) / "shared.db")).resolve()
+    for forbidden in (PROJECT_ROOT.resolve(), WORKSPACE_DIR.resolve()):
+        if path == forbidden or forbidden in path.parents:
+            raise DemoConfigError(f"{DATABASE_PATH_ENV} may not be inside the project or its workspace")
+    return StorageConfig("database", path=path)

@@ -109,6 +109,8 @@ pluggy==1.7.0
 portalocker==2.7.0
 propcache==0.5.4
 protobuf==7.36.2
+psycopg==3.3.8
+psycopg-binary==3.3.8
 pyarrow==26.0.0
 pybase64==1.5.1
 pycparser==3.11

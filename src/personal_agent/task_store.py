@@ -350,22 +350,27 @@ def migrate(conn) -> int:
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
     for version in range(1, SCHEMA_VERSION + 1):
-        conn.begin_write(lock=MIGRATION_LOCK)
+        conn.lock_session(MIGRATION_LOCK)  # PostgreSQL: before BEGIN, so the step sees what others committed
         try:
-            current = conn.schema_version("tasks")
-            if current > SCHEMA_VERSION:
-                raise TaskStoreError(f"The task store is version {current}, newer than this code ({SCHEMA_VERSION}).")
-            if current < version:
-                for statement in MIGRATIONS[version].split(";"):
-                    if statement.strip():
-                        conn.execute(conn.ddl(statement))
-                for statement in conn.after_migration("tasks", version):
-                    conn.execute(statement)
-                conn.set_schema_version("tasks", version)
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+            conn.begin_write()
+            try:
+                current = conn.schema_version("tasks")
+                if current > SCHEMA_VERSION:
+                    raise TaskStoreError(f"The task store is version {current}, newer than this code "
+                                         f"({SCHEMA_VERSION}).")
+                if current < version:
+                    for statement in MIGRATIONS[version].split(";"):
+                        if statement.strip():
+                            conn.execute(conn.ddl(statement))
+                    for statement in conn.after_migration("tasks", version):
+                        conn.execute(statement)
+                    conn.set_schema_version("tasks", version)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            conn.unlock_session(MIGRATION_LOCK)
     return SCHEMA_VERSION
 
 
