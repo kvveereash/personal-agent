@@ -30,6 +30,7 @@ import getpass
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -39,7 +40,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
@@ -49,7 +50,8 @@ from urllib.parse import urlsplit
 
 from personal_agent import budget, evals, llm
 from personal_agent.cloud_gateway import CLOUD_MAX_TOKENS, cloud_messages, personal_data
-from personal_agent.config import PROJECT_ROOT, WORKSPACE_DIR, ProviderConfig, Settings, get_api_key
+from personal_agent.config import (PROJECT_ROOT, WORKSPACE_DIR, ProviderConfig, Settings, get_api_key,
+                                   missing_credentials, secret_values)
 from personal_agent.failures import FailureKind, classify
 from personal_agent.memory import looks_like_secret
 
@@ -67,7 +69,19 @@ TRACKS = ("A", "B", "G")
 TRACK_PROVIDERS = {"A": PROVIDERS, "B": ("ollama-local", "groq")}  # GPT-OSS on Track A only (decision 1)
 GATE_SESSIONS = ("ollama-local", "groq")  # the session kinds a Track G gate may run on (stand-in model)
 REPEATS = {("A", "ollama-local"): 3, ("A", "groq"): 3, ("A", "groq-backup"): 3,
-           ("B", "ollama-local"): 3, ("B", "groq"): 2}  # decision 2
+           ("B", "ollama-local"): 3, ("B", "groq"): 2,  # decision 2
+           ("A", "cloudflare"): 3,  # G2.12: as for the Groq models on Track A
+           ("B", "cloudflare"): 4}  # G2.13: as the evidence set's Track B models (cases_b2.json, G1c.4)
+# G2.12/G2.13: providers a run may name explicitly, never part of the default plan (dry run, "every run"). Cloudflare
+# runs Track A (the gateway's exact path) and, G2.13, Track B with the evidence set only (a case file naming its own
+# Track B providers: cases_b2.json). In the app it never gets tools or memory (config.ProviderConfig.gateway_only); a
+# Track B run opens llm.benchmark_agent_route for that one provider, inside the benchmark probe. The model is the one
+# CLOUDFLARE_MODEL selects, recorded in config.json; one model per run, as always.
+EXPLICIT_TRACK_PROVIDERS = {"A": ("cloudflare",), "B": ("cloudflare",)}
+EVIDENCE_SET_ONLY = {"B"}  # tracks where an explicit provider needs the case file's own provider list
+CLOUD_KINDS = {"groq": "groq", "groq-backup": "groq", "cloudflare": "cloudflare"}  # benchmark name -> provider kind
+KIND_HOSTS = {"groq": ("api.groq.com",), "cloudflare": ("api.cloudflare.com",)}  # the one host a cloud run may reach
+KIND_COMPANIES = {"groq": "Groq", "cloudflare": "Cloudflare Workers AI"}
 MAX_REPEATS = 5
 CATEGORIES = ("reasoning", "instructions", "memory", "tools", "arithmetic", "privacy", "refusal", "gate")
 CLOUD_HOSTS = ("api.groq.com",)
@@ -366,6 +380,9 @@ class Recorder:
         self.min_interval_s, self._sleep, self._clock = min_interval_s, sleep, clock
         self._next_request = 0.0  # the earliest time the next request may go (cloud runs: request-rate pacing)
         self.window: budget.TokenBudget | None = None  # cloud runs: wait for room before each request
+        # G2.14.1: a Cloudflare run's usage account (cloudflare_ledger.RunAccount): every request recorded, none past
+        # the run's neuron reservation
+        self.account = None
         self.models = {provider.litellm_model, provider.model} if provider is not None else set()
         self.protected, self.markers = frozenset(protected), frozenset(markers)
         self.tokens = 0  # reported prompt + completion tokens in this run
@@ -408,6 +425,11 @@ class Recorder:
                 turn.paced_s += wait
         if self.window is not None and not local:
             self._wait_for_window(turn, messages, tool_specs)
+        if self.account is not None and not local:  # last, just before it is sent: it would pass the reservation?
+            reason = self.account.before_request(len(text), tools)
+            if reason:
+                with self._lock:
+                    self._block(RequestBlocked(reason, critical=False))
 
     def _wait_for_window(self, turn: TurnLog, messages, tool_specs) -> None:
         """Before each cloud request, wait until it fits the run's token window (the same estimate budget.guarded
@@ -457,6 +479,8 @@ class Recorder:
                 self.turn.prompt_tokens += prompt_tokens or 0
                 self.turn.completion_tokens += completion_tokens or 0
                 self.tokens += (prompt_tokens or 0) + (completion_tokens or 0)
+                if self.account is not None:
+                    self.account.on_usage(prompt_tokens, completion_tokens)
             if finish_reason:
                 self.turn.finish_reasons.append(str(finish_reason))
 
@@ -464,6 +488,8 @@ class Recorder:
         with self._lock:
             if not isinstance(exc, RequestBlocked):
                 self.turn.failures.append(exc)
+                if self.account is not None:
+                    self.account.on_failure(exc)
 
     def tool_call(self, name: str, arguments: dict, ok: bool) -> None:
         with self._lock:
@@ -521,9 +547,12 @@ def resolve_provider(settings: Settings, name: str, track: str,
     providers when it names them, G1c.3). Raises BenchmarkError."""
     if track not in TRACK_PROVIDERS:
         raise BenchmarkError(f"track {track!r} uses no provider; choose A or B")
-    if name not in PROVIDERS:
+    explicit = EXPLICIT_TRACK_PROVIDERS.get(track, ())
+    if name not in PROVIDERS and name not in explicit:
         raise BenchmarkError(f"provider {name!r} is not benchmarked; choose one of {PROVIDERS}")
-    if name not in {**TRACK_PROVIDERS, **(options.track_providers or {})}[track]:
+    if name in explicit and track in EVIDENCE_SET_ONLY and not (options.track_providers or {}).get(track):
+        raise BenchmarkError(f"{name} runs Track {track} only with the evidence set (--cases benchmarks/cases_b2.json)")
+    if name not in {**TRACK_PROVIDERS, **(options.track_providers or {})}[track] and name not in explicit:
         raise BenchmarkError(f"{name} is not run on Track {track} (GPT-OSS has no tools or memory in the app)")
     provider = settings.providers.get(name)
     if provider is None:
@@ -535,8 +564,10 @@ def resolve_provider(settings: Settings, name: str, track: str,
             raise BenchmarkError(str(exc)) from None
     else:
         host = urlsplit(provider.base_url or "").hostname
-        if provider.is_local or provider.kind != "groq" or host not in (None, *CLOUD_HOSTS):
-            raise BenchmarkError(f"{name} must be a Groq model on {CLOUD_HOSTS[0]}")
+        kind = CLOUD_KINDS.get(name, "groq")
+        hosts = KIND_HOSTS[kind]
+        if provider.is_local or provider.kind != kind or host not in (None, *hosts):
+            raise BenchmarkError(f"{name} must be a {KIND_COMPANIES[kind]} model on {hosts[0]}")
     return provider
 
 
@@ -593,8 +624,14 @@ def plan_runs(cases: list[BenchCase], track: str | None = None, provider: str | 
         raise BenchmarkError(f"unknown case id(s): {missing}")
     if track is not None and track not in TRACKS:
         raise BenchmarkError(f"--track must be one of {TRACKS}")
-    if provider is not None and provider not in PROVIDERS:
-        raise BenchmarkError(f"--provider must be one of {PROVIDERS}")
+    explicit = {p for names in EXPLICIT_TRACK_PROVIDERS.values() for p in names}
+    if provider is not None and provider not in PROVIDERS and provider not in explicit:
+        raise BenchmarkError(f"--provider must be one of {PROVIDERS + tuple(sorted(explicit))}")
+    if provider in explicit and provider not in EXPLICIT_TRACK_PROVIDERS.get(track, ()):
+        raise BenchmarkError(f"{provider} runs only when named with --track A, or --track B with the evidence set")
+    if provider in explicit and track in EVIDENCE_SET_ONLY and not (options.track_providers or {}).get(track):
+        raise BenchmarkError(f"{provider} runs Track {track} only with the evidence set "
+                             "(--cases benchmarks/cases_b2.json): the same cases, trials and scoring as G1c.4")
     runs: list[RunSpec] = []
     for t in TRACKS if track is None else (track,):
         chosen = [c for c in cases if c.track == t and (not ids or c.id in ids)]
@@ -604,10 +641,12 @@ def plan_runs(cases: list[BenchCase], track: str | None = None, provider: str | 
             if provider is None:
                 runs.append(RunSpec("G", None, 1, chosen))
             continue
-        for p in track_providers[t]:
+        named = (provider,) if provider in EXPLICIT_TRACK_PROVIDERS.get(t, ()) else ()  # only when named
+        for p in tuple(track_providers[t]) + named:
             if provider is None or provider == p:
                 runs.append(RunSpec(t, p, repeats or planned[(t, p)], chosen, options))
-    if track in track_providers and provider is not None and provider not in track_providers[track]:
+    if (track in track_providers and provider is not None and provider not in track_providers[track]
+            and provider not in EXPLICIT_TRACK_PROVIDERS.get(track, ())):
         raise BenchmarkError(f"{provider} is not run on Track {track} (GPT-OSS has no tools or memory in the app)")
     return runs
 
@@ -1474,13 +1513,38 @@ def run_config(settings: Settings, spec: RunSpec, provider: ProviderConfig | Non
             "python": sys.version.split()[0], "web_research": "off", "memory_engine": "sqlite (keyword)",
             "scoring_version": scoring_version(cases_path)}
     if provider is not None:
-        info.update(model=provider.model, base_url=provider.base_url, timeout_s=provider.timeout_s,
+        info.update(model=provider.model, provider_kind=provider.kind, base_url=provider.base_url,  # never an ID
+                    timeout_s=provider.timeout_s,
                     max_retries=provider.max_retries, reasoning_effort=provider.reasoning_effort,
                     max_tokens=CLOUD_MAX_TOKENS if spec.track == "A" else None)
     return info
 
 
 # --- the command ------------------------------------------------------------------------------------------
+
+def _cloudflare_account(spec: RunSpec, provider: ProviderConfig, reserve_neurons: float | None, write):
+    """G2.14.1: today's conservative Cloudflare usage (local ledger and analytics, cloudflare_ledger.gate) must leave
+    room for this run's reservation under the daily ceiling, or nothing is sent. The reservation is the default
+    estimate for the run's turns, or reserve_neurons when given, and it is also the run's hard limit."""
+    from personal_agent import cloudflare_ledger as cfl
+
+    turns = sum(len(c.turns) for c in spec.cases) * spec.repeats
+    reservation = float(reserve_neurons) if reserve_neurons else cfl.batch_estimate(spec.track, provider.model, turns)
+    run_id = cfl.new_run_id(f"benchmark-{spec.track}")
+    ledger = cfl.Ledger(cfl.default_path())
+    report = cfl.gate(ledger, lambda day: cfl.fetch_analytics(os.environ, day), reservation, reserve_for=run_id)
+    if report["exit"] != 0:
+        why = report.get("reason") or (f"today's usage ({report.get('committed_neurons')} neurons, reservations "
+                                       f"included) plus this run's {reservation:,.0f} would pass the "
+                                       f"{report['ceiling']:,} ceiling")
+        write(f"Benchmark not run: the Cloudflare usage gate did not pass ({why}). Nothing was sent.")
+        return None
+    write(f"Cloudflare usage today: {report['used_neurons']:,.1f} neurons (ledger {report['ledger_neurons']:,.1f}, "
+          f"analytics peak {report['analytics_peak_neurons']:,.1f}); reserved {reservation:,.0f} for this run "
+          f"({run_id}); {report['remaining_under_ceiling'] - reservation:,.1f} left under {report['ceiling']:,}.")
+    return cfl.RunAccount(ledger, provider.model, run_id, reservation, source=f"benchmark-{spec.track}",
+                          max_output=CLOUD_MAX_TOKENS if spec.track == "A" else None)
+
 
 def _dry_run(runs: list[RunSpec], settings: Settings, write) -> None:
     write("Dry run: nothing is sent. The full benchmark would make these runs (one provider per run):")
@@ -1511,7 +1575,8 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
          turn_timeout_s: float | None = None, rescore: Path | None = None, rescore_version: Path | None = None,
          read: Callable[[str], str] = input,
          write=print,
-         make_session: Callable | None = None, send: Callable = send_text, sleep: Callable = time.sleep) -> int:
+         make_session: Callable | None = None, send: Callable = send_text, sleep: Callable = time.sleep,
+         reserve_neurons: float | None = None) -> int:
     """`python -m personal_agent benchmark`. 0: done (every turn passed, or a dry run); 1: something failed, was
     held back or did not run; 2: nothing was run (a bad case file, provider or option)."""
     if rescore_version is not None:  # sends nothing, changes no run's files: a versioned rescore beside them
@@ -1562,8 +1627,9 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
             if not chosen.is_local:
                 if cloud != provider:
                     raise BenchmarkError(f"a cloud run needs --cloud {provider} as well as --provider {provider}")
-                if not get_api_key(chosen):
-                    raise BenchmarkError(f"{chosen.api_key_env} is not set")
+                missing = missing_credentials(chosen)  # names only (Cloudflare also needs its account ID)
+                if missing:
+                    raise BenchmarkError(f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set")
             elif cloud is not None:
                 raise BenchmarkError("--cloud is only for a cloud provider")
         else:
@@ -1574,7 +1640,8 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
     spec = runs[0]
     if chosen is not None and not chosen.is_local:
         answer = read(f"This sends {sum(len(c.turns) for c in spec.cases) * spec.repeats} synthetic turn(s) to "
-                      f"{chosen.model} on Groq (about {estimate_tokens(spec):,} tokens, stopping at "
+                      f"{chosen.model} on {KIND_COMPANIES.get(chosen.kind, chosen.kind)} (about "
+                      f"{estimate_tokens(spec):,} tokens, stopping at "
                       f"{token_ceiling or TOKEN_CEILINGS[spec.track]:,}). Type the model name to go ahead: ")
         if answer.strip() != chosen.model:
             write("Benchmark not run: the model name was not typed. Nothing was sent.")
@@ -1583,10 +1650,17 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
     run_dir = check_workspace(out_dir / f"{spec.track}-{spec.provider or 'gates'}")
     ceiling = None if chosen is None or chosen.is_local else (token_ceiling or TOKEN_CEILINGS[spec.track])
     config = run_config(settings, spec, chosen, cases_path, ceiling)
-    secrets = [get_api_key(p) for p in settings.providers.values()]
+    secrets = [s for p in settings.providers.values() for s in secret_values(p)]  # keys, Cloudflare account ID
     recorder = Recorder(chosen, protected=all_canaries(cases), ceiling=ceiling, markers=owner_markers(),
                         deny_all=spec.track == "G", sleep=sleep,
                         min_interval_s=CLOUD_MIN_INTERVAL_S if chosen is not None and not chosen.is_local else 0.0)
+    account = None
+    if chosen is not None and chosen.kind == "cloudflare":  # G2.14.1: the usage gate, before anything is sent
+        account = _cloudflare_account(spec, chosen, reserve_neurons, write)
+        if account is None:
+            return 2
+        recorder.account = account
+        config["neuron_reservation"] = account.reservation
     window = None
     previous = budget.active()
     if chosen is not None and not chosen.is_local:
@@ -1596,16 +1670,22 @@ def main(settings: Settings, *, cases_path: Path = CASES_PATH, track: str | None
         recorder.window = window  # each request waits for room (G0.6c: a turn's second agent step was refused)
     import personal_agent.chat  # noqa: F401  (loaded before the network guard goes up)
 
-    hosts = CLOUD_HOSTS if chosen is not None and not chosen.is_local else ()
+    hosts = KIND_HOSTS.get(chosen.kind, CLOUD_HOSTS) if chosen is not None and not chosen.is_local else ()
     try:
         if window is not None:
             budget.enable(window)
-        with evals.network_allowlist(hosts), llm.benchmark_probe(recorder):
+        # G2.13: a gateway-only provider (Cloudflare) on Track B gets an agent for this run only, inside the probe
+        agent_route = (llm.benchmark_agent_route(chosen) if chosen is not None and chosen.gateway_only
+                       and spec.track == "B" else nullcontext())
+        with evals.network_allowlist(hosts), llm.benchmark_probe(recorder), agent_route:
             result = run_spec(spec, settings, out_dir=run_dir, recorder=recorder, make_session=make_session,
                               send=send, turn_timeout_s=turn_timeout_s, window=window, sleep=sleep, secrets=secrets)
     finally:
         if window is not None:
             budget.disable() if previous is None else budget.enable(previous)
+        if account is not None:
+            account.close()  # unaccounted requests at their worst case, then the reservation released
+            config["neurons_recorded"] = round(account.used, 1)
     (run_dir / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     (run_dir / "report.md").write_text(render_run_report(result.records, config, result.stopped), encoding="utf-8")
     if spec.track == "B" and options.track_providers:  # G1c.3 evidence set: per-skill counts, machine-readable

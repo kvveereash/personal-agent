@@ -100,6 +100,23 @@ base_url = "https://openrouter.ai/api/v1"
 timeout_s = 60
 max_retries = 0                    # one try per call, as for every provider (G0.2)
 
+[providers.cloudflare]
+# Cloudflare Workers AI (docs/cloudflare-workers-ai.md). Optional and off unless you select it for cloud mode:
+# AGENT_CLOUD_PROVIDER=cloudflare (or cloud = "cloudflare" above). Used ONLY through cloud mode's privacy gateway:
+# one message you approve, a short generic instruction, no tools, memories, notes, to-dos or history. Never the chat
+# model (refused as active/AGENT_PROVIDER), never an agent, never a fallback.
+kind = "cloudflare"                # OpenAI-compatible: .../accounts/<CLOUDFLARE_ACCOUNT_ID>/ai/v1/chat/completions
+model = "@cf/qwen/qwen3.8-27b"     # or "@cf/openai/gpt-oss-120b"; CLOUDFLARE_MODEL chooses one of the two
+hosting = "remote"
+# 10,000 neurons/day at no charge. On the Workers Free plan requests past that fail; on Workers Paid they are BILLED
+# ($0.011 per 1,000 neurons, Cloudflare pricing page 2026-10-20). Use a Free-plan account to keep this free.
+cost = "free"
+api_key_env = "CLOUDFLARE_API_TOKEN"
+account_id_env = "CLOUDFLARE_ACCOUNT_ID"
+reasoning_effort = "low"           # both models accept "low"; Qwen's default (xhigh) spends many billed output tokens
+timeout_s = 60
+max_retries = 0                    # one try per call, never retried (G0.2)
+
 [providers.ollama-local]
 kind = "ollama"
 model = "qwen3.5:2b"               # pulled on this laptop; supports tool calling

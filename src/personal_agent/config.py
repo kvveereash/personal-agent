@@ -10,7 +10,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -18,8 +18,21 @@ DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.toml"
 # The agent's data lives here (git-ignored). Note tools cannot reach outside workspace/notes.
 WORKSPACE_DIR = PROJECT_ROOT / "workspace"
 
-SUPPORTED_KINDS = {"groq", "openrouter", "ollama"}
+SUPPORTED_KINDS = {"groq", "openrouter", "ollama", "cloudflare"}
 MAX_RETRIES_CAP = 2  # retries burn free quota, so keep them low
+
+# Cloudflare Workers AI (docs/cloudflare-workers-ai.md): optional, reached only through cloud mode's privacy gateway
+# (one approved message, no tools), and only when you select it (AGENT_CLOUD_PROVIDER or [settings] cloud). Its
+# OpenAI-compatible endpoint; the account ID comes from the environment, never from a committed file.
+CLOUDFLARE_KIND = "cloudflare"
+CLOUDFLARE_BASE_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+# The models checked in Cloudflare's model catalogue (2026-11-11): both list function calling and the
+# OpenAI-compatible /v1/chat/completions endpoint. Any other id is refused, so a typo never reaches another model.
+CLOUDFLARE_MODELS = {"@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B (Cloudflare)",
+                     "@cf/openai/gpt-oss-120b": "GPT-OSS 120B (Cloudflare)"}
+CLOUDFLARE_MODEL_ENV = "CLOUDFLARE_MODEL"  # chooses one of CLOUDFLARE_MODELS instead of the configured model
+CLOUD_PROVIDER_ENV = "AGENT_CLOUD_PROVIDER"  # chooses the cloud-mode provider instead of [settings] cloud
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9]{1,64}")  # Cloudflare account IDs are 32 hex characters
 MAX_TIMEOUT_S = 300
 REASONING_EFFORTS = {None, "none", "low", "medium", "high"}
 
@@ -57,7 +70,7 @@ def model_family(kind: str, model: str) -> ModelFamily | None:
 
 
 def model_display_name(model: str) -> str:
-    return MODEL_NAMES.get(model, model)
+    return MODEL_NAMES.get(model) or CLOUDFLARE_MODELS.get(model, model)
 
 
 @dataclass(frozen=True)
@@ -74,10 +87,19 @@ class ProviderConfig:
     reasoning_effort: str | None = None  # "none" turns off thinking on reasoning models
     keep_alive: str = ""  # local only: how long Ollama keeps the model loaded after a request ("" = its default)
     reasoning_format: str | None = None  # Groq Qwen only ("hidden", "parsed", "raw"); never sent to GPT-OSS
+    account_id_env: str | None = None  # Cloudflare only: the variable holding the account ID in its endpoint URL
 
     @property
     def litellm_model(self) -> str:
+        if self.kind == CLOUDFLARE_KIND:  # LiteLLM's OpenAI-compatible route; the "@cf/..." id is sent as it is
+            return f"openai/{self.model}"
         return f"{self.kind}/{self.model}"
+
+    @property
+    def gateway_only(self) -> bool:
+        """Reached only through cloud mode's privacy gateway (one approved message, no tools, no memory): never the
+        chat model, the agent's model or a benchmark model."""
+        return self.kind == CLOUDFLARE_KIND
 
     @property
     def family(self) -> ModelFamily | None:
@@ -184,11 +206,43 @@ def get_api_key(provider: ProviderConfig, env: Mapping[str, str] | None = None) 
     return env.get(provider.api_key_env) or None
 
 
+def get_account_id(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str | None:
+    """Cloudflare's account ID (from provider.account_id_env), or None. Never printed: it is part of the URL."""
+    if not provider.account_id_env:
+        return None
+    env = os.environ if env is None else env
+    return (env.get(provider.account_id_env) or "").strip() or None
+
+
+def missing_credentials(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> list[str]:
+    """The names (never the values) of the variables this provider needs that are not set."""
+    missing = [provider.api_key_env] if provider.api_key_env and not get_api_key(provider, env) else []
+    if provider.account_id_env and not get_account_id(provider, env):
+        missing.append(provider.account_id_env)
+    return missing
+
+
+def secret_values(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> list[str | None]:
+    """What an error message must never show for this provider: its key and, for Cloudflare, its account ID."""
+    return [get_api_key(provider, env), get_account_id(provider, env)]
+
+
+def cloudflare_base_url(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str:
+    """The OpenAI-compatible base URL for this account. The account ID is checked so it can only be a path segment."""
+    account = get_account_id(provider, env)
+    if not account:
+        raise ConfigError(f"{provider.account_id_env} is not set. Add it to .env (see .env.example).")
+    if not _ACCOUNT_ID.fullmatch(account):
+        raise ConfigError(f"{provider.account_id_env} must be your Cloudflare account ID (letters and digits only).")
+    return CLOUDFLARE_BASE_URL.format(account_id=account)
+
+
 def key_status(provider: ProviderConfig, env: Mapping[str, str] | None = None) -> str:
     """Describe whether a key is present without revealing any part of it."""
     if not provider.api_key_env:
         return "not needed"
-    return "set" if get_api_key(provider, env) else f"MISSING ({provider.api_key_env})"
+    missing = missing_credentials(provider, env)
+    return f"MISSING ({', '.join(missing)})" if missing else "set"
 
 
 def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
@@ -210,8 +264,13 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         reasoning_effort=raw.get("reasoning_effort"),
         keep_alive=_keep_alive(raw.get("keep_alive", ""), f"Provider '{name}': keep_alive"),
         reasoning_format=raw.get("reasoning_format"),
+        account_id_env=raw.get("account_id_env"),
     )
 
+    if provider.kind == CLOUDFLARE_KIND:
+        _check_cloudflare(provider)
+    elif provider.account_id_env is not None:
+        raise ConfigError(f"Provider '{name}': account_id_env is only for Cloudflare.")
     if provider.kind not in SUPPORTED_KINDS:
         raise ConfigError(f"Provider '{name}': unsupported kind '{provider.kind}'. Use one of {sorted(SUPPORTED_KINDS)}.")
     if provider.hosting not in {"local", "remote"}:
@@ -235,6 +294,21 @@ def _parse_provider(name: str, raw: dict, allow_paid: bool) -> ProviderConfig:
         raise ConfigError(f"Provider '{name}': max_retries must be between 0 and {MAX_RETRIES_CAP}.")
     check_model_settings(provider)
     return provider
+
+
+def _check_cloudflare(provider: ProviderConfig) -> None:
+    name = provider.name
+    if provider.hosting != "remote":
+        raise ConfigError(f"Provider '{name}': Cloudflare Workers AI is remote (hosting = \"remote\").")
+    if provider.model not in CLOUDFLARE_MODELS:
+        raise ConfigError(f"Provider '{name}': model must be one of {sorted(CLOUDFLARE_MODELS)} (got "
+                          f"'{provider.model}').")
+    if provider.base_url:
+        raise ConfigError(f"Provider '{name}': leave base_url out: it is built from {provider.account_id_env or 'the account ID'}.")
+    if not provider.api_key_env or not provider.account_id_env:
+        raise ConfigError(f"Provider '{name}': Cloudflare needs api_key_env and account_id_env.")
+    if provider.max_retries != 0:
+        raise ConfigError(f"Provider '{name}': max_retries must be 0: a Cloudflare request is never retried.")
 
 
 def check_model_settings(provider: ProviderConfig) -> None:
@@ -401,10 +475,14 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
     if not raw_providers:
         raise ConfigError(f"No providers defined in {path}.")
     providers = {name: _parse_provider(name, raw, allow_paid) for name, raw in raw_providers.items()}
+    providers = _cloudflare_model_choice(providers, env)
 
     active_name = env.get("AGENT_PROVIDER") or settings.get("active")
     if active_name not in providers:
         raise ConfigError(f"Active provider '{active_name}' is not defined. Choose one of {sorted(providers)}.")
+    if providers[active_name].gateway_only:
+        raise ConfigError(f"Provider '{active_name}' is used only through cloud mode (one approved message at a time), "
+                          f"never as the chat model. Select it with {CLOUD_PROVIDER_ENV}={active_name} instead.")
 
     fallback = None
     fallback_name = settings.get("fallback")
@@ -417,6 +495,9 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
 
     cloud = None
     cloud_name = settings.get("cloud", "")
+    cloud_from_env = (env.get(CLOUD_PROVIDER_ENV) or "").strip()
+    if cloud_from_env:  # your explicit choice for this run; the file's default is unchanged
+        cloud_name = cloud_from_env
     if cloud_name:
         if not isinstance(cloud_name, str) or cloud_name not in providers:
             raise ConfigError(f"Cloud provider '{cloud_name}' is not defined.")
@@ -433,6 +514,11 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         if cloud is None:
             raise ConfigError("[settings] cloud_backup needs a cloud provider ([settings] cloud) to back up.")
         backup = providers[backup_name]
+    if cloud_from_env and backup is not None and cloud is not None and (
+            backup.kind != cloud.kind or backup.api_key_env != cloud.api_key_env):
+        # The configured backup belongs to another company's cloud model (e.g. Groq's GPT-OSS behind Groq's Qwen):
+        # offering it behind the chosen cloud would send a message to someone you did not choose. No backup then.
+        backup, backup_mode = None, "off"
     check_backup(cloud, backup, backup_mode, "[settings] backup_mode")
 
     return Settings(
@@ -446,6 +532,18 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] | None = None
         backup=backup,
         backup_mode=backup_mode,
     )
+
+
+def _cloudflare_model_choice(providers: dict[str, ProviderConfig],
+                             env: Mapping[str, str]) -> dict[str, ProviderConfig]:
+    """CLOUDFLARE_MODEL chooses which listed model the Cloudflare providers use. It must be one of CLOUDFLARE_MODELS:
+    an unknown id is refused, never replaced by another model. The approval question names the model each time."""
+    choice = (env.get(CLOUDFLARE_MODEL_ENV) or "").strip()
+    if not choice:
+        return providers
+    if choice not in CLOUDFLARE_MODELS:
+        raise ConfigError(f"{CLOUDFLARE_MODEL_ENV} must be one of {sorted(CLOUDFLARE_MODELS)} (got '{choice}').")
+    return {name: replace(p, model=choice) if p.kind == CLOUDFLARE_KIND else p for name, p in providers.items()}
 
 
 # "off": configured, never used. "manual" (private app only, G0.4b): the person chooses the backup for one message

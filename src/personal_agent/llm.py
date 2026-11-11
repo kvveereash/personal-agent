@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from personal_agent import budget, decisions, diagnostics
-from personal_agent.config import ConfigError, ProviderConfig, get_api_key
+from personal_agent.config import ConfigError, ProviderConfig, cloudflare_base_url, get_api_key
 from personal_agent.failures import classify
 from personal_agent.failures import message as failure_message
 
@@ -69,6 +69,60 @@ def probe_active() -> bool:
     return _probe is not None
 
 
+# --- G2.13: the benchmark-only agent route for a gateway-only provider (Cloudflare) -------------------------------
+# In the app a gateway-only provider never gets an agent, tools or memory (build_crewai_llm refuses it). Benchmark
+# Track B measures exactly that, so benchmark.main may open this route for one run: only while its probe is on, only
+# for the exact provider it names, and only around that run. The app never sets it; outside the block, and for any
+# other provider or model, the refusal stands.
+_agent_route: ProviderConfig | None = None
+
+
+@contextmanager
+def benchmark_agent_route(provider: ProviderConfig) -> Iterator[ProviderConfig]:
+    """Let this gateway-only provider be an agent's model for the block. For benchmark.py's Track B only: a benchmark
+    probe must already be on (it locks the model and audits every request); one route at a time."""
+    global _agent_route
+    if not provider.gateway_only:
+        raise ConfigError(f"Provider '{provider.name}' needs no agent route: it is not gateway-only.")
+    with _probe_lock:
+        if _probe is None:
+            raise RuntimeError("the benchmark agent route needs a benchmark probe on (benchmark.main)")
+        if _agent_route is not None:
+            raise RuntimeError("a benchmark agent route is already on")
+        _agent_route = provider
+    try:
+        yield provider
+    finally:
+        with _probe_lock:
+            _agent_route = None
+
+
+# What Cloudflare's model pages say (read 2026-11-11), for LiteLLM's model map. LiteLLM 1.106.1 doesn't list "@cf/..."
+# ids, so CrewAI would think they can't call functions and fall back to text ReAct prompts (no `tools` sent), while
+# Groq's Qwen gets native tool calls: a Track B comparison would not be fair. Registered only when the benchmark route
+# builds an agent; the gateway path (single_request) sends no tools and doesn't need it.
+CLOUDFLARE_LITELLM_INFO = {
+    "@cf/qwen/qwen3.8-27b": {"max_input_tokens": 262_144, "input_cost_per_token": 0.45e-6,
+                             "output_cost_per_token": 3.2e-6, "supports_parallel_function_calling": True},
+    "@cf/openai/gpt-oss-120b": {"max_input_tokens": 128_000, "input_cost_per_token": 0.35e-6,
+                                "output_cost_per_token": 0.75e-6},
+}
+
+
+def _register_cloudflare_model(provider: ProviderConfig) -> None:
+    import litellm
+
+    info = {"litellm_provider": "openai", "mode": "chat", "supports_function_calling": True,
+            "supports_tool_choice": True, **CLOUDFLARE_LITELLM_INFO[provider.model]}
+    litellm.register_model({provider.model: info, provider.litellm_model: info})
+
+
+def agent_route_allows(provider: ProviderConfig) -> bool:
+    """True only inside benchmark_agent_route for exactly this provider (same name, kind, model and settings), with
+    the benchmark probe still on."""
+    return _probe is not None and _agent_route is not None and _agent_route == provider
+
+
 def _probe_request(model: str, local: bool, messages, tools, kind: str) -> None:
     probe = _probe
     if probe is not None:
@@ -120,6 +174,8 @@ def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = 
     kwargs: dict = {"model": provider.litellm_model, "timeout": provider.timeout_s}
     if provider.base_url:
         kwargs["base_url"] = provider.base_url
+    elif provider.account_id_env:  # Cloudflare: the account's OpenAI-compatible endpoint (config.cloudflare_base_url)
+        kwargs["base_url"] = cloudflare_base_url(provider, env)
     if provider.reasoning_effort:
         kwargs["reasoning_effort"] = provider.reasoning_effort
     if provider.reasoning_format:  # LiteLLM 1.106.1 passes it on only through extra_body (Qwen; check_model_settings)
@@ -130,6 +186,18 @@ def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = 
             raise ConfigError(f"{provider.api_key_env} is not set. Add it to .env (see .env.example).")
         kwargs["api_key"] = key
     return kwargs
+
+
+def _cloudflare_messages(messages):
+    """G2.14.2: an assistant message that only calls tools goes out with no "content" key (OpenAI accepts that). On
+    2026-11-11 Cloudflare refused every agent follow-up step carrying such a message (HTTP 400), so for Cloudflare it
+    gets an empty string instead. Copies; nothing else changes. Unverified against the live API until approved."""
+    out = []
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls") and m.get("content") is None:
+            m = {**m, "content": ""}
+        out.append(m)
+    return out
 
 
 @cache
@@ -152,7 +220,10 @@ def _litellm_client_class():
                 {k: v for k, v in m.items() if k != CACHE_BREAKPOINT_KEY} if isinstance(m, dict) else m
                 for m in messages
             ]
-            return super()._format_messages_for_provider(cleaned)
+            formatted = super()._format_messages_for_provider(cleaned)
+            if str(self.model).startswith("openai/@cf/"):  # Cloudflare only (the benchmark agent route, G2.14.2)
+                formatted = _cloudflare_messages(formatted)
+            return formatted
 
         # Each agent step is one litellm.completion inside this method (CrewAI 1.15.28). On the hosted app the shared
         # token budget (budget.py) must allow it before it is sent, and diagnostics.py records it; in the private app
@@ -179,7 +250,16 @@ def build_crewai_llm(provider: ProviderConfig, env: Mapping[str, str] | None = N
     """The model object CrewAI agents use (Phase A onward)."""
     from crewai import LLM
 
+    if provider.gateway_only and not agent_route_allows(provider):  # Cloudflare: never an agent in the app (G2.13)
+        raise ConfigError(f"Provider '{provider.name}' is used only through cloud mode, never as an agent's model.")
     kwargs = {**connection_kwargs(provider, env), "max_retries": provider.max_retries}
+    if provider.gateway_only:
+        # CrewAI 1.15.28 gives an "openai/..." model with a base URL its native OpenAI client, which would skip every
+        # hook below (benchmark probe, budget.guarded, diagnostics, the cache-marker fix). LiteLLM, as for Groq.
+        kwargs["is_litellm"] = True
+        _register_cloudflare_model(provider)  # native tool calls, as Groq's models get
+        if "reasoning_effort" in kwargs:  # a registered non-OpenAI model loses it in LiteLLM's filter: send it as is
+            kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "reasoning_effort": kwargs.pop("reasoning_effort")}
     llm = LLM(**kwargs)
     if type(llm) is LLM:  # CrewAI fell back to LiteLLM (e.g. Groq); native clients need no fix
         # LiteLLM 1.106.1 imports its MCP-gateway module on every completion that has tools, and that module needs
@@ -242,7 +322,7 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
 
     usage = getattr(response, "usage", None)
     return PingResult(
-        text=(response.choices[0].message.content or "").strip(),
+        text=(getattr(getattr(choices[0], "message", None), "content", None) or "").strip(),  # no choices: empty
         latency_s=latency,
         prompt_tokens=getattr(usage, "prompt_tokens", None),
         completion_tokens=getattr(usage, "completion_tokens", None),
@@ -326,6 +406,8 @@ def _stream_remote(provider: ProviderConfig, messages: list[dict], max_tokens: i
                    on_text: Callable[[str], None] | None, env: Mapping[str, str] | None) -> str:
     """The same streamed request to a remote provider (Groq in the public demo): exactly these messages, no
     tools, no retries; the key comes from the provider's own variable (connection_kwargs)."""
+    if provider.gateway_only:
+        raise ConfigError(f"Provider '{provider.name}' is used only through cloud mode, never for the chat stream.")
     kwargs = connection_kwargs(provider, env)
     kwargs["api_base"] = kwargs.pop("base_url", None)
     deadline = time.monotonic() + provider.timeout_s

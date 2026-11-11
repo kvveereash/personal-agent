@@ -8,7 +8,8 @@ import sys
 
 from dotenv import load_dotenv
 
-from personal_agent.config import PROJECT_ROOT, ConfigError, ProviderConfig, Settings, load_settings
+from personal_agent.config import (CLOUD_PROVIDER_ENV, PROJECT_ROOT, ConfigError, ProviderConfig, Settings,
+                                   load_settings)
 from personal_agent.doctor import diagnose
 from personal_agent.llm import ProviderUnavailable, connection_kwargs, ping
 
@@ -23,7 +24,8 @@ def _ping(settings: Settings, provider: ProviderConfig) -> int:
     try:
         connection_kwargs(provider)  # fail on a missing key before announcing anything
         if not provider.is_local:
-            print(f"Note: this uses 1 request of {provider.name}'s free quota.")
+            quota = "free daily allocation (Workers AI)" if provider.gateway_only else "free quota"
+            print(f"Note: this uses 1 request of {provider.name}'s {quota}.")
         print(f"Pinging {provider.label()} ...", flush=True)
         result = ping(provider)
     except (ConfigError, ProviderUnavailable) as exc:
@@ -63,13 +65,16 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--out", metavar="DIR", help="results folder (default: evals/results/<time>)")
     eval_cmd.add_argument("--dry-run", action="store_true", help="list the cases that would run; send nothing")
     bench_cmd.add_argument("--track", choices=("A", "B", "G"), help="A text, B the app with tools, G gates")
-    bench_cmd.add_argument("--provider", dest="bench_provider", choices=("ollama-local", "groq", "groq-backup"),
-                           help="the one model of a live run")
+    bench_cmd.add_argument("--provider", dest="bench_provider",
+                           choices=("ollama-local", "groq", "groq-backup", "cloudflare"),
+                           help="the one model of a live run (cloudflare: Track A only, model from CLOUDFLARE_MODEL)")
     bench_cmd.add_argument("--case", action="append", metavar="ID", help="only this case (repeatable)")
     bench_cmd.add_argument("--repeats", type=int, metavar="N", help="trials per case (default: the plan's)")
     bench_cmd.add_argument("--live", action="store_true", help="send the cases to the model (default: dry run)")
     bench_cmd.add_argument("--cloud", metavar="NAME", help="required, with --provider NAME, for a Groq model")
     bench_cmd.add_argument("--token-ceiling", type=int, metavar="N", help="stop a cloud run at N reported tokens")
+    bench_cmd.add_argument("--reserve-neurons", type=float, metavar="N",
+                           help="Cloudflare: the neurons this run reserves and may not pass (default: an estimate)")
     bench_cmd.add_argument("--timeout", type=float, metavar="SECONDS", help="per-turn limit (default: timeout_s + 30)")
     bench_cmd.add_argument("--cases", metavar="PATH", help="case file (default: benchmarks/cases.json; "
                                                            "benchmarks/cases_b2.json is the G1c.3 Track B set)")
@@ -111,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         return benchmark.main(settings, cases_path=Path(args.cases) if args.cases else benchmark.CASES_PATH,
                               track=args.track, provider=args.bench_provider, ids=args.case,
                               repeats=args.repeats, live=args.live, cloud=args.cloud, token_ceiling=args.token_ceiling,
+                              reserve_neurons=args.reserve_neurons,
                               turn_timeout_s=args.timeout, out_dir=Path(args.out) if args.out else None,
                               compare=Path(args.compare) if args.compare else None,
                               rescore=Path(args.rescore) if args.rescore else None,
@@ -121,8 +127,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Unknown provider '{args.provider}'. Choose one of {sorted(settings.providers)}.", file=sys.stderr)
         return 2
 
-    if command == "ping":
+    if command == "ping":  # one fixed synthetic prompt ("Reply with exactly: pong"): allowed for every provider
         return _ping(settings, provider)
+
+    if provider.gateway_only:  # Cloudflare: only one approved message at a time, through cloud mode
+        print(f"Provider '{provider.name}' is used only through cloud mode, never as the chat or eval model. Select "
+              f"it with {CLOUD_PROVIDER_ENV}={provider.name}, then send a message with /cloud (you approve each one).",
+              file=sys.stderr)
+        return 2
 
     if command == "eval":  # bounded, local only; each case in a temporary workspace (see evals.py)
         from pathlib import Path
