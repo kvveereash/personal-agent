@@ -22,6 +22,7 @@ from personal_agent.auth import AuthError, load_auth_settings
 from personal_agent.budget import TokenBudget
 from personal_agent.budget import enable as enable_token_budget
 from personal_agent.demo.config import (DATABASE_PATH_ENV, DATABASE_URL_ENV, STORAGE_ENV, load_storage,
+                                        USAGE_SECRET_NAMES, load_usage,
                                         BACKUP_MODE_ENV, DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError,
                                         demo_provider, load_backup_mode, load_limits)
 from personal_agent.demo.export import FILE_NAME, export_zip
@@ -40,7 +41,9 @@ SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESS
                 # G3.1: sign-in (off unless PA_AUTH_MODE = "oidc"); the [auth] section itself stays in st.secrets
                 "PA_AUTH_MODE", "PA_AUTH_ISSUERS", "PA_AUTH_MAX_SESSION_HOURS", "PA_AUTH_REQUIRE_VERIFIED_EMAIL",
                 # G3.3: where signed-in people's data lives (folders unless PA_STORAGE = "database")
-                STORAGE_ENV, DATABASE_URL_ENV, DATABASE_PATH_ENV)
+                STORAGE_ENV, DATABASE_URL_ENV, DATABASE_PATH_ENV,
+                # G3.4: per-person usage and cost limits (off unless PA_USAGE_CONTROLS = "on")
+                *USAGE_SECRET_NAMES)
 # Short on purpose: what leaves the browser and the one warning. Where data is kept is under Settings and help.
 NOTICE = ("Hosted demo: your messages and the data they need are sent to Groq; research also reads Wikipedia. "
           "Please don't type sensitive personal information.")
@@ -80,6 +83,31 @@ def _open_tenant_store(storage, tenant):
         st.error(f"Your data can't be opened right now ({type(exc).__name__}), so the app is stopped. "
                  "Nothing was changed.")
         st.stop()
+
+
+_LEDGERS: dict[str, object] = {}  # one usage ledger per database, per process (it only remembers its schema)
+
+
+def _usage_ledger(storage):
+    """G3.4: the shared usage ledger, in the same database as the people's data."""
+    from personal_agent import db
+    from personal_agent.usage_controls import UsageLedger
+
+    key = storage.url or str(storage.path)
+    if key not in _LEDGERS:
+        database = db.Database.postgres(storage.url) if storage.url else db.Database.sqlite(storage.path)
+        _LEDGERS[key] = UsageLedger(database)
+    return _LEDGERS[key]
+
+
+def _usage_scope(policy, storage, user, tenant_store):
+    """The signed-in person's usage scope: their tenant id, the shared ledger and policy, and their own usage
+    records (numbers only) in their tenant store."""
+    from personal_agent.usage_controls import UsageScope, provider_of
+
+    return UsageScope(user_id=user.tenant.id, provider=provider_of(demo_provider().litellm_model)[0],
+                      ledger=_usage_ledger(storage), policy=policy,
+                      record=tenant_store.record_usage)
 
 
 def _tenant_log_folder(root: Path, tenant) -> Path:
@@ -157,8 +185,19 @@ class DemoProfile(page.Profile):
             st.error("Database storage keeps each person's data under their account, so it needs sign-in "
                      "(PA_AUTH_MODE = \"oidc\"). The demo is stopped.")
             st.stop()
+        try:
+            self.usage_policy = load_usage(max_concurrent=self.limits.max_concurrent)
+        except DemoConfigError as exc:
+            st.error(f"Usage limits are not configured safely, so the demo is stopped: {exc}")
+            st.stop()
+        if self.usage_policy is not None and not self.storage.database:
+            st.error("Per-person usage limits are kept in the shared database, so they need database storage "
+                     "(PA_STORAGE = \"database\") and sign-in. The demo is stopped.")
+            st.stop()
         if self.storage.database and "tenant_store" not in state:
             state.tenant_store = _open_tenant_store(self.storage, self.user.tenant)
+        if self.usage_policy is not None and "usage" not in state:  # dropped with the person (USER_STATE_KEYS)
+            state.usage = _usage_scope(self.usage_policy, self.storage, self.user, state.tenant_store)
         self.ledger, self.concurrency = _shared(str(self.root), self.limits.daily_budget, self.limits.max_concurrent)
         _token_budget(str(self.root), self.limits.tokens_per_minute)  # every Groq call must fit it before it is sent
         self.quota = state.setdefault("quota", SessionQuota(self.limits.max_messages_per_session))
@@ -181,8 +220,10 @@ class DemoProfile(page.Profile):
                                                        self.concurrency)  # the worker thread cannot read state
         tenant_store = state.get("tenant_store")
         storage = storage_for(tenant_store) if tenant_store is not None else None
+        usage = state.get("usage")  # G3.4: None unless usage limits are on
         return backend.ChatWorker(lambda confirm, write: DemoChatSession(sandbox, confirm, write, limits, quota,
-                                                                         ledger, concurrency, storage=storage))
+                                                                         ledger, concurrency, storage=storage,
+                                                                         usage=usage))
 
     @property
     def provider(self):

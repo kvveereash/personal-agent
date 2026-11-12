@@ -186,3 +186,74 @@ def load_storage(root: Path, env: Mapping[str, str] | None = None) -> StorageCon
         if path == forbidden or forbidden in path.parents:
             raise DemoConfigError(f"{DATABASE_PATH_ENV} may not be inside the project or its workspace")
     return StorageConfig("database", path=path)
+
+
+# --- G3.4: per-person usage and cost limits (usage_controls.py; docs/g3-usage-controls.md) ---
+
+USAGE_ENV = "PA_USAGE_CONTROLS"  # "off" (default) or "on"
+USAGE_PREFIX = "PA_USAGE_"
+# Ranges a setting must fall in (a typo must not lift a limit). max_output_tokens starts at 350: the planner's calls
+# ask for 350 tokens, and a call asking for more than the person's limit is refused.
+_USAGE_RANGES = {
+    "USER_DAILY_REQUESTS": (int, 1, 2_000), "USER_DAILY_INPUT_TOKENS": (int, 1, 2_000_000),
+    "USER_DAILY_OUTPUT_TOKENS": (int, 1, 500_000), "USER_DAILY_COST_USD": (float, 0.0001, 50.0),
+    "USER_MAX_CONCURRENT": (int, 1, 4), "USER_MAX_OUTPUT_TOKENS": (int, 350, 2_000),
+    "PROVIDER_DAILY_REQUESTS": (int, 1, 100_000), "PROVIDER_DAILY_TOKENS": (int, 1, 50_000_000),
+    "PROVIDER_MAX_CONCURRENT": (int, 2, 16), "DAILY_COST_USD": (float, 0.0001, 500.0),
+    "USER_SHARE": (float, 0.01, 0.5),
+    "PRICE_INPUT_PER_M": (float, 0.0, 100.0), "PRICE_OUTPUT_PER_M": (float, 0.0, 100.0),
+}
+USAGE_SECRET_NAMES = (USAGE_ENV, *(USAGE_PREFIX + name for name in _USAGE_RANGES))
+
+
+def load_usage(env: Mapping[str, str] | None = None, max_concurrent: int | None = None):
+    """The hosted app's usage policy (usage_controls.UsagePolicy), or None when PA_USAGE_CONTROLS is off (the
+    default). On: the hosted model's price (PA_USAGE_PRICE_INPUT_PER_M and _OUTPUT_PER_M, US dollars per million
+    tokens) is required: a cost that can't be estimated can't be limited. Anything out of range or unfair (one
+    person's allowance above PA_USAGE_USER_SHARE of a shared one) stops the app: fail closed, never a default."""
+    from personal_agent.usage_controls import (Price, ProviderLimits, UsageConfigError, UsagePolicy, UserLimits,
+                                               provider_of)
+
+    env = os.environ if env is None else env
+    mode = (env.get(USAGE_ENV) or "off").strip().lower()
+    if mode not in ("off", "on"):
+        raise DemoConfigError(f"{USAGE_ENV} must be off or on")
+    if mode == "off":
+        return None
+    values: dict[str, float | int] = {}
+    for name, (kind, low, high) in _USAGE_RANGES.items():
+        raw = env.get(USAGE_PREFIX + name)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            value = kind(str(raw).strip())
+        except ValueError:
+            raise DemoConfigError(f"{USAGE_PREFIX}{name} must be a {'whole ' if kind is int else ''}number") from None
+        if not low <= value <= high:
+            raise DemoConfigError(f"{USAGE_PREFIX}{name} must be from {low:g} to {high:g}")
+        values[name] = value
+    if "PRICE_INPUT_PER_M" not in values or "PRICE_OUTPUT_PER_M" not in values:
+        raise DemoConfigError(f"{USAGE_ENV} is on, so {USAGE_PREFIX}PRICE_INPUT_PER_M and "
+                              f"{USAGE_PREFIX}PRICE_OUTPUT_PER_M (the hosted model's US dollars per million tokens) "
+                              "must be set")
+    user_defaults = UserLimits()
+    provider, model = provider_of(demo_provider().litellm_model)
+    try:
+        user = UserLimits(
+            daily_requests=values.get("USER_DAILY_REQUESTS", user_defaults.daily_requests),
+            daily_input_tokens=values.get("USER_DAILY_INPUT_TOKENS", user_defaults.daily_input_tokens),
+            daily_output_tokens=values.get("USER_DAILY_OUTPUT_TOKENS", user_defaults.daily_output_tokens),
+            daily_cost_usd=values.get("USER_DAILY_COST_USD", user_defaults.daily_cost_usd),
+            max_concurrent=values.get("USER_MAX_CONCURRENT", user_defaults.max_concurrent),
+            max_output_tokens=values.get("USER_MAX_OUTPUT_TOKENS", user_defaults.max_output_tokens))
+        shared = ProviderLimits(
+            daily_requests=values.get("PROVIDER_DAILY_REQUESTS", 800),
+            daily_tokens=values.get("PROVIDER_DAILY_TOKENS", 400_000),
+            max_concurrent=values.get("PROVIDER_MAX_CONCURRENT", max_concurrent or DemoLimits().max_concurrent))
+        return UsagePolicy(user=user, providers={provider: shared},
+                           prices={(provider, model): Price(values["PRICE_INPUT_PER_M"],
+                                                            values["PRICE_OUTPUT_PER_M"])},
+                           daily_cost_usd=values.get("DAILY_COST_USD", 1.0),
+                           user_share=values.get("USER_SHARE", 0.25))
+    except UsageConfigError as exc:
+        raise DemoConfigError(f"usage limits: {exc}") from None

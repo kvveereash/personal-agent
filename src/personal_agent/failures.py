@@ -60,11 +60,15 @@ def _status(exc: BaseException) -> int | None:
     return None
 
 
+# Refusals made by the app itself before a call is sent; their own text is the message.
+REFUSALS = frozenset({"BudgetExhausted", "UsageRefused"})
+
+
 def classify(exc: BaseException, provider: ProviderConfig) -> ProviderFailure:
     """The one place that decides what kind of failure an exception is (the whole cause chain is read)."""
     for cur in _chain(exc):
         name, status = type(cur).__name__, _status(cur)
-        if name == "BudgetExhausted":
+        if name in REFUSALS:  # G0.3's token budget, or a person's usage limits (usage_controls.py, G3.4)
             return ProviderFailure(FailureKind.BUDGET, provider.name, retry_after_s=getattr(cur, "wait_s", None))
         if name == "EmptyResponse":
             return ProviderFailure(FailureKind.EMPTY, provider.name)
@@ -161,7 +165,7 @@ def message(failure: ProviderFailure, provider: ProviderConfig, exc: BaseExcepti
             return f"Today's model limit for this demo is used up (rate limit, {limit}). Please try again tomorrow."
         return f"{name}: today's limit is used up (rate limit, {limit}), not retried. Try again tomorrow."
     if kind is FailureKind.BUDGET:
-        return str(next(c for c in _chain(exc) if type(c).__name__ == "BudgetExhausted"))
+        return str(next(c for c in _chain(exc) if type(c).__name__ in REFUSALS))
     if kind is FailureKind.EMPTY:
         if hosted:
             return "The model returned an empty answer. Try rephrasing."

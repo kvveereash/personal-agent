@@ -7,7 +7,9 @@ the daily planner, web research with its checks and source cards, research saved
 fast chat route, all on Groq. What it can reach comes from what it is given: the visitor's folder as its workspace
 and the hosted settings (demo/config.py), so its tools act on that folder only. Replies never show the folder's
 server path. The limits run in this order, and a refused message reaches no model and costs nothing: input length,
-personal data, the session's quota, the app-wide concurrency limit, the daily budget.
+personal data, the session's quota, the app-wide concurrency limit, a signed-in person's usage limits (G3.4,
+usage_controls.py: when the app turns them on), the daily budget. Inside, every model call is checked again against
+the person's and the shared limits, then the G0.3 per-minute budget, before it is sent.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from personal_agent.demo.config import (
 )
 from personal_agent.demo.limits import Concurrency, DailyLedger, LimitUnavailable, SessionQuota
 from personal_agent.memory_service import BACKUP_NAME
+from personal_agent import usage_controls
 
 STORAGE = "your hosted storage"  # what replies say instead of the server path of the visitor's folder
 TOO_LONG = "That message is too long for the demo ({length} characters; the limit is {limit}). Nothing was sent."
@@ -85,7 +88,7 @@ HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
 class DemoChatSession(ChatSession):
     def __init__(self, sandbox: Path, confirm: Callable[[str], bool], write: Callable[[str], None],
                  limits: DemoLimits, quota: SessionQuota, ledger: DailyLedger, concurrency: Concurrency,
-                 assistant_factory=None, research_factory=None, storage=None):
+                 assistant_factory=None, research_factory=None, storage=None, usage=None):
         self.sandbox = Path(sandbox)
         # G3.3: storage (tenant_storage.TenantStorage) puts a signed-in person's data in the shared database; the
         # sandbox folder then holds only the session's content-free logs
@@ -100,6 +103,10 @@ class DemoChatSession(ChatSession):
                 for name in ("memory backup", "memory backups", "memory restore"):
                     self.commands[name] = lambda _arg: NO_FILE_BACKUPS
         self.limits, self.quota, self.ledger, self.concurrency = limits, quota, ledger, concurrency
+        # G3.4: the signed-in person's usage scope (usage_controls.UsageScope), or None (no per-person limits)
+        self.usage = usage
+        if usage is not None and llm is not None and hasattr(llm, "max_tokens"):
+            llm.max_tokens = min(limits.max_output_tokens, usage.policy.user.max_output_tokens)
         llm = getattr(self.assistant, "llm", None)
         if llm is not None and hasattr(llm, "max_tokens"):
             llm.max_tokens = limits.max_output_tokens  # every agent call on the demo key
@@ -157,20 +164,32 @@ class DemoChatSession(ChatSession):
             self._decide("reason", "refused_busy")
             return Reply("error", BUSY)
         try:
+            try:  # G3.4: before the daily budget, so a message these limits refuse costs nothing
+                close_usage = usage_controls.enter(self.usage) if self.usage is not None else (lambda: None)
+            except usage_controls.UsageRefused as exc:
+                self._decide("reason", f"refused_usage_{exc.code}")
+                return Reply("error", str(exc))
             try:
-                allowed = self.ledger.reserve()
-            except LimitUnavailable:
-                self._decide("reason", "refused_limit_unverified")
-                return Reply("error", UNVERIFIED)
-            if not allowed:
-                self._decide("reason", "refused_daily_budget")
-                return Reply("command", BUDGET_USED)
-            if not self.quota.take():
-                self._decide("reason", "refused_session_quota")
-                return Reply("command", SESSION_USED.format(limit=self.quota.limit))
-            return super().reply(request, before_model, on_text)  # one try per call: agent.one_try_per_call
+                return self._budgeted_reply(request, before_model, on_text)
+            finally:
+                close_usage()
         finally:
             self.concurrency.release()
+
+    def _budgeted_reply(self, request: str, before_model, on_text) -> Reply:
+        """The app's daily message budget, the session's quota, then the answer."""
+        try:
+            allowed = self.ledger.reserve()
+        except LimitUnavailable:
+            self._decide("reason", "refused_limit_unverified")
+            return Reply("error", UNVERIFIED)
+        if not allowed:
+            self._decide("reason", "refused_daily_budget")
+            return Reply("command", BUDGET_USED)
+        if not self.quota.take():
+            self._decide("reason", "refused_session_quota")
+            return Reply("command", SESSION_USED.format(limit=self.quota.limit))
+        return super().reply(request, before_model, on_text)  # one try per call: agent.one_try_per_call
 
     def _available_models(self) -> tuple[tuple[str, str], ...]:
         """G1c.2: the hosted app runs its own model only. Its budget's backup model is listed so the record shows it

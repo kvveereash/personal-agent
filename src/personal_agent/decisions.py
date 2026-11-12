@@ -93,6 +93,10 @@ REASONS = frozenset({
     # G1b.6c: the hosted app's limits, before any model (demo/session.py DemoChatSession._limited_reply)
     "refused_personal_data", "refused_session_quota", "refused_busy", "refused_limit_unverified",
     "refused_daily_budget",
+    # G3.4: a signed-in person's usage limits or the shared ones, before the message starts (usage_controls.py)
+    "refused_usage_quota", "refused_usage_busy", "refused_usage_provider_capacity",
+    "refused_usage_provider_busy", "refused_usage_budget", "refused_usage_model_unavailable",
+    "refused_usage_output_too_large", "refused_usage_unavailable",
 })
 # The cloud path's reasons that end before anything is sent: no model, no tokens, no answer checks.
 UNSENT_CLOUD = frozenset({"cloud_kept_local", "cloud_not_approved", "cloud_off", "backup_off", "backup_text_only",
@@ -100,7 +104,11 @@ UNSENT_CLOUD = frozenset({"cloud_kept_local", "cloud_not_approved", "cloud_off",
 FAILURE_KINDS = frozenset({k.value for k in FailureKind} | {"local_error"})
 # G1b.6c: why the hosted app's token budget refused a model call (budget.BudgetExhausted, read by its attributes):
 # full for now (a wait is given), too large ever to fit (no wait), or the budget could not be read.
-FAILURE_DETAILS = frozenset({"token_budget_full", "token_budget_too_large", "token_budget_unavailable"})
+FAILURE_DETAILS = frozenset({"token_budget_full", "token_budget_too_large", "token_budget_unavailable",
+                             # G3.4: which usage limit refused a call (usage_controls.UsageRefused.code)
+                             "usage_quota", "usage_busy", "usage_provider_capacity", "usage_provider_busy",
+                             "usage_budget", "usage_model_unavailable", "usage_output_too_large",
+                             "usage_unavailable"})
 
 CAPABILITIES = {c.id: c for c in REGISTRY}
 COMMAND_CAPABILITIES = {c.key: c.id for c in REGISTRY if "command" in c.request_types}  # "memory backup" -> id
@@ -164,11 +172,13 @@ def causes(exc: BaseException):
 
 def budget_refusal(exc: BaseException):
     """The token budget's refusal behind exc (by class name, as failures.classify finds it), or None."""
-    return next((c for c in causes(exc) if type(c).__name__ == "BudgetExhausted"), None)
+    return next((c for c in causes(exc) if type(c).__name__ in {"BudgetExhausted", "UsageRefused"}), None)
 
 
 def budget_detail(refusal) -> str:
     """Which refusal it was, as a code: from its reason and wait only, never its text."""
+    if type(refusal).__name__ == "UsageRefused":  # G3.4: the usage limit's code
+        return f"usage_{getattr(refusal, 'code', 'unavailable')}"
     if getattr(refusal, "reason", None) == "unavailable":
         return "token_budget_unavailable"
     return "token_budget_too_large" if getattr(refusal, "wait_s", None) is None else "token_budget_full"

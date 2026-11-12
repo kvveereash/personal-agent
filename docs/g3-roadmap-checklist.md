@@ -160,7 +160,12 @@ before it can go on).
 - ✓ G3.2c database readiness (`docs/g3-database.md`): `db.py` layer; PostgreSQL in SqlStore and the G2 task store; psycopg optional extra; 85 tests passed on a local PostgreSQL 16 (3 runs); 2 concurrency bugs fixed
 - ☐ G3.2c managed PostgreSQL provider + staging URL (approval)
 - ✓ G3.3 integration (`docs/g3.3-integration.md`): `ChatSession(storage=)`, `tenant_storage.py` adapters, hosted `PA_STORAGE=database` (sign-in required, **off by default**), the Tasks view on the person's tenant tasks; 16 two-person tests
-- ☐ G3.4 per-user usage and cost limits
+- ✓ G3.4 per-person usage and cost limits (`docs/g3-usage-controls.md`): `usage_controls.py`; each person's daily
+  requests, tokens, cost, requests at once and output size; shared provider, neuron and spending limits, with one
+  person held to at most a quarter of any shared allowance; checked before every model call, ahead of the unchanged
+  G0.3 window; no fallback; numbers-only records per call; 51 offline tests. Hosted app, **off by default**
+- ☐ G3.4 live: the hosted model's real price, the account's real daily limits, and the 2 PostgreSQL ledger tests on a
+  test database (approval to turn it on)
 - ☐ G3.5 the Streamlit multi-user application (memory, tasks, usage, settings views)
 - ☐ G3.1 to G3.6 as in the roadmap
 - ☐ Final acceptance criteria 1–14: none can be claimed yet

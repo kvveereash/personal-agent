@@ -261,9 +261,11 @@ def research_with(session) -> Callable[[str, str], ResearchFinding]:
 
 def hosted_admission(session) -> Callable[[str], Callable[[], None]]:
     """G2.9: every model call a hosted task makes is admitted exactly as a chat message is (DemoChatSession's own
-    order): the visitor's message quota, a concurrency slot, the app's shared daily budget, then the quota taken.
-    The G0.3 per-minute token budget still applies inside the call (budget.guarded). Refused: BudgetRefused, and no
-    call is made. Returns the release of the concurrency slot, run after the call."""
+    order): the visitor's message quota, a concurrency slot, a signed-in person's usage limits (G3.4, when the session
+    has them), the app's shared daily budget, then the quota taken. Inside the call, the person's and the shared limits
+    (usage_controls.guarded) and the G0.3 per-minute token budget (budget.guarded) still apply. Refused: BudgetRefused,
+    and no call is made. Returns what releases the slots, run after the call in the same thread."""
+    from personal_agent import usage_controls
     from personal_agent.demo.limits import LimitUnavailable
     from personal_agent.task_runners import BudgetRefused
 
@@ -272,18 +274,31 @@ def hosted_admission(session) -> Callable[[str], Callable[[], None]]:
             raise BudgetRefused("session_quota")
         if not session.concurrency.acquire():
             raise BudgetRefused("busy")
+        close_usage = lambda: None  # noqa: E731
         try:
+            usage = getattr(session, "usage", None)
+            if usage is not None:
+                try:
+                    close_usage = usage_controls.enter(usage)
+                except usage_controls.UsageRefused as exc:
+                    raise BudgetRefused(f"usage_{exc.code}") from None
             if not session.ledger.reserve():
                 raise BudgetRefused("daily_budget")
             if not session.quota.take():
                 raise BudgetRefused("session_quota")
         except LimitUnavailable:
+            close_usage()
             session.concurrency.release()
             raise BudgetRefused("limit_unverified")
         except BudgetRefused:
+            close_usage()
             session.concurrency.release()
             raise
-        return session.concurrency.release
+
+        def release() -> None:
+            close_usage()
+            session.concurrency.release()
+        return release
     return admit
 
 

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 
-from personal_agent import budget, decisions, diagnostics
+from personal_agent import budget, decisions, diagnostics, usage_controls
 from personal_agent.config import ConfigError, ProviderConfig, cloudflare_base_url, get_api_key
 from personal_agent.failures import classify
 from personal_agent.failures import message as failure_message
@@ -225,13 +225,13 @@ def _litellm_client_class():
                 formatted = _cloudflare_messages(formatted)
             return formatted
 
-        # Each agent step is one litellm.completion inside this method (CrewAI 1.15.28). On the hosted app the shared
-        # token budget (budget.py) must allow it before it is sent, and diagnostics.py records it; in the private app
-        # both are off and do nothing.
+        # Each agent step is one litellm.completion inside this method (CrewAI 1.15.28). On the hosted app the
+        # signed-in person's limits (usage_controls.py, G3.4) and then the shared token budget (budget.py) must allow
+        # it before it is sent, and diagnostics.py records it; in the private app all are off and do nothing.
         def _handle_non_streaming_response(self, params, *args, **kwargs):
             _probe_request(params.get("model"), False, params.get("messages"), params.get("tools"), "agent")
             try:
-                with budget.guarded(params), diagnostics.observe("agent", params):
+                with usage_controls.guarded(params), budget.guarded(params), diagnostics.observe("agent", params):
                     return super()._handle_non_streaming_response(params, *args, **kwargs)
             except BaseException as exc:
                 _probe_failure(params.get("model"), exc)
@@ -240,6 +240,7 @@ def _litellm_client_class():
         def _track_token_usage_internal(self, usage_data):
             diagnostics.note_usage(usage_data)
             budget.note_usage(usage_data)
+            usage_controls.note_usage(usage_data)
             _probe_usage(self.model, usage_data)
             super()._track_token_usage_internal(usage_data)
 
@@ -301,7 +302,8 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
     try:
         params = {**kwargs, "messages": messages, "max_tokens": max_tokens}
         _probe_request(kwargs["model"], provider.is_local, messages, None, "single")
-        with budget.guarded(params), diagnostics.observe("single", params) as seen:
+        with usage_controls.guarded(params), budget.guarded(params), \
+                diagnostics.observe("single", params) as seen:
             response = litellm.completion(
                 messages=messages,
                 num_retries=0,
@@ -310,6 +312,7 @@ def single_request(provider: ProviderConfig, messages: list[dict], max_tokens: i
                 **kwargs,
             )
             budget.note_usage(getattr(response, "usage", None))
+            usage_controls.note_usage(getattr(response, "usage", None))
             budget.note_response(response)
             if seen is not None:
                 seen.response(response)
@@ -426,8 +429,9 @@ def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, ma
     import litellm
 
     messages = params["messages"]
-    with budget.guarded(params), diagnostics.observe("stream", params) as seen:
-        counting = seen is not None or budget.active() is not None or _probe is not None
+    with usage_controls.guarded(params), budget.guarded(params), diagnostics.observe("stream", params) as seen:
+        counting = (seen is not None or budget.active() is not None or _probe is not None
+                    or usage_controls.current() is not None)
         extra = {"stream_options": {"include_usage": True}} if counting else {}  # usage in the last chunk
         stream = litellm.completion(messages=messages, max_tokens=max_tokens, stream=True, num_retries=0,
                                     max_retries=0, **kwargs, **extra)
@@ -440,6 +444,7 @@ def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, ma
             if seen is not None:
                 seen.usage(getattr(chunk, "usage", None))
             budget.note_usage(getattr(chunk, "usage", None))
+            usage_controls.note_usage(getattr(chunk, "usage", None))
             decisions.note_usage(getattr(chunk, "usage", None))  # decision record: numbers only; never raises
             _probe_usage(kwargs["model"], getattr(chunk, "usage", None))
             delta = chunk.choices[0].delta.content if chunk.choices else None
