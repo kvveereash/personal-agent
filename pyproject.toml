@@ -13,7 +13,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 ui = ["streamlit==1.66.1"]  # optional local web UI: python -m personal_agent ui
-postgres = ["psycopg[binary]>=3.2,<4"]  # optional (G3.2c): the shared multi-user store on PostgreSQL
+postgres = ["psycopg[binary]>=3.2,<4", "psycopg-pool>=3.2,<4"]  # optional (G3.2c): the shared multi-user store on PostgreSQL
+auth = ["streamlit[auth]==1.66.1"]  # optional (G3.6): sign-in through Streamlit's OIDC (Authlib), for the multi-user hosted app
 
 [build-system]
 requires = ["setuptools>=77"]  # 77 is the first version that reads license = "MIT" (PEP 639)

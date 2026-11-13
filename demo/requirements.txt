@@ -8,3 +8,9 @@ openai==2.54.0
 pydantic==2.12.5
 streamlit==1.66.1
 filelock==3.32.7
+# G3.6 staging (multi-user): sign-in (Streamlit's OIDC) and the shared PostgreSQL store; both stay unused
+# until PA_AUTH_MODE and PA_STORAGE turn them on
+Authlib==1.9.5
+joserfc==1.8.0
+psycopg[binary]==3.3.8
+psycopg-pool==3.3.3

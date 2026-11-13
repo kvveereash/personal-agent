@@ -15,6 +15,7 @@ annotated-types==0.8.0
 anyio==4.15.1
 appdirs==1.4.4
 attrs==26.1.0
+Authlib==1.9.5
 bcrypt==5.0.0
 boto3==1.43.116
 botocore==1.43.116
@@ -62,6 +63,7 @@ itsdangerous==2.2.0
 Jinja2==3.1.6
 jiter==0.14.0
 jmespath==1.1.0
+joserfc==1.8.0
 json5==0.10.0
 json_repair==0.60.1
 jsonref==1.1.0
@@ -111,6 +113,7 @@ propcache==0.5.4
 protobuf==7.36.2
 psycopg==3.3.8
 psycopg-binary==3.3.8
+psycopg-pool==3.3.3
 pyarrow==26.0.0
 pybase64==1.5.1
 pycparser==3.11
