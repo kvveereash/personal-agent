@@ -310,7 +310,8 @@ def test_pg_account_deletion_removes_everything_of_that_user_only(pg):
 @requires_postgres
 def test_pg_several_processes_opening_a_new_shared_store_at_once(pg):
     """The schema step holds a session lock before its transaction begins, so no process sees a stale catalog and
-    tries to create a table another just created (a real-server finding, see db.Connection.lock_session)."""
+    tries to create a table another just created (a real-server finding; now a transaction-scoped lock taken first,
+    see db.Connection.begin_write)."""
     errors, start = [], threading.Barrier(6, timeout=30)
 
     def open_it(i):

@@ -284,18 +284,25 @@ class UsageLedger:
         with self._ready_lock:
             if self._ready:
                 return
-            try:
-                with closing(self.database.connect()) as conn:
-                    conn.lock_session(LOCK + ":schema")  # PostgreSQL: before BEGIN (db.Connection.lock_session)
-                    try:
-                        conn.begin_write()
-                        for statement in SCHEMA:
-                            conn.execute(statement)
-                        conn.commit()
-                    finally:
-                        conn.unlock_session(LOCK + ":schema")
-            except (db.DatabaseError, *self.database.errors) as exc:
-                raise UsageRefused(UNVERIFIED) from exc
+            for attempt in range(db.SCHEMA_RETRIES):
+                try:
+                    with closing(self.database.connect()) as conn:
+                        # a transaction-scoped lock as the transaction's first statement: COMMIT or ROLLBACK releases
+                        # it, so a transaction-mode pooler can't leave it held (G3.6); "already exists" means another
+                        # process created the tables a moment earlier: roll back and try again
+                        conn.begin_write(LOCK + ":schema")
+                        try:
+                            for statement in SCHEMA:
+                                conn.execute(statement)
+                            conn.commit()
+                        except BaseException:
+                            conn.rollback()
+                            raise
+                    break
+                except (db.DatabaseError, *self.database.errors) as exc:
+                    if db.already_exists(exc) and attempt < db.SCHEMA_RETRIES - 1:
+                        continue
+                    raise UsageRefused(UNVERIFIED) from exc
             self._ready = True
 
     def day(self) -> str:

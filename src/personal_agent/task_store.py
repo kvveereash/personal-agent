@@ -350,9 +350,12 @@ def migrate(conn) -> int:
     if current == SCHEMA_VERSION:
         return SCHEMA_VERSION
     for version in range(1, SCHEMA_VERSION + 1):
-        conn.lock_session(MIGRATION_LOCK)  # PostgreSQL: before BEGIN, so the step sees what others committed
-        try:
-            conn.begin_write()
+        for attempt in range(db.SCHEMA_RETRIES):
+            # G3.6+: the migration lock is transaction-scoped (begin_write takes it as the transaction's first
+            # statement; COMMIT or ROLLBACK releases it), so a transaction-mode pooler can never leave it held. The
+            # version is re-read inside the lock; a step that still collides with a table another process created a
+            # moment earlier ("already exists") rolls back and is tried again, and then finds the step done.
+            conn.begin_write(MIGRATION_LOCK)
             try:
                 current = conn.schema_version("tasks")
                 if current > SCHEMA_VERSION:
@@ -366,11 +369,11 @@ def migrate(conn) -> int:
                         conn.execute(statement)
                     conn.set_schema_version("tasks", version)
                 conn.commit()
-            except BaseException:
+                break
+            except BaseException as exc:
                 conn.rollback()
-                raise
-        finally:
-            conn.unlock_session(MIGRATION_LOCK)
+                if not db.already_exists(exc) or attempt == db.SCHEMA_RETRIES - 1:
+                    raise
     return SCHEMA_VERSION
 
 

@@ -28,6 +28,16 @@ DIALECTS = ("sqlite", "postgres")
 _SCHEMA_NAME = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
+SCHEMA_RETRIES = 3  # a schema step that lost a race to another process is tried again, at most this often
+_ALREADY_EXISTS = {"DuplicateTable", "DuplicateObject", "DuplicateSchema", "UniqueViolation"}
+
+
+def already_exists(exc: BaseException) -> bool:
+    """A PostgreSQL schema step collided with another process that created the same object a moment earlier: the
+    step's transaction rolled back, and running it again (after re-reading the version) is correct."""
+    return type(exc).__name__ in _ALREADY_EXISTS
+
+
 class DatabaseError(Exception):
     """The database can't be used as configured; the message holds no password."""
 
@@ -87,26 +97,20 @@ class Connection:
 
     def begin_write(self, lock: str | None = None) -> None:
         """A write transaction taken before anything is read, so a check-then-write can't race another writer.
-        SQLite: the whole file (BEGIN IMMEDIATE). PostgreSQL: everything under `lock` (e.g. one owner)."""
+        SQLite: the whole file (BEGIN IMMEDIATE). PostgreSQL: everything under `lock` (e.g. one owner, a migration).
+
+        PostgreSQL locks are transaction-scoped only (pg_advisory_xact_lock), taken as the transaction's FIRST
+        statement and released by its COMMIT or ROLLBACK, whatever happens (G3.6: a session-level lock taken through
+        a transaction-mode pooler, PgBouncer on Neon, stayed held on another server connection and hung the app).
+        Everything read after the lock is read by later statements, each with a fresh snapshot (READ COMMITTED), so
+        it sees what the previous holder committed. Schema steps still re-read the version inside the lock and treat
+        "already exists" as another process having got there first (see schema_step_retry)."""
         if self.dialect == "sqlite":
             self.raw.execute("BEGIN IMMEDIATE")
             return
         self.raw.execute("BEGIN")
         if lock is not None:
             self.raw.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock,))
-
-    def lock_session(self, lock: str) -> None:
-        """PostgreSQL: hold `lock` for this connection until unlock_session, taken OUTSIDE any transaction. Schema
-        changes need this: a transaction that began before another one committed new tables can keep a stale view of
-        the catalog even after it gets an advisory lock (found against a real server: a second process then tried to
-        create `tasks` again). Taking the lock first means the transaction begins after the other committed. SQLite:
-        nothing (BEGIN IMMEDIATE already serialises)."""
-        if self.dialect == "postgres":
-            self.raw.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
-
-    def unlock_session(self, lock: str) -> None:
-        if self.dialect == "postgres":
-            self.raw.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock,))
 
     def commit(self) -> None:
         self.raw.execute("COMMIT")
@@ -189,17 +193,41 @@ class Database:
             raw.row_factory = sqlite3.Row
             raw.execute("PRAGMA foreign_keys = ON")
             return Connection(raw, "sqlite")
+        return Connection(self.raw_connection(autocommit=True), "postgres")  # transactions are explicit
+
+    def raw_connection(self, autocommit: bool = True):
+        """PostgreSQL: a psycopg connection, borrowed from the process's bounded pool for this database (pg_pool), or
+        opened on its own when PA_DB_POOL=off. Its close() gives it back (or closes it). autocommit=False: psycopg's
+        implicit transactions (the shared store); True: explicit BEGIN/COMMIT (db.Connection). Server-side prepared
+        statements are off either way (a transaction-mode pooler can't keep them). Any failure is a DatabaseError
+        that names no password."""
         try:
             import psycopg
         except ImportError:
             raise DatabaseError("PostgreSQL needs the optional driver: pip install -e \".[postgres]\"") from None
+        from personal_agent import pg_pool
+
+        try:
+            settings = pg_pool.settings_from_env()
+        except ValueError as exc:
+            raise DatabaseError(f"connection pool setting: {exc}") from None
+        if settings.enabled:
+            try:
+                return pg_pool.lease(self.url, schema=self.schema, connect_timeout=self.timeout, settings=settings,
+                                     redacted=self.redacted(), autocommit=autocommit, row_factory=_row_factory)
+            except pg_pool.PoolExhausted as exc:
+                raise DatabaseError(str(exc)) from None
+            except psycopg.Error as exc:
+                raise DatabaseError(f"can't connect to {self.redacted()}: {type(exc).__name__}") from None
         options = f"-c search_path={self.schema}" if self.schema else None
         try:
-            raw = psycopg.connect(self.url, autocommit=True, row_factory=_row_factory,
-                                  connect_timeout=int(self.timeout), options=options)  # transactions are explicit
+            raw = psycopg.connect(self.url, autocommit=autocommit, row_factory=_row_factory, prepare_threshold=None,
+                                  connect_timeout=int(self.timeout), options=options,
+                                  application_name=pg_pool.APPLICATION_NAME)
         except psycopg.Error as exc:
             raise DatabaseError(f"can't connect to {self.redacted()}: {type(exc).__name__}") from None
-        return Connection(raw, "postgres")
+        pg_pool.count_direct_connection()
+        return raw
 
     def redacted(self) -> str:
         """The location, safe to show: a URL without its password."""

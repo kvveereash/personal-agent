@@ -92,6 +92,8 @@ TENANT_TABLES = ("pa_counters", "pa_turns", "pa_facts", "pa_todos", "pa_notes", 
 # in this process avoids that; across processes, the database should be created once at deployment (ensure_schema
 # and one TaskStore open), before users arrive.
 _TASK_STORE_OPEN = threading.Lock()
+# PostgreSQL databases (URL, schema) whose shared schema this process has already set up
+_SCHEMA_READY: set[tuple] = set()
 
 
 def _now() -> str:
@@ -134,15 +136,9 @@ class PostgresConnector:
         self.url, self.schema, self.timeout = url, schema, timeout
 
     def __call__(self):
-        try:
-            import psycopg
-        except ImportError:
-            raise db.DatabaseError('PostgreSQL needs the optional driver: pip install -e ".[postgres]"') from None
-        options = f"-c search_path={self.schema}" if self.schema else None
-        try:
-            return psycopg.connect(self.url, connect_timeout=int(self.timeout), options=options)
-        except psycopg.Error as exc:
-            raise db.DatabaseError(f"can't connect to {self.database.redacted()}: {type(exc).__name__}") from None
+        """A connection with psycopg's implicit transactions, borrowed from the process's bounded pool for this
+        database (shared with the task store and the usage ledger; pg_pool). Its close() gives it back."""
+        return self.database.raw_connection(autocommit=False)
 
 
 def postgres_connector(url: str, schema: str | None = None) -> PostgresConnector:
@@ -212,20 +208,31 @@ class SqlStore(TenantStore):
 
     def ensure_schema(self) -> None:
         if self.dialect == "postgres":
-            # Several processes starting at once: hold a session lock BEFORE the transaction begins, so the schema
-            # step sees tables another process just committed (see db.Connection.lock_session for why).
-            with closing(self._connect()) as conn:
-                conn.autocommit = True
-                lock = "personal_agent:sql_store:schema"
-                conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock,))
+            # Several processes starting at once: ONE transaction whose first statement takes a transaction-scoped
+            # lock (released by its own COMMIT or ROLLBACK, so a transaction-mode pooler can't leave it held; G3.6).
+            # The CREATE ... IF NOT EXISTS statements after it see what the previous holder committed. A process that
+            # still collides with another's new table ("already exists") rolls back and tries again. Done once per
+            # database per process: every later store opened on it skips the step.
+            database = getattr(self._connect, "database", None)
+            key = (database.url, database.schema) if database is not None else None
+            if key is not None and key in _SCHEMA_READY:
+                return
+            for attempt in range(db.SCHEMA_RETRIES):
                 try:
-                    with conn.transaction():
-                        for statement in SCHEMA:
-                            conn.execute(statement)
-                        conn.execute(self._sql("INSERT INTO pa_meta (key, value) VALUES (?, ?) "
-                                               "ON CONFLICT DO NOTHING"), ("schema_version", str(SCHEMA_VERSION)))
-                finally:
-                    conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock,))
+                    with closing(self._connect()) as conn:
+                        with conn.transaction():
+                            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                                         ("personal_agent:sql_store:schema",))
+                            for statement in SCHEMA:
+                                conn.execute(statement)
+                            conn.execute(self._sql("INSERT INTO pa_meta (key, value) VALUES (?, ?) "
+                                                   "ON CONFLICT DO NOTHING"), ("schema_version", str(SCHEMA_VERSION)))
+                    break
+                except Exception as exc:
+                    if not db.already_exists(exc) or attempt == db.SCHEMA_RETRIES - 1:
+                        raise
+            if key is not None:
+                _SCHEMA_READY.add(key)
             return
         with self._tx() as cur:
             for statement in SCHEMA:

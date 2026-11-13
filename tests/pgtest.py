@@ -50,5 +50,8 @@ def fresh_schema():
     try:
         yield url, schema
     finally:
+        from personal_agent import pg_pool
+
+        pg_pool.close_all()  # no pooled connection outlives its test schema (or piles up across tests)
         with psycopg.connect(url, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
