@@ -25,6 +25,14 @@ STEP_ICON = {"pending": "○", "ready": "○", "awaiting_confirmation": "?", "ru
              "succeeded": "✓", "failed": "✗", "skipped": "-", "cancelled": "-"}
 
 
+# G3.5: the task list's groups, in this order; every status is in exactly one
+GROUPS = (("Needs your approval", lambda t: t.status == "awaiting_confirmation"),
+          ("Active", lambda t: t.status in ACTIVE and t.status != "awaiting_confirmation"),
+          ("Completed", lambda t: t.status in ("completed", "partially_completed")),
+          ("Failed", lambda t: t.status == "failed"),
+          ("Cancelled", lambda t: t.status == "cancelled"))
+
+
 def _label(status: str) -> str:
     return status.replace("_", " ")
 
@@ -65,12 +73,11 @@ def _task_list(service: TaskService, state) -> None:
     if not tasks:
         st.caption("No tasks yet.")
         return
-    for title, wanted in (("Active", lambda t: t.status in ACTIVE),
-                          ("Finished", lambda t: t.status not in ACTIVE)):
+    for title, wanted in GROUPS:  # G3.5: what needs the person first, then what runs, then the history
         group = [t for t in tasks if wanted(t)]
         if not group:
             continue
-        st.markdown(f"**{title}**")
+        st.markdown(f"**{title}** ({len(group)})")
         for t in group:
             label = f"{_label(t.status).capitalize()} · {t.objective[:70]}"
             st.button(label, key=f"task_row_{t.id}", icon=STATUS_ICON.get(t.status), width="stretch",

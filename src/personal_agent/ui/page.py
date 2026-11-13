@@ -102,6 +102,23 @@ class Profile:
     def settings_panel(self, state, worker: backend.ChatWorker, idle: bool) -> None:
         """Inside the sidebar's "Settings and help" fold."""
 
+    # G3.5: more views beside the chat and Tasks, as (key, icon, label, help); drawn by render_view. None here: the
+    # private app keeps its page as it was.
+    def views(self, state) -> tuple:
+        return ()
+
+    def render_view(self, name: str, state, idle: bool, on_back) -> None:
+        """Draw one of views() instead of the conversation."""
+
+    def identity(self, state) -> str | None:
+        """G3.5: who is signed in, for the sidebar (None: nobody, or no sign-in)."""
+        return None
+
+    def earlier_chats(self, state) -> list[list[dict]]:
+        """G3.5: a signed-in person's saved conversations, oldest first, each a list of messages, for a new tab's
+        Chats list. [] (the default): a new tab starts empty, as before."""
+        return []
+
     task_app = "private"  # G2.8: the app the Tasks view validates against ("private" or "hosted")
     task_limits = None  # G2.9: TaskLimits for each task; None: task_service's defaults for the app
 
@@ -314,6 +331,9 @@ def render(profile: Profile) -> None:
         state.messages = []  # the open chat's messages
         state.chats = {1: state.messages}  # every chat in this browser tab, by number; "New chat" adds one
         state.chat_id = 1
+        earlier = profile.earlier_chats(state)  # G3.5: saved conversations, listed below the new one
+        for number, messages in enumerate(reversed(earlier), start=1):
+            state.chats[-number] = messages
     if "worker" not in state:
         state.worker = profile.start_worker(state)
     worker: backend.ChatWorker = state.worker
@@ -482,7 +502,8 @@ def render(profile: Profile) -> None:
             st.header(profile.brand)
         st.button("New chat", key="nav_new", icon=":material/edit_square:", type="tertiary", width="stretch",
                   disabled=not idle or not state.messages, on_click=new_chat, help=profile.new_chat_help)
-        with st.container(key="nav_chat"):
+        current = state.get("view") or "chat"  # the open view is the one highlighted in the nav
+        with st.container(key="nav_chat" if current == "chat" else "nav_chat_idle"):
             st.markdown(":material/forum: Chat")
         for key, icon, label, request in profile.shortcuts:
             if request != "help" and not worker.has_command(request):
@@ -490,9 +511,15 @@ def render(profile: Profile) -> None:
             if st.button(label, key=key, icon=icon, type="tertiary", width="stretch", disabled=not idle):
                 send(request)
                 st.rerun()
-        st.button("Tasks", key="nav_tasks", icon=":material/checklist_rtl:", type="tertiary", width="stretch",
+        st.button("Tasks", key="nav_tasks", icon=":material/checklist_rtl:", width="stretch",
+                  type="secondary" if current == "tasks" else "tertiary",
                   on_click=lambda: state.update(view="chat" if state.get("view") == "tasks" else "tasks"),
                   help="Multi-step tasks: see the plan, approve it, follow its progress")
+        views = profile.views(state)
+        for key, icon, label, about in views:  # G3.5: memory, usage, account
+            st.button(label, key=f"nav_{key}", icon=icon, width="stretch", help=about,
+                      type="secondary" if current == key else "tertiary",
+                      on_click=lambda k=key: state.update(view="chat" if state.get("view") == k else k))
 
         # This tab's chats, newest first; an empty chat is not listed (it is the one on screen)
         chats = [(cid, msgs) for cid, msgs in sorted(state.chats.items(), reverse=True) if msgs]
@@ -522,6 +549,9 @@ def render(profile: Profile) -> None:
                                   help="This chat" if cid == state.chat_id else "Open this chat")
         # The foot: one status line, problems in full, and everything else folded away
         with st.container(key="sidebar_foot"):
+            who = profile.identity(state)
+            if who:
+                st.caption(f":material/account_circle: Signed in as {_escape(who)}")
             status = profile.health(state)
             if status.ready:
                 st.success(profile.ready_label(), icon=":material/check_circle:")
@@ -535,6 +565,9 @@ def render(profile: Profile) -> None:
     if state.get("view") == "tasks":  # G2.8: the Tasks view instead of the conversation; the chat is kept
         from personal_agent.ui.tasks import render_tasks
         render_tasks(profile.task_service(state), state, lambda: state.update(view="chat"))
+        return
+    if state.get("view") in {key for key, *_ in views}:  # G3.5: one of the profile's views; the chat is kept
+        profile.render_view(state.view, state, idle, lambda: state.update(view="chat"))
         return
 
     # --- top bar ----------------------------------------------------------------------------------------

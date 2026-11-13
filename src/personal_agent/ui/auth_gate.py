@@ -27,6 +27,17 @@ SIGN_OUT_CODES = {"expired", "issued_in_future", "issuer_not_allowed", "missing_
                   "email_not_verified"}
 
 
+class SignInRequired(Exception):
+    """The page was stopped for sign-in where st.stop() can't stop it (outside a Streamlit script run, e.g. the page
+    module imported directly): nothing protected may run, so this is raised instead of carrying on."""
+
+
+def _stop() -> None:
+    """st.stop(), and never carry on: st.stop() only stops inside a script run and simply returns anywhere else."""
+    st.stop()
+    raise SignInRequired("sign-in is required, and the page could not be stopped")
+
+
 def readiness_problems(secrets=None) -> list[str]:
     """What must be in place before sign-in can be turned on: Authlib (streamlit[auth]) and the [auth] secrets. Names
     only, never values."""
@@ -78,7 +89,7 @@ def require_user(settings: AuthSettings, title: str = "Personal Agent") -> AuthU
     if problems:
         bind_session(st.session_state, None)
         st.error("Sign-in is turned on but not configured, so the app is stopped: " + "; ".join(problems) + ".")
-        st.stop()
+        _stop()
     claims = read_claims()
     try:
         user = identify(claims, settings)
@@ -91,7 +102,7 @@ def require_user(settings: AuthSettings, title: str = "Personal Agent") -> AuthU
             st.button("Sign out", key="auth_sign_out_refused", on_click=sign_out)
         else:
             sign_in_view(title)
-        st.stop()
+        _stop()
     bind_session(st.session_state, user)
     return user
 

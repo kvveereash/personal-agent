@@ -142,7 +142,11 @@ TENANT_KEY = "auth_tenant_id"
 # Everything in a tab's session state that belongs to one person. When the signed-in person changes (sign-out, a new
 # sign-in in the same tab), these are dropped before anything is shown, so nothing of the previous person survives.
 USER_STATE_KEYS = ("worker", "sandbox", "messages", "chats", "chat_id", "quota", "task_service", "tenant_store",
-                   "health", "health_at", "pending", "usage")
+                   "health", "health_at", "pending", "usage",
+                   # G3.5: what the views remember (the open view and task, searches, confirmations)
+                   "view", "task_service_for", "task_open", "task_pending", "task_error", "task_request",
+                   "memory_confirm", "memory_notice", "memory_search", "account_clear_confirm", "account_notice",
+                   "account_delete_word", "chats_filter", "chats_searching", "composer")
 
 
 def bind_session(state, user: AuthUser | None) -> bool:

@@ -85,6 +85,27 @@ HOSTED_CHAT_PROMPT = CHAT_SYSTEM_PROMPT.replace(
     "a friendly assistant on the user's computer", f"a friendly assistant running in the cloud ({MODEL_LABEL})")
 
 
+def hosted_words(text: str) -> str:
+    """The private app's config hints replaced by what is true on the hosted app (HOSTED_WORDING)."""
+    for pattern, hosted in HOSTED_WORDING:
+        text = pattern.sub(hosted, text)
+    return text
+
+
+def earlier_chats(turns, limit: int) -> list[list[dict]]:
+    """G3.5: a person's saved turns (oldest first) as chats for a new tab's Chats list, one per chat session, the
+    newest `limit` of them. Replies are shown in the hosted app's words, as they were when first shown (G3.6 trial:
+    the stored text keeps the private app's wording)."""
+    chats: dict[str, list[dict]] = {}
+    for turn in turns:
+        if turn.role == "assistant":
+            message = {"role": "assistant", "text": hosted_words(turn.content), "kind": "answer"}
+        else:
+            message = {"role": turn.role, "text": turn.content}
+        chats.setdefault(turn.session_id, []).append(message)
+    return [m for m in chats.values() if m][-limit:]
+
+
 class DemoChatSession(ChatSession):
     def __init__(self, sandbox: Path, confirm: Callable[[str], bool], write: Callable[[str], None],
                  limits: DemoLimits, quota: SessionQuota, ledger: DailyLedger, concurrency: Concurrency,
@@ -208,9 +229,7 @@ class DemoChatSession(ChatSession):
         for path in sorted({str(self.sandbox), str(self.sandbox.resolve()), self.sandbox.as_posix(),
                             self.sandbox.resolve().as_posix()}, key=len, reverse=True):
             text = text.replace(path, STORAGE)
-        for pattern, hosted in HOSTED_WORDING:
-            text = pattern.sub(hosted, text)
-        return text
+        return hosted_words(text)
 
     def _memory_status(self) -> str:
         facts = self.service.backup.all_facts()
