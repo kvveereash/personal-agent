@@ -1,65 +1,68 @@
-"""The UI's look: tasteskill's "editorial greeting" app style, for a personal home.
+"""The UI's look: the Astryx design language (`astryx docs tokens`), carried into Streamlit, with the
+product's own deep-teal accent.
 
 Two layers. flags() sets Streamlit's own theme options when launch.py starts the app, so every widget
 (alerts, buttons, the chat input) is drawn in the same palette. apply() adds the finishing CSS that
 Streamlit has no options for. The page's parts are found by their Streamlit test ids and by the keys
 app.py gives its containers and buttons (Streamlit adds a `st-key-<key>` class for each).
 
-The style's move: the greeting is the h1, and everything below sits on tonal panels one step off white
-(#f9f9f9), one layer each, with no shadow at rest; only the floating composer carries one. White row
-cards sit inside a panel once, in "This chat". Colour goes on data, not chrome: the deep teal accent
-(under 2% of the screen) marks the product's mark, the agent's sparkle and its live research steps;
-the one primary action is near-black. Radius is soft and decided once: 22px panels, pill controls.
-Spacing runs on the style's one gap (16px) and padding (20px).
+Astryx's moves, as tokens: a cool grey body (--color-background-body) under white surfaces and cards with
+hairline borders; text in two inks (primary, secondary); a 4dp radius scale (8px controls, 12px cards, 28px
+for the chat composer and bubbles; pills only for chips); three elevations (low at rest, medium on hover and
+focus, high for what floats); one easing curve (cubic-bezier(0.24, 1, 0.4, 1)) at 175ms for small changes;
+a 2px accent focus ring 3px off the element. Primary actions and the person's own messages are filled in the
+accent; the agent writes on the page after its sparkle.
 
-Type is the operating system's sans-serif (the style deals Instrument Sans from Google Fonts; this
-app loads nothing from the internet, so the greeting takes the style's sans setting, 24/400). Icons are
-Material Symbols Rounded, which Streamlit serves from this computer: 16px outline, grey, one set.
+Type is Astryx's system stack (the app loads nothing from the internet), semibold headings on Astryx's type
+scale. Icons are Material Symbols Rounded, which Streamlit serves from this computer.
 
 Importing this module does not import Streamlit (launch.py imports it before Streamlit is running).
 """
 
 from __future__ import annotations
 
-# The style's tokens (tasteskill app sheet "editorial-greeting"); greys checked at 4.5:1 or more.
-# Its face: the panels take a faint tint of the teal accent's own hue (a quiet sage) in place of the
-# kit's #f9f9f9, so the surfaces belong to this product; the page itself stays white.
-GROUND = "#FFFFFF"
-SURFACE = "#F3F6F5"  # tonal panels
-RAISED = "#FFFFFF"  # row cards inside a panel
-ACTIVE = "#E5ECEA"  # the selected nav item, the newest question, a tile under the pointer
-BORDER = "#E3E8E6"
-RULE = "#EEF2F1"
-CONTROL = "#D3DAD7"
-TEXT = "#1A1D1C"
-MUTED = "#5C6461"  # 6.0:1 on white, 5.5:1 on the panels
-ACCENT = "#1B6E66"  # deep teal
-ACCENT_SOFT = "#E3F0EE"
-PRIMARY = "#1F201D"  # near-black fill, white label
+# Astryx's light tokens (astryx docs tokens/tokens-color), with the product's teal as --color-accent. Greys
+# checked at 4.5:1 or more on the body and on white.
+GROUND = "#F1F4F7"  # --color-background-body: the page under everything
+SURFACE = "#E9EEF2"  # a tonal step: hover, the selected row, chips, inline code (--color-overlay-hover on the body)
+RAISED = "#FFFFFF"  # --color-background-surface / -card: cards, the sidebar, the composer, inputs
+ACTIVE = "#E2E8ED"  # the selected nav item, the open chat
+BORDER = "#E1E6EB"  # --color-border, as an opaque hairline
+RULE = "#E9EDF1"
+CONTROL = "#CCD3DB"  # --color-border-emphasized: control outlines
+TEXT = "#0A1317"  # --color-text-primary
+MUTED = "#4E606F"  # --color-text-secondary: 5.9:1 on the body, 6.6:1 on white
+ACCENT = "#1B6E66"  # the product's deep teal, in Astryx's --color-accent role
+ACCENT_HOVER = "#155852"
+ACCENT_SOFT = "#DCEDEA"  # --color-accent-muted
+PRIMARY = ACCENT  # Astryx fills primary actions with the accent
 
 OPTIONS = {
     "theme.base": "light",
     "theme.primaryColor": ACCENT,
     "theme.backgroundColor": GROUND,
-    "theme.secondaryBackgroundColor": SURFACE,
+    "theme.secondaryBackgroundColor": RAISED,
     "theme.textColor": TEXT,
     "theme.borderColor": BORDER,
     "theme.showWidgetBorder": "true",
-    "theme.baseRadius": "large",
-    "theme.buttonRadius": "full",
+    "theme.baseRadius": "medium",
+    "theme.buttonRadius": "medium",
     "theme.linkColor": TEXT,
     "theme.codeBackgroundColor": SURFACE,
-    "theme.sidebar.backgroundColor": GROUND,
-    "theme.sidebar.secondaryBackgroundColor": SURFACE,
+    "theme.sidebar.backgroundColor": RAISED,
+    "theme.sidebar.secondaryBackgroundColor": GROUND,
     "theme.showSidebarBorder": "true",
     "client.toolbarMode": "minimal",  # no developer menu or deploy button
 }
 
-FONT = '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif'
-MONO = 'Consolas, "SF Mono", Menlo, monospace'  # real code only
-# The style's second face, for the greeting only: a serif that ships with the operating system.
-SERIF = '"Sitka Display", "Sitka Heading", "Iowan Old Style", Georgia, "Times New Roman", serif'
-EASE = "cubic-bezier(0.16, 1, 0.3, 1)"
+# Astryx --font-family-body / -heading, with Windows 11's optical-size Segoe first; --font-family-code
+FONT = '"Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
+MONO = '"SF Mono", Monaco, Consolas, monospace'  # real code only
+EASE = "cubic-bezier(0.24, 1, 0.4, 1)"  # --ease-standard
+# --shadow-low / -med / -high (light side)
+SHADOW_LOW = "0 1px 1px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(10, 19, 23, 0.06)"
+SHADOW_MED = "0 1px 2px rgba(0, 0, 0, 0.08), 0 2px 12px rgba(10, 19, 23, 0.09)"
+SHADOW_HIGH = "0 2px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(10, 19, 23, 0.14)"
 
 _ICON_BOX = 'button span:has(> [data-testid="stIconMaterial"])'  # Streamlit's box around a button icon
 
@@ -73,11 +76,13 @@ CSS = f"""
 :root {{
   --ground: {GROUND}; --surface: {SURFACE}; --raised: {RAISED}; --active: {ACTIVE};
   --border: {BORDER}; --rule: {RULE}; --control: {CONTROL};
-  --text: {TEXT}; --muted: {MUTED}; --accent: {ACCENT}; --accent-soft: {ACCENT_SOFT}; --primary: {PRIMARY};
-  --radius-card: 22px; --radius-row: 14px; --radius-control: 999px;
-  --gap: 16px; --pad: 20px; --control-height: 38px; --nav-row: 32px;
+  --text: {TEXT}; --muted: {MUTED}; --accent: {ACCENT}; --accent-hover: {ACCENT_HOVER}; --accent-soft: {ACCENT_SOFT};
+  --primary: {PRIMARY};
+  --radius-element: 8px; --radius-card: 12px; --radius-row: 12px; --radius-chat: 28px; --radius-control: 999px;
+  --gap: 16px; --pad: 24px; --control-height: 36px; --nav-row: 32px;
   --fs-title: 24px; --fs-section: 14px; --fs-body: 14px; --fs-small: 12px;
-  --ease: {EASE};
+  --shadow-low: {SHADOW_LOW}; --shadow-med: {SHADOW_MED}; --shadow-high: {SHADOW_HIGH};
+  --ease: {EASE}; --fast: 175ms; --medium: 410ms;
 }}
 
 /* One face everywhere. Streamlit sets its own face on inner elements, so this reaches them too,
@@ -91,6 +96,7 @@ code, pre {{ font-family: {MONO}; }}
 [data-testid="stDecoration"] {{ display: none; }}
 [data-testid="stHeaderActionElements"] {{ display: none; }}
 [data-testid="stMainBlockContainer"] {{ max-width: 1240px; padding: 32px var(--pad) var(--pad); }}
+[data-testid="stMain"], [data-testid="stAppViewContainer"] {{ background: var(--ground); }}
 [data-testid="stCaptionContainer"] {{ color: var(--muted); font-size: var(--fs-small); }}
 [data-testid="stIconMaterial"] {{ font-variation-settings: "FILL" 0, "wght" 400; }}
 
@@ -140,11 +146,13 @@ code, pre {{ font-family: {MONO}; }}
   height: var(--control-height);
   min-height: 0;
   padding: 0;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--control);
-  background: var(--ground);
+  border-radius: var(--radius-element);
+  border: 1px solid var(--border);
+  background: var(--raised);
   color: var(--text);
-  transition: background 0.2s var(--ease), border-color 0.2s var(--ease), transform 0.2s var(--ease);
+  box-shadow: var(--shadow-low);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), transform var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
 }}
 .st-key-help button p {{ font-size: 0; line-height: 0; }}  /* the "?" stays as the accessible name */
 .st-key-help button::before {{
@@ -154,9 +162,9 @@ code, pre {{ font-family: {MONO}; }}
   font-size: 18px;
   line-height: 1;
 }}
-.st-key-help button:hover:not(:disabled) {{ background: var(--surface); border-color: #BDBDB8; color: var(--text); }}
+.st-key-help button:hover:not(:disabled) {{ background: var(--raised); border-color: var(--control); color: var(--text); box-shadow: var(--shadow-med); }}
 .st-key-help button:active:not(:disabled) {{ transform: scale(0.96); }}
-.st-key-help button:disabled {{ background: var(--ground); border-color: var(--border); color: var(--muted); }}
+.st-key-help button:disabled {{ background: var(--ground); border-color: var(--border); color: var(--muted); box-shadow: none; }}
 
 /* The conversation column fills the window, so the composer sits at the bottom */
 .st-key-chat {{ min-height: calc(100dvh - 7rem); }}
@@ -166,23 +174,22 @@ code, pre {{ font-family: {MONO}; }}
   bottom: 0;
   z-index: 5;
 }}
-.st-key-composer_box {{ gap: 8px; padding: 12px 0 4px; background: var(--ground); }}
+.st-key-composer_box {{ gap: 8px; padding: 12px 0 4px; background: linear-gradient(to bottom, transparent, var(--ground) 18px); }}
 .st-key-composer_box [data-testid="stCaptionContainer"] {{ text-align: center; font-size: 13px; }}
 
 /* Welcome: the greeting as the h1, set in the style's one serif (installed with the operating system),
    a plain line under it with the one fact (where the model runs), then four tonal tiles of things the
    agent really does, each with what it does. */
 .st-key-welcome {{ padding-top: 48px; gap: 8px; }}
-[data-testid="stMainBlockContainer"] .st-key-welcome :is(h1, h1 *) {{ font-family: {SERIF}; }}  /* beats the one-face rule */
 .st-key-welcome h1 {{
-  font-size: 32px;  /* the app rules' ceiling for a title */
-  font-weight: 400;
-  letter-spacing: -0.015em;
-  line-height: 1.15;
+  font-size: 29px;  /* Astryx --font-size-3xl (1.8125rem), semibold */
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--text);
   padding: 0 0 6px;
 }}
-.st-key-welcome [data-testid="stMarkdownContainer"] p {{ color: var(--muted); font-size: 16px; line-height: 1.55; max-width: 72ch; }}
+.st-key-welcome [data-testid="stMarkdownContainer"] p {{ color: var(--muted); font-size: 15px; line-height: 1.6; max-width: 72ch; }}
 /* The notice (hosted app) is a quiet line under the greeting, not a banner: muted text on no panel */
 .st-key-welcome [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{
   background-color: transparent; padding: 0; margin-top: 2px;
@@ -196,13 +203,15 @@ code, pre {{ font-family: {MONO}; }}
   position: relative;
   gap: 2px;
   min-height: 0;
-  padding: 14px 18px;
-  background: var(--surface);
+  padding: 16px 18px;
+  background: var(--raised);
+  border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  transition: background 0.2s var(--ease), transform 0.2s var(--ease);
+  box-shadow: var(--shadow-low);
+  transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease), transform var(--fast) var(--ease);
 }}
-[class*="st-key-tile_"]:hover {{ background: var(--active); }}
-[class*="st-key-tile_"]:active {{ transform: scale(0.985); }}
+[class*="st-key-tile_"]:hover {{ box-shadow: var(--shadow-med); border-color: var(--control); transform: translateY(-1px); }}
+[class*="st-key-tile_"]:active {{ transform: translateY(0) scale(0.99); }}
 [class*="st-key-tile_"] [data-testid="stElementContainer"],
 [class*="st-key-tile_"] [data-testid="stButton"],
 [class*="st-key-tile_"] button {{ position: static; }}
@@ -218,10 +227,10 @@ code, pre {{ font-family: {MONO}; }}
 [class*="st-key-card_"] button[data-testid^="stBaseButton"]::after {{ content: ""; position: absolute; inset: 0; border-radius: var(--radius-card); }}
 [class*="st-key-card_"] button[data-testid^="stBaseButton"]:hover {{ background: transparent; color: var(--text); }}
 [class*="st-key-card_"] button[data-testid^="stBaseButton"]:focus-visible {{ outline: none; }}
-[class*="st-key-tile_"]:has(button:focus-visible) {{ outline: 2px solid var(--text); outline-offset: 2px; }}
+[class*="st-key-tile_"]:has(button:focus-visible) {{ outline: 2px solid var(--accent); outline-offset: 3px; }}
 [class*="st-key-card_"] button > div {{ justify-content: flex-start; gap: 10px; width: 100%; }}
 [class*="st-key-card_"] button p {{ font-size: 15px; font-weight: 600; text-align: left; white-space: normal; line-height: 1.35; }}
-[class*="st-key-card_"] {_ICON_BOX} {{ color: var(--muted); }}
+[class*="st-key-card_"] {_ICON_BOX} {{ color: var(--accent); }}
 [class*="st-key-card_"] button [data-testid="stIconMaterial"] {{ font-size: 18px; }}
 [class*="st-key-tile_"] [data-testid="stCaptionContainer"] {{ padding-left: 28px; }}
 [class*="st-key-tile_"] [data-testid="stCaptionContainer"] p {{ font-size: 13px; line-height: 1.45; color: var(--muted); }}
@@ -242,11 +251,12 @@ code, pre {{ font-family: {MONO}; }}
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {{
   flex: 0 1 auto;
   width: auto;
-  max-width: 72%;
+  max-width: max(72%, 280px);
   margin: 0 0 0 auto;  /* Streamlit centres it with auto margins on both sides */
   background: var(--primary);
   border-radius: 20px 20px 6px 20px;
   padding: 10px 18px;
+  box-shadow: var(--shadow-low);
 }}
 /* The person's words in ink, reversed out: the conversation reads as two voices at a glance */
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] :is(p, li, strong, a, span) {{
@@ -322,13 +332,13 @@ code, pre {{ font-family: {MONO}; }}
   place-items: center;
   box-sizing: border-box;
 }}
-.pa-steps .pa-step-done::before {{ content: "\\2713"; background: #22A06B; color: #FFFFFF; font-size: 11px; font-weight: 700; }}
+.pa-steps .pa-step-done::before {{ content: "\\2713"; background: #0D8626; color: #FFFFFF; font-size: 11px; font-weight: 700; }}
 .pa-steps .pa-step-now::before {{ border: 2px solid var(--control); border-top-color: var(--accent); animation: pa-spin 0.9s linear infinite; }}
 .pa-step-title {{ font-weight: 600; white-space: nowrap; }}
 .pa-step-now .pa-step-title {{ font-weight: 500; color: var(--muted); white-space: normal; }}
 .pa-step-meta {{ min-width: 0; margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
-.pa-step-pill {{ flex: none; margin-left: 6px; padding: 2px 10px; border-radius: var(--radius-control); background: #DCFAE5;
-  color: #157A47; font-size: var(--fs-small); font-weight: 600; }}
+.pa-step-pill {{ flex: none; margin-left: 6px; padding: 2px 10px; border-radius: var(--radius-control); background: #D3ECD8;
+  color: #0A6B1D; font-size: var(--fs-small); font-weight: 600; }}
 .pa-step-done:not(:has(.pa-step-meta)) .pa-step-pill {{ margin-left: auto; }}
 
 /* Smooth streaming (after beautifului.dev's streaming text): new words resolve out of a blur one after
@@ -377,14 +387,15 @@ code, pre {{ font-family: {MONO}; }}
   height: 24px;
   padding: 0 10px;
   border-radius: var(--radius-control);
-  background: var(--surface);
+  background: var(--raised);
+  border: 1px solid var(--border);
   color: var(--muted);
   font-size: var(--fs-small);
   font-weight: 500;
   line-height: 1;
 }}
 .pa-chip .pa-icon {{ color: var(--muted); }}
-.pa-chip-checked {{ background: var(--accent-soft); color: var(--accent); cursor: help; }}
+.pa-chip-checked {{ background: var(--accent-soft); border-color: transparent; color: var(--accent); cursor: help; }}
 .pa-chip-checked .pa-icon {{ color: var(--accent); }}
 .pa-chip-time {{ font-variant-numeric: tabular-nums; }}
 
@@ -396,7 +407,8 @@ code, pre {{ font-family: {MONO}; }}
 .pa-count {{ border: 1px solid var(--border); border-radius: 7px; padding: 0 7px; font-size: var(--fs-small); color: var(--muted);
   font-variant-numeric: tabular-nums; }}
 .pa-sources {{ display: flex; flex-direction: column; gap: 8px; }}
-.pa-ctx {{ border: 1px solid var(--border); border-radius: var(--radius-row); background: var(--raised); overflow: hidden; }}
+.pa-ctx {{ border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--raised); overflow: hidden;
+  box-shadow: var(--shadow-low); }}
 .pa-ctx-head {{ display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--rule); }}
 .pa-ctx-head .pa-icon {{ color: var(--muted); font-size: 16px; }}
 .pa-ctx-title {{ min-width: 0; font-size: var(--fs-body); font-weight: 600; color: var(--text); overflow: hidden;
@@ -422,7 +434,7 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   color: var(--text);
   font-size: 13px;
   text-decoration: none;
-  transition: border-color 0.2s var(--ease), background 0.2s var(--ease);
+  transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease);
 }}
 [data-testid="stChatMessageContent"] a.pa-ctx-chip:hover {{ border-color: var(--control); background: var(--surface); }}
 .pa-ctx-chip .pa-icon {{ font-size: 14px; color: var(--muted); }}
@@ -438,9 +450,11 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
 .st-key-approval {{
   gap: 10px;
   padding: 14px 16px;
-  border: 1px solid var(--control);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: var(--radius-card);
   background: var(--raised);
+  box-shadow: var(--shadow-med);
 }}
 .pa-approval-head {{ display: flex; align-items: center; gap: 8px; font-size: var(--fs-small); font-weight: 600;
   color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }}
@@ -451,20 +465,21 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
 /* Code (after beautifului.dev's code block): a framed panel on the tonal surface, with the copy button */
 [data-testid="stCode"] pre, [data-testid="stCodeBlock"] pre {{
   border: 1px solid var(--border);
-  border-radius: var(--radius-row);
-  background: var(--surface);
+  border-radius: var(--radius-card);
+  background: var(--raised);
 }}
 
-/* Composer: the one floating thing, so the one thing with a shadow */
+/* Composer (Astryx ChatComposer): low elevation at rest, medium on hover and focus, the chat radius */
 [data-testid="stChatInput"] {{
-  border: 1px solid var(--control);
-  border-radius: 26px;
-  background: var(--ground);
-  padding: 4px 4px 4px 8px;
-  box-shadow: 0 8px 24px -10px rgba(26, 29, 28, 0.18);
-  transition: border-color 0.2s var(--ease);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chat);
+  background: var(--raised);
+  padding: 6px 6px 6px 10px;
+  box-shadow: var(--shadow-low);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }}
-[data-testid="stChatInput"]:focus-within {{ border-color: var(--text); }}
+[data-testid="stChatInput"]:hover {{ box-shadow: var(--shadow-med); }}
+[data-testid="stChatInput"]:focus-within {{ border-color: var(--accent); box-shadow: var(--shadow-med), 0 0 0 3px var(--accent-soft); }}
 [data-testid="stChatInput"] > div {{ border: none; background: transparent; }}
 [data-testid="stChatInput"] textarea {{
   font-size: 15px;
@@ -478,9 +493,9 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   background: var(--primary);
   color: #FFFFFF;
   border-radius: var(--radius-control);
-  transition: transform 0.2s var(--ease), background 0.2s var(--ease);
+  transition: transform var(--fast) var(--ease), background var(--fast) var(--ease);
 }}
-[data-testid="stChatInputSubmitButton"]:hover:not(:disabled) {{ background: #3A3B37; }}
+[data-testid="stChatInputSubmitButton"]:hover:not(:disabled) {{ background: var(--accent-hover); }}
 [data-testid="stChatInputSubmitButton"]:active:not(:disabled) {{ transform: scale(0.94); }}
 [data-testid="stChatInputSubmitButton"]:disabled {{ background: var(--surface); color: var(--muted); }}
 
@@ -496,10 +511,10 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   min-height: 28px;
   height: 28px;
   padding: 0 6px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   color: var(--muted);
   background: transparent;
-  transition: background 0.2s var(--ease), color 0.2s var(--ease);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }}
 .st-key-chats_head button p {{ font-size: 13px; font-weight: 500; }}
 .st-key-chats_head button [data-testid="stIconMaterial"] {{ font-size: 16px; color: var(--muted); }}
@@ -559,7 +574,7 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
 
 /* Sidebar: open plane on the page ground. The product and where it runs at the top, the nav on a 34px
    pitch with a neutral grey pill for the current page, then a sentence-case group, status and how to stop. */
-[data-testid="stSidebar"] {{ border-right: 1px solid var(--border); }}
+[data-testid="stSidebar"] {{ border-right: 1px solid var(--border); background: var(--raised); }}
 [data-testid="stSidebarHeader"] {{ height: 40px; min-height: 0; margin-bottom: 0; }}  /* room for the collapse button */
 .st-key-brand {{ margin-bottom: 20px; }}  /* the product's name, then the nav, with room to breathe */
 [data-testid="stSidebarUserContent"] {{ padding-top: 0; }}
@@ -574,9 +589,18 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   padding: 0 4px;
   color: var(--text);
 }}
-.st-key-nav_chat {{ background: var(--active); border-radius: 10px; min-height: var(--nav-row); justify-content: center; padding: 0 12px; }}
-.st-key-nav_chat p {{ display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: var(--fs-body); color: var(--text); }}
-.st-key-nav_chat span[role="img"] {{ color: var(--text); font-size: 16px !important; }}  /* a Markdown icon: inline size */
+.st-key-nav_chat {{ background: var(--accent-soft); border-radius: var(--radius-element); min-height: var(--nav-row); justify-content: center; padding: 0 12px; }}
+.st-key-nav_chat p {{ display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: var(--fs-body); color: var(--accent); }}
+.st-key-nav_chat span[role="img"] {{ color: var(--accent); font-size: 16px !important; }}  /* a Markdown icon: inline size */
+/* The open view is the highlighted one: Chat when no other view is open, else that view's button */
+.st-key-nav_chat_idle {{ border-radius: var(--radius-element); min-height: var(--nav-row); justify-content: center; padding: 0 12px; }}
+.st-key-nav_chat_idle p {{ display: flex; align-items: center; gap: 10px; font-size: var(--fs-body); color: var(--muted); }}
+.st-key-nav_chat_idle span[role="img"] {{ color: var(--muted); font-size: 16px !important; }}
+[data-testid="stSidebar"] [class*="st-key-nav_"] button[data-testid="stBaseButton-secondary"] {{
+  background: var(--accent-soft); border: none; color: var(--accent); font-weight: 600;
+}}
+[data-testid="stSidebar"] [class*="st-key-nav_"] button[data-testid="stBaseButton-secondary"] [data-testid="stIconMaterial"] {{ color: var(--accent); }}
+[data-testid="stSidebar"] [class*="st-key-nav_"] button[data-testid="stBaseButton-secondary"]:hover {{ background: var(--accent-soft); color: var(--accent); }}
 [class*="st-key-nav_"] button {{
   justify-content: flex-start;
   min-height: var(--nav-row);
@@ -584,8 +608,8 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   color: var(--muted);
   font-size: var(--fs-body);
   padding: 0 12px;
-  border-radius: 10px;
-  transition: background 0.2s var(--ease), color 0.2s var(--ease);
+  border-radius: var(--radius-element);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }}
 [class*="st-key-nav_"] button > div {{ justify-content: flex-start; gap: 10px; }}
 [class*="st-key-nav_"] button:hover {{ background: var(--surface); color: var(--text); }}
@@ -609,7 +633,7 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
   padding: 6px 8px;
   border-radius: 8px;
   color: var(--muted);
-  transition: background 0.2s var(--ease), color 0.2s var(--ease);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }}
 .st-key-sidebar_foot [data-testid="stExpander"] summary:hover {{ background: var(--surface); color: var(--text); }}
 .st-key-sidebar_foot [data-testid="stExpander"] summary p {{ font-size: 13px; font-weight: 500; }}
@@ -618,7 +642,7 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
 .st-key-health_refresh button {{ min-height: 32px; height: 32px; padding: 0 14px; font-size: 13px; }}
 .st-key-health_refresh button [data-testid="stIconMaterial"] {{ font-size: 16px; }}
 /* Status in the sidebar: a compact pale note, not a block */
-[data-testid="stSidebar"] [data-testid="stAlertContainer"] {{ padding: 8px 12px; border-radius: 10px; }}
+[data-testid="stSidebar"] [data-testid="stAlertContainer"] {{ padding: 8px 12px; border-radius: var(--radius-element); }}
 [data-testid="stSidebar"] [data-testid="stAlertContainer"] p {{ font-size: 13px; line-height: 1.45; }}
 [data-testid="stSidebar"] [data-testid="stAlertDynamicIcon"] {{ font-size: 16px; }}
 [data-testid="stSidebar"] [data-testid="stExpander"] summary {{ padding: 6px 12px; font-size: 13px; }}
@@ -629,23 +653,54 @@ span.pa-ctx-chip {{ display: inline-flex; align-items: center; gap: 7px; max-wid
 }}
 
 /* Buttons: near-black primary, white secondary with a control border, pills; a small press on click */
-button[data-testid="stBaseButton-primary"] {{ background: var(--primary); border: 1px solid var(--primary); color: #FFFFFF; font-weight: 500; }}
-button[data-testid="stBaseButton-primary"]:hover {{ background: #3A3B37; border-color: #3A3B37; color: #FFFFFF; }}
-button[data-testid="stBaseButton-secondary"] {{ background: var(--ground); border-color: var(--control); color: var(--text); }}
-button[data-testid="stBaseButton-secondary"]:hover {{ border-color: #BDBDB8; background: var(--surface); color: var(--text); }}
+button[data-testid="stBaseButton-primary"] {{ background: var(--primary); border: 1px solid var(--primary); color: #FFFFFF; font-weight: 600;
+  box-shadow: var(--shadow-low); }}
+button[data-testid="stBaseButton-primary"]:hover {{ background: var(--accent-hover); border-color: var(--accent-hover); color: #FFFFFF; }}
+button[data-testid="stBaseButton-secondary"] {{ background: var(--raised); border-color: var(--border); color: var(--text); font-weight: 500;
+  box-shadow: var(--shadow-low); }}
+button[data-testid="stBaseButton-secondary"]:hover {{ border-color: var(--control); background: var(--raised); color: var(--text); box-shadow: var(--shadow-med); }}
+button[data-testid^="stBaseButton"] {{ transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+  box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease); }}
 button[data-testid^="stBaseButton"]:active:not(:disabled) {{ transform: scale(0.98); }}
+
+/* Flat controls (Astryx tertiary): no elevation inside cards, the sidebar or the chat rows */
+[data-testid="stSidebar"] button[data-testid^="stBaseButton"],
+[class*="st-key-card_"] button[data-testid^="stBaseButton"],
+[class*="st-key-chatrow_"] button[data-testid^="stBaseButton"],
+button[data-testid="stBaseButton-tertiary"] {{ box-shadow: none; }}
+[class*="st-key-card_"] button[data-testid^="stBaseButton"] {{ border: none; }}
 
 /* Alerts: the pale status pairs */
 [data-testid="stAlertContainer"] {{ border-radius: var(--radius-row); border: none; }}
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{ background-color: var(--surface); color: var(--text); }}
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {{ background-color: #FFFBEB; color: #92400E; }}
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) {{ background-color: #FDECEA; color: #7A1D14; }}
-[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {{ background-color: #DCFAE5; color: #04250E; }}
-[data-testid="stExpander"] details {{ border-radius: var(--radius-row); border-color: var(--border); background: transparent; }}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {{ background-color: var(--accent-soft); color: #0E3F3A; }}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) {{ background-color: #FBEFCC; color: #5C4300; }}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) {{ background-color: #FAD7DC; color: #8A0A1F; }}
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) {{ background-color: #D3ECD8; color: #08561A; }}
+[data-testid="stExpander"] details {{ border-radius: var(--radius-card); border-color: var(--border); background: var(--raised); }}
+/* Inputs (Astryx fields): white, hairline, the accent ring on focus */
+[data-testid="stTextInput"] [data-baseweb="input"], [data-testid="stTextArea"] [data-baseweb="textarea"] {{
+  border-radius: var(--radius-element); border-color: var(--border); background: var(--raised);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}}
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within, [data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within {{
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}}
+/* Bordered containers (the Memory view's fact cards): Astryx cards */
+[data-testid="stVerticalBlockBorderWrapper"]:has(> div > [data-testid="stVerticalBlock"]) {{ border-radius: var(--radius-card); }}
+[data-testid="stMain"] [data-testid="stVerticalBlock"][class*="st-key-memory_fact_"] {{
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 14px 16px;
+  box-shadow: var(--shadow-low);
+}}
+/* Metrics (the Usage view): white tiles */
+[data-testid="stMetric"] {{ background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-card);
+  padding: 14px 16px; box-shadow: var(--shadow-low); }}
+[data-testid="stMetricValue"] {{ font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }}
+[data-testid="stMetricLabel"] p {{ color: var(--muted); font-weight: 500; }}
+[data-testid="stMetricDelta"] svg {{ display: none; }}  /* "left of" is not a change: no arrow */
 
 * {{ scrollbar-width: thin; scrollbar-color: {CONTROL} transparent; }}
-::selection {{ background: rgba(27, 110, 102, 0.16); }}
-:focus-visible {{ outline: 2px solid var(--text); outline-offset: 2px; }}
+::selection {{ background: rgba(27, 110, 102, 0.18); }}
+:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 3px; }}  /* --focus-outline-* */
 
 @keyframes pa-pulse {{
   0%, 100% {{ transform: scale(0.85); opacity: 0.75; }}
@@ -674,7 +729,8 @@ button[data-testid^="stBaseButton"]:active:not(:disabled) {{ transform: scale(0.
   50% {{ opacity: 0.45; }}
 }}
 @media (prefers-reduced-motion: reduce) {{
-  .pa-step-now::before, [data-testid="stChatMessageAvatarAssistant"]::before, button, .pa-dots i, a.pa-ctx-chip, .st-key-chats::before, .pa-word, .pa-caret, .pa-steps .pa-step-now::before {{
+  .pa-step-now::before, [data-testid="stChatMessageAvatarAssistant"]::before, button, .pa-dots i, a.pa-ctx-chip, .st-key-chats::before, .pa-word, .pa-caret, .pa-steps .pa-step-now::before,
+  [class*="st-key-tile_"], [data-testid="stChatInput"] {{
     animation: none; transition: none;
   }}
   .pa-shimmer {{ animation: none; -webkit-text-fill-color: currentColor; background: none; }}
@@ -683,7 +739,7 @@ button[data-testid^="stBaseButton"]:active:not(:disabled) {{ transform: scale(0.
   [data-testid="stMainBlockContainer"] {{ padding: 56px 16px 16px; }}  /* clear of the sidebar button */
   .st-key-chat {{ min-height: calc(100dvh - 9rem); }}
   .st-key-welcome {{ padding-top: 2vh; }}
-  .st-key-welcome h1 {{ font-size: 26px; }}  /* a phone greeting: 24-28px */
+  .st-key-welcome h1 {{ font-size: 24px; }}  /* Astryx --font-size-2xl on a phone */
   [class*="st-key-tile_"] {{ min-height: 0; padding: 14px 16px; }}
   [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {{
     max-width: 88%;

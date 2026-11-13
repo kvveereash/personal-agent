@@ -5,20 +5,20 @@
 [theme]
 base = "light"
 primaryColor = "#1B6E66"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F6F5"
-textColor = "#1A1D1C"
-borderColor = "#E3E8E6"
+backgroundColor = "#F1F4F7"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0A1317"
+borderColor = "#E1E6EB"
 showWidgetBorder = true
-baseRadius = "large"
-buttonRadius = "full"
-linkColor = "#1A1D1C"
-codeBackgroundColor = "#F3F6F5"
+baseRadius = "medium"
+buttonRadius = "medium"
+linkColor = "#0A1317"
+codeBackgroundColor = "#E9EEF2"
 showSidebarBorder = true
 
 [theme.sidebar]
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F6F5"
+secondaryBackgroundColor = "#F1F4F7"
 
 [client]
 toolbarMode = "minimal"
