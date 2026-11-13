@@ -70,6 +70,64 @@ def real_data_untouched():
     assert not changed, f"the test session changed the user's real data: {changed}"
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+PAGE_ENV_PREFIXES = ("PA_", "GROQ_")  # what the hosted page copies from its secrets into the process environment
+
+
+@pytest.fixture(autouse=True, scope="session")
+def no_real_streamlit_secrets(tmp_path_factory):
+    """G3.6 finding: Streamlit's AppTest reads the project's real .streamlit/secrets.toml when a test gives it no
+    secrets, and the hosted page then copies them (sign-in, the staging database URL, keys) into this process. Every
+    test sees an empty secrets file instead."""
+    try:
+        import streamlit as st
+        from streamlit import config
+    except ImportError:
+        yield
+        return
+    empty = tmp_path_factory.mktemp("no-secrets") / "secrets.toml"
+    empty.write_text("", encoding="utf-8")
+    previous = config.get_option("secrets.files")
+    config.set_option("secrets.files", [str(empty)])
+    st.secrets._reset()
+    yield
+    config.set_option("secrets.files", previous)
+    st.secrets._reset()
+
+
+@pytest.fixture(autouse=True)
+def page_env_restored():
+    """The hosted page writes its settings into os.environ directly (not through monkeypatch): after each test, every
+    PA_* and GROQ_* variable is put back exactly as it was."""
+    before = {k: v for k, v in os.environ.items() if k.startswith(PAGE_ENV_PREFIXES)}
+    yield
+    for key in [k for k in os.environ if k.startswith(PAGE_ENV_PREFIXES) and k not in before]:
+        del os.environ[key]
+    os.environ.update(before)
+
+
+@pytest.fixture(autouse=True)
+def no_remote_database(monkeypatch):
+    """The PostgreSQL driver connects through libpq (C), which the socket block below can't see: a connection to any
+    host but this computer is refused here (G3.6: a test reached the staging database through the real secrets)."""
+    try:
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict
+    except ImportError:
+        return
+    real_connect = psycopg.Connection.connect.__func__
+
+    def checked(cls, conninfo="", *args, **kwargs):
+        params = conninfo_to_dict(conninfo, **{k: v for k, v in kwargs.items() if isinstance(v, (str, int))})
+        hosts = {h for h in str(params.get("host") or "localhost").split(",") if h}
+        if not hosts <= LOOPBACK_HOSTS:
+            raise NetworkBlocked("offline tests may connect only to a database on this computer")
+        return real_connect(cls, conninfo, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "connect", classmethod(checked))
+    monkeypatch.setattr(psycopg, "connect", psycopg.Connection.connect)
+
+
 @pytest.fixture(autouse=True)
 def no_real_dotenv(monkeypatch):
     # main() and the web UI load PROJECT_ROOT/.env, which would put the user's real API keys into the
