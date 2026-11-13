@@ -197,3 +197,44 @@ def test_groq_gets_no_memories_and_only_this_chats_turns(groq):
     assert sorted(t["function"]["name"] for t in request["tools"]) == [
         "add_todo", "complete_todo", "delete_todo", "list_todos"]  # the to-do tools only: no memory or note tools
     assert request["_skip_mcp_handler"] is True
+
+
+# --- Groq refusing the model's own tool call: 400 tool_use_failed (2026-11-13 agent live check) ---
+
+def tool_use_failed(generation='<tool_call><function=delete_todo>{todo_id: 1}'):
+    """Groq's 400 when it can't parse the tool call the model wrote, as LiteLLM raises it (the text is synthetic)."""
+    return litellm.BadRequestError(
+        'GroqException - {"error":{"message":"Failed to call a function. Please adjust your prompt.","type":'
+        f'"invalid_request_error","code":"tool_use_failed","failed_generation":"{generation}"}}}}',
+        model=GROQ.litellm_model, llm_provider="groq")
+
+
+def test_a_tool_call_groq_rejected_gets_the_plain_message_and_nothing_runs(groq):
+    from personal_agent.failures import TOOL_CALL_REJECTED_TEXT
+
+    groq.script[:] = [tool_use_failed()]
+    reply = groq.reply("Delete to-do #1 from my list")
+    assert reply.kind == "error" and reply.text == TOOL_CALL_REJECTED_TEXT
+    assert len(groq.sent) == 1  # one try: never retried
+    assert {k["model"] for k in groq.sent} == {GROQ.litellm_model}  # never another model
+    assert todos(groq) == ["#1 [ ] buy stamps"] and groq.answers == []  # nothing ran: not even the consent question
+    for raw in ("failed_generation", "delete_todo", "todo_id", "GroqException", KEY):
+        assert raw not in reply.text
+
+
+def test_a_tool_call_rejected_after_an_earlier_tool_ran_says_what_was_done(groq):
+    from personal_agent.failures import TOOL_CALL_REJECTED_AFTER_TEXT
+
+    groq.script[:] = [tool_calls(("add_todo", '{"title": "buy milk"}')), tool_use_failed()]
+    reply = groq.reply("Add buy milk to my to-do list, then tidy the list up")
+    assert len(groq.sent) == 2  # the second call was refused by Groq and not tried again
+    assert todos(groq) == ["#1 [ ] buy stamps", "#2 [ ] buy milk"]  # the first tool's change is kept, once
+    assert reply.text.startswith('Already done before the failure: added the to-do "buy milk".')
+    assert reply.text.endswith(TOOL_CALL_REJECTED_AFTER_TEXT) and "Nothing was changed" not in reply.text
+
+
+def test_the_next_message_after_a_rejected_tool_call_is_answered_normally(groq):
+    groq.script[:] = [tool_use_failed(), tool_calls(("list_todos", "{}")), text("You have one open to-do: #1.")]
+    assert groq.reply("what is still open on my list of things to do?").kind == "error"
+    reply = groq.reply("what is still open on my list of things to do?")
+    assert reply.kind != "error" and len(groq.sent) == 3  # nothing was retried in between

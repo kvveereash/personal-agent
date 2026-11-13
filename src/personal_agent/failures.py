@@ -7,7 +7,8 @@ provider's name, the limit type and the wait, read from Groq's 429 text and head
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -31,6 +32,7 @@ class FailureKind(StrEnum):
     TOO_LARGE = "too_large"  # 413, or the request does not fit the model's context
     SERVER = "server"  # the provider's 5xx
     EMPTY = "empty"  # no answer text
+    TOOL_CALL_REJECTED = "tool_call_rejected"  # Groq's 400 tool_use_failed: the model wrote a tool call Groq refused
     BAD_REQUEST = "bad_request"  # another 400
     UNKNOWN = "unknown"
 
@@ -63,6 +65,30 @@ def _status(exc: BaseException) -> int | None:
 # Refusals made by the app itself before a call is sent; their own text is the message.
 REFUSALS = frozenset({"BudgetExhausted", "UsageRefused"})
 
+# Groq's error codes (its JSON error body's "code"), read from one exception: the body LiteLLM keeps, or the code in
+# the message LiteLLM writes ('GroqException - {"error":{..."code":"tool_use_failed"}}'). Only the code is read.
+TOOL_USE_FAILED, INVALID_API_KEY = "tool_use_failed", "invalid_api_key"
+_CODE = re.compile(r'"code"\s*:\s*"([a-z_]{1,40})"')
+
+
+def provider_error_code(exc: BaseException) -> str | None:
+    """The provider's error code on this one exception (not its causes), or None."""
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, Mapping) else None
+    if isinstance(error, Mapping) and isinstance(error.get("code"), str):
+        return error["code"]
+    found = _CODE.search(str(exc))
+    return found.group(1) if found else None
+
+
+# G0.2 (2026-11-13 agent live check): what a person reads when Groq refused the model's tool call. No tool ran on it,
+# nothing is retried and no other model is tried. When an earlier tool of the same message had already changed
+# something, failure_report lists it first, so the message then says nothing ELSE was changed.
+TOOL_CALL_REJECTED_TEXT = ("I couldn't complete that action because the AI generated an invalid tool request. "
+                           "Nothing was changed. Please try again.")
+TOOL_CALL_REJECTED_AFTER_TEXT = ("I couldn't complete the rest of that action because the AI generated an invalid "
+                                 "tool request. Nothing else was changed. Please try again.")
+
 
 def classify(exc: BaseException, provider: ProviderConfig) -> ProviderFailure:
     """The one place that decides what kind of failure an exception is (the whole cause chain is read)."""
@@ -84,6 +110,11 @@ def classify(exc: BaseException, provider: ProviderConfig) -> ProviderFailure:
         if name in {"APITimeoutError", "Timeout", "TimeoutError"} or "timed out" in str(cur).lower():
             return ProviderFailure(FailureKind.TIMEOUT, provider.name)
         if name in {"AuthenticationError", "PermissionDeniedError"} or status in {401, 403}:
+            return ProviderFailure(FailureKind.AUTH, provider.name, status=status)
+        code = provider_error_code(cur) if name == "BadRequestError" or status == 400 else None
+        if code == TOOL_USE_FAILED:  # before the generic 400: the person gets a clear message, never Groq's body
+            return ProviderFailure(FailureKind.TOOL_CALL_REJECTED, provider.name, status=status)
+        if code == INVALID_API_KEY:  # Groq answers some rejected keys with 400 (the agent path, 2026-11-13)
             return ProviderFailure(FailureKind.AUTH, provider.name, status=status)
         if name == "NotFoundError" or status == 404:
             return ProviderFailure(FailureKind.MODEL_GONE, provider.name, status=status)
@@ -140,6 +171,8 @@ def failure_report(error: str, streamed: str = "", done: tuple[str, ...] | list[
     parts = []
     if done:
         parts.append(ALREADY_DONE.format(actions="; ".join(done)))
+        if error == TOOL_CALL_REJECTED_TEXT:  # something WAS changed before it: say nothing else was
+            error = TOOL_CALL_REJECTED_AFTER_TEXT
     if streamed.strip():
         return "\n\n".join([streamed.rstrip(), *parts, CUT_OFF.format(error=error)])
     return "\n\n".join([*parts, error])
@@ -194,6 +227,8 @@ def message(failure: ProviderFailure, provider: ProviderConfig, exc: BaseExcepti
         code = f" (HTTP {failure.status})" if failure.status else ""
         return (f"The model's service had an error{code}, so this was not retried. Try again shortly." if hosted else
                 f"{name}: the model's service had an error{code}, not retried. Try again shortly.")
+    if kind is FailureKind.TOOL_CALL_REJECTED:  # both apps: never Groq's body (it holds the model's own reply)
+        return TOOL_CALL_REJECTED_TEXT
     if kind is FailureKind.BAD_REQUEST and hosted:
         return "The model could not handle that request."
     # BAD_REQUEST (private app) and UNKNOWN: a plain description; the caller redacts secrets and caps the length.

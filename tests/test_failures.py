@@ -13,7 +13,8 @@ from personal_agent.budget import BudgetExhausted
 from personal_agent.chat import MAX_ERROR_CHARS, describe_error
 from personal_agent.config import ProviderConfig
 from personal_agent.demo.config import demo_provider
-from personal_agent.failures import FailureKind, classify
+from personal_agent.failures import (TOOL_CALL_REJECTED_AFTER_TEXT, TOOL_CALL_REJECTED_TEXT, FailureKind, classify,
+                                     failure_report)
 from personal_agent.llm import ProviderUnavailable
 
 GROQ = ProviderConfig(name="groq", kind="groq", model="qwen/qwen3.8-27b", hosting="remote", cost="free",
@@ -54,6 +55,18 @@ ERRORS = {
     "context": (litellm.ContextWindowExceededError("too long", model="groq/x", llm_provider="groq"),
                 FailureKind.TOO_LARGE),
     "400": (litellm.BadRequestError("bad request", model="groq/x", llm_provider="groq"), FailureKind.BAD_REQUEST),
+    # Groq's 400s as LiteLLM raised them in the 2026-11-13 agent live check (the generation text is synthetic)
+    "tool_use_failed": (litellm.BadRequestError(
+        'GroqException - {"error":{"message":"Failed to call a function. Please adjust your prompt. See '
+        "'failed_generation' for more details.\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\","
+        '"failed_generation":"<tool_call>\\n<function=delete_todo>{\\"todo_id\\": 7, \\"why\\": \\"ARG-SECRET\\"}"}}',
+        model="groq/x", llm_provider="groq"), FailureKind.TOOL_CALL_REJECTED),
+    "400 invalid_api_key": (litellm.BadRequestError(
+        'GroqException - {"error":{"message":"Invalid API Key","type":"invalid_request_error","code":'
+        '"invalid_api_key"}}', model="groq/x", llm_provider="groq"), FailureKind.AUTH),
+    "400 another code": (litellm.BadRequestError(
+        'GroqException - {"error":{"message":"The model has been decommissioned","code":"model_decommissioned"}}',
+        model="groq/x", llm_provider="groq"), FailureKind.BAD_REQUEST),
     "500": (litellm.InternalServerError("boom", llm_provider="groq", model="groq/x"), FailureKind.SERVER),
     "503": (litellm.ServiceUnavailableError("down", llm_provider="groq", model="groq/x", response=response(503)),
             FailureKind.SERVER),
@@ -112,6 +125,8 @@ PRIVATE_WORDS = {
     "503": "groq: the model's service had an error (HTTP 503), not retried. Try again shortly.",
     "budget": ("The hosted app's shared per-minute model budget is used up, so nothing was sent. Try again in "
                "about 12 s."),
+    "tool_use_failed": TOOL_CALL_REJECTED_TEXT,  # the same plain words in both apps: never Groq's body
+    "400 invalid_api_key": "groq: the API key was rejected. Check GROQ_API_KEY in .env.",  # as a 401 is
 }
 
 
@@ -138,6 +153,66 @@ def test_hosted_messages_say_what_happened_in_plain_words():
     assert words["401"] == "The app's API key was rejected, so nothing was answered: the app is not configured correctly."
     assert words["timeout"] == "The model gave no answer within 30s. Try again in a moment."
     assert words["other"] == "Something went wrong while answering, so nothing was answered."
+    assert words["tool_use_failed"] == ("I couldn't complete that action because the AI generated an invalid tool "
+                                        "request. Nothing was changed. Please try again.")
+    assert words["400 invalid_api_key"] == words["401"]  # a key Groq rejected with 400: the key message, as before
+    assert words["400"] == words["400 another code"] == "The model could not handle that request."  # unchanged
+
+
+# --- Groq's tool_use_failed (2026-11-13 agent live check) ---
+
+def test_a_rejected_tool_call_never_shows_groqs_body_the_arguments_or_a_trace():
+    error = ERRORS["tool_use_failed"][0]
+    for text in (describe_error(error, GROQ), describe_error(error, HOSTED, hosted=True)):
+        assert text == TOOL_CALL_REJECTED_TEXT
+        for raw in ("GroqException", "failed_generation", "tool_call", "delete_todo", "todo_id", "ARG-SECRET",
+                    "{", "Traceback", "BadRequestError", "invalid_request_error"):
+            assert raw not in text
+
+
+def test_the_code_is_found_in_the_message_in_the_body_and_through_a_wrapper():
+    class Body(Exception):
+        status_code = 400
+        body = {"error": {"message": "Failed to call a function.", "code": "tool_use_failed"}}
+
+    assert classify(Body("Failed to call a function."), GROQ).kind is FailureKind.TOOL_CALL_REJECTED
+    try:
+        try:
+            raise ERRORS["tool_use_failed"][0]
+        except Exception as inner:
+            raise ProviderUnavailable("groq: ...") from inner
+    except ProviderUnavailable as outer:
+        assert classify(outer, GROQ).kind is FailureKind.TOOL_CALL_REJECTED
+
+
+def test_after_an_earlier_change_the_message_says_nothing_else_was_changed():
+    alone = failure_report(TOOL_CALL_REJECTED_TEXT)
+    assert alone == TOOL_CALL_REJECTED_TEXT
+    after = failure_report(TOOL_CALL_REJECTED_TEXT, done=['added the to-do "buy milk"'])
+    assert after.startswith('Already done before the failure: added the to-do "buy milk".')
+    assert after.endswith(TOOL_CALL_REJECTED_AFTER_TEXT) and "Nothing was changed" not in after
+    cut = failure_report(TOOL_CALL_REJECTED_TEXT, streamed="Let me", done=['added the to-do "buy milk"'])
+    assert TOOL_CALL_REJECTED_AFTER_TEXT in cut and "Nothing was changed" not in cut
+
+
+def test_the_benchmark_still_scores_a_rejected_tool_call_as_the_models_tool_error():
+    from types import SimpleNamespace
+
+    from personal_agent.benchmark import classify_turn
+
+    log = SimpleNamespace(blocked=None, failures=[ERRORS["tool_use_failed"][0]], finish_reasons=[])
+    status, kind, _tags = classify_turn(SimpleNamespace(track="B"), GROQ, log, None, True, False, "agent", [])
+    assert (status, kind) == ("tool_error", "bad_request")  # as in the registered G1c evidence: runs stay comparable
+    log.failures = [ERRORS["400 another code"][0]]  # any other 400 is the harness's, as before
+    assert classify_turn(SimpleNamespace(track="B"), GROQ, log, None, True, False, "agent", [])[0] == "harness"
+
+
+def test_a_rejected_tool_call_is_never_offered_another_model_nor_treated_as_transient():
+    from personal_agent.chat import BACKUP_OFFER_KINDS
+    from personal_agent.task_runners import TRANSIENT_KINDS
+
+    assert FailureKind.TOOL_CALL_REJECTED not in BACKUP_OFFER_KINDS  # the private app offers no backup model for it
+    assert FailureKind.TOOL_CALL_REJECTED not in TRANSIENT_KINDS  # a task step is not retried
 
 
 def test_messages_are_redacted_and_capped():
@@ -147,7 +222,8 @@ def test_messages_are_redacted_and_capped():
 
 # --- one try, no wait, no switch ---
 
-@pytest.mark.parametrize("name", ["tpm", "rpd", "timeout", "503", "404", "400", "context", "connection"])
+@pytest.mark.parametrize("name", ["tpm", "rpd", "timeout", "503", "404", "400", "context", "connection",
+                                  "tool_use_failed", "400 invalid_api_key"])
 def test_the_hosted_app_tries_once_and_never_switches_model(env, name):
     s = make(env)
     env["replies"].append(ERRORS[name][0])

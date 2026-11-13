@@ -725,8 +725,9 @@ def classify_turn(case: BenchCase, provider: ProviderConfig | None, log: TurnLog
         kind = classify(exc, provider).kind if provider is not None else FailureKind.UNKNOWN
         if kind in INFRA_KINDS:
             return "infra", kind.value, []
-        if kind == FailureKind.BAD_REQUEST and _tool_error(exc):
-            return "tool_error", kind.value, []
+        if kind == FailureKind.TOOL_CALL_REJECTED or (kind == FailureKind.BAD_REQUEST and _tool_error(exc)):
+            # recorded as bad_request, as in the registered G1c evidence, so runs stay comparable
+            return "tool_error", FailureKind.BAD_REQUEST.value, []
         if kind == FailureKind.EMPTY:
             return "failed", kind.value, ["empty"]
         return "harness", kind.value, []
