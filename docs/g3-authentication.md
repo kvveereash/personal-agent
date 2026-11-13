@@ -57,6 +57,8 @@ or chat is created:
    - `auth.bind_session` ties the tab's state to that tenant. If the person changes (signed out, or someone else
      signs in in the same tab), every per-person item is dropped first (worker stopped, folder, chats, task service).
    - **Refused or not signed in:** the sign-in view only, then `st.stop()`. Nothing protected is shown or created.
+     G3.5: if `st.stop()` can't stop the page (it only stops inside a Streamlit script run), the gate raises
+     `SignInRequired` instead of carrying on (`docs/g3.5-streamlit-application.md` §2).
    - **Expired:** `st.logout()` ends the Streamlit cookie, and the person signs in again.
 4. **Signed in:** the person's space is `<demo root>/tenants/<tenant id>/` (`tenancy.LocalStore` layout). Their tasks
    are owned by the tenant id, never by a folder name. The anonymous-visitor sweep and "Reset demo data" can't touch

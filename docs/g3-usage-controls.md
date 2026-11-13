@@ -5,7 +5,7 @@ Date 2026-11-12. **Not committed.**
 | Status | |
 |---|---|
 | Implemented | `src/personal_agent/usage_controls.py` (limits, prices, the shared ledger, the guard on every model call); wired into the three model-call paths in `llm.py`, the hosted chat session (`demo/session.py`), hosted task steps (`task_service.hosted_admission`) and the hosted page (`demo/app.py`); settings in `demo/config.py` (`load_usage`) |
-| Tested offline | yes. 51 tests in `tests/test_usage_controls.py`, with synthetic people and a fake provider. No request leaves the computer and nothing is paid. |
+| Tested offline | yes. 52 tests in `tests/test_usage_controls.py`, with synthetic people and a fake provider. No request leaves the computer and nothing is paid. |
 | Tested against a real service | **no.** The ledger's PostgreSQL path has 2 tests that run only with `PA_TEST_DATABASE_URL` (a local test database). They were skipped here because no local PostgreSQL was running. |
 | Integrated | the hosted app, **off by default** (`PA_USAGE_CONTROLS` unset = off). The private app never opens a usage scope, so nothing changes there. |
 | Requires approval | turning it on in a deployed app; the hosted model's real price; a managed database |
@@ -142,7 +142,11 @@ account's real limits before turning this on.**
 (`usage_controls.cloudflare_prices`). A Cloudflare provider must have a neuron ceiling. Cloudflare isn't used by the
 hosted app today: it stays gateway-only in the private app, and nothing in G2.15 changed.
 
-## 7. Tests (`tests/test_usage_controls.py`: 51, plus 2 on PostgreSQL)
+## 7. Tests (`tests/test_usage_controls.py`: 52, plus 2 on PostgreSQL)
+
+**Fixed in G3.5:** with usage limits on, the hosted chat couldn't start (`DemoChatSession` used its model before
+defining it; these tests had attached the scope after building the session). A regression test now builds the
+session with its scope and checks answers are capped at the person's output limit.
 
 - **Settings:**
   - fairness (requests, tokens, cost, requests at once);
@@ -207,8 +211,8 @@ hosted app today: it stays gateway-only in the private app, and nothing in G2.15
   `PA_TEST_DATABASE_URL` before staging.
 - **No real price for the hosted Groq model** is built in: the operator must set it. Turning the controls on is an
   approval step.
-- **No usage view yet.** `UsageScope.today()` and `UsageLedger.today()` give the numbers. The dashboard is G3.5.
-- **Account deletion** must also call `UsageLedger.forget_user` (G3.5's account pages).
+- **The usage view and account deletion** came in G3.5 (`docs/g3.5-streamlit-application.md`); deletion calls
+  `UsageLedger.forget_user`.
 - **Estimates are estimates.** Cost uses a configured price, not the provider's bill. Prompt tokens are counted at
   3 characters per token, as G0.3 does.
 - **Old totals** are kept until `UsageLedger.prune` (35 days by default) is run. Nothing schedules it yet.

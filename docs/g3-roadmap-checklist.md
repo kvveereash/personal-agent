@@ -163,9 +163,30 @@ before it can go on).
 - ✓ G3.4 per-person usage and cost limits (`docs/g3-usage-controls.md`): `usage_controls.py`; each person's daily
   requests, tokens, cost, requests at once and output size; shared provider, neuron and spending limits, with one
   person held to at most a quarter of any shared allowance; checked before every model call, ahead of the unchanged
-  G0.3 window; no fallback; numbers-only records per call; 51 offline tests. Hosted app, **off by default**
+  G0.3 window; no fallback; numbers-only records per call; 52 offline tests. Hosted app, **off by default**
 - ☐ G3.4 live: the hosted model's real price, the account's real daily limits, and the 2 PostgreSQL ledger tests on a
   test database (approval to turn it on)
-- ☐ G3.5 the Streamlit multi-user application (memory, tasks, usage, settings views)
-- ☐ G3.1 to G3.6 as in the roadmap
+- ✓ G3.5 the Streamlit multi-user application, **complete offline** (`docs/g3.5-streamlit-application.md`):
+  Memory, Usage and Account views; the Tasks dashboard grouped by state; a person's saved chats; download and
+  account deletion; Streamlit cache and session review; a hardened sign-in gate; 24 two-person acceptance tests
+- ☐ G3.5 live: a real sign-in provider, a managed PostgreSQL, the model's real price, a staging deployment
+  (each an approval)
+- ✓ G3.6 offline staging preparation (`docs/g3.6-staging-verification.md`, `docs/g3-release-readiness.md`):
+  `scripts/staging_check.py` and a secrets template; the hosted page's two-person flows, task recovery,
+  usage limits and deletion verified on a **local** PostgreSQL 16.14 (6 page tests x 3 runs; 139 database
+  tests); Streamlit OIDC reviewed from its source; managed PostgreSQL options compared
+- ☐ G3.6 live (each an approval): Authlib + a Google OAuth client (Testing mode), a managed PostgreSQL (Neon Free
+  proposed), a staging app, about 8 Groq checks; then the release blockers in `docs/g3-release-readiness.md` §5
+- ✓ G3.6 local staging trial (approved): real Google sign-in with two accounts, Neon PostgreSQL 18.6 (direct
+  endpoint), to-dos, memory, notes, task preparation, usage, account views, isolation, refresh and restart; no model
+  call. Findings: a pooled endpoint hangs the page (checker now refuses it), 30–37 s per message from outside the
+  US (needs an app-side pool), an earlier-chats wording slip (fixed), and a test-safety hole that let a test run
+  write synthetic rows to staging (guarded now; cleanup awaits the owner's OK)
+- ✓ Connection pool and pooler-safe locking (`docs/g3-database.md` §7): bounded shared pool (`pg_pool.py`), only
+  transaction-scoped locks, prepared statements off; 23 pool tests and 200 PostgreSQL tests on a local
+  PostgreSQL 16; 11–19 new connections per message → 0 (measured locally)
+- ✓ The pool and transaction-scoped locks against a real local PgBouncer 1.26.1 (transaction mode) and PostgreSQL
+  18.6 (2026-11-13, Docker): 200 tests each way, 8 pooler tests including a negative control
+- ☐ The pool through Neon's pooled endpoint and on staging (approval)
+- ☐ Production: **not ready** (see `docs/g3-release-readiness.md`)
 - ☐ Final acceptance criteria 1–14: none can be claimed yet
