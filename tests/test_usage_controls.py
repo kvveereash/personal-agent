@@ -610,3 +610,22 @@ def test_many_people_at_once_on_each_database(backend):
         t.join(120)
     assert len(sent) == 60 and len(refused) == 20 and set(refused) == {CAPACITY}
     assert led.provider_today("groq").requests == 60
+
+
+def test_a_hosted_session_built_with_a_usage_scope_starts_and_caps_its_answers(env, db, clock):
+    """Regression (found by the G3.5 page tests): the session must start when it is given a scope at construction,
+    and its agent's answers must never be longer than the person's own output limit."""
+    from personal_agent.demo.config import DemoLimits
+    from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
+    from personal_agent.demo.session import DemoChatSession
+    from personal_agent.tenant_storage import storage_for
+
+    led = UsageLedger(database.Database.sqlite(db), clock=clock)
+    scope = scope_for(ALICE, led, policy(user=UserLimits(max_output_tokens=400)), db)
+    logs = env["root"] / "tenant-logs" / ALICE.id
+    logs.mkdir(parents=True, exist_ok=True)
+    limits = DemoLimits()
+    session = DemoChatSession(logs, lambda q: False, lambda _t: None, limits, SessionQuota(5),
+                              DailyLedger(env["root"] / "usage.json", 50), Concurrency(2),
+                              storage=storage_for(SqlStore(sqlite_connector(db), ALICE)), usage=scope)
+    assert session.usage is scope and session.assistant.llm.max_tokens == 400

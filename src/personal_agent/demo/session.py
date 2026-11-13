@@ -105,11 +105,11 @@ class DemoChatSession(ChatSession):
         self.limits, self.quota, self.ledger, self.concurrency = limits, quota, ledger, concurrency
         # G3.4: the signed-in person's usage scope (usage_controls.UsageScope), or None (no per-person limits)
         self.usage = usage
-        if usage is not None and llm is not None and hasattr(llm, "max_tokens"):
-            llm.max_tokens = min(limits.max_output_tokens, usage.policy.user.max_output_tokens)
         llm = getattr(self.assistant, "llm", None)
         if llm is not None and hasattr(llm, "max_tokens"):
             llm.max_tokens = limits.max_output_tokens  # every agent call on the demo key
+            if usage is not None:  # and never above the person's own output limit
+                llm.max_tokens = min(llm.max_tokens, usage.policy.user.max_output_tokens)
         # The planner, research run by code, the research fallback and the fast chat route run on Groq here: the
         # visitor's data already lives on the host, so nothing private to this computer goes anywhere new.
         self.remote_routes = True
