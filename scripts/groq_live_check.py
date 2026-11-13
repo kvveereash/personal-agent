@@ -168,9 +168,10 @@ class Fuse:
     """Wraps litellm.completion: counts requests, refuses any beyond `limit` or for another model BEFORE sending,
     and keeps Groq's rate-limit headers (numbers only) from each answer."""
 
-    def __init__(self, completion, model: str, limit: int = MAX_NETWORK_CALLS):
-        self.completion, self.model, self.limit = completion, model, limit
+    def __init__(self, completion, model: str, limit: int = MAX_NETWORK_CALLS, max_output: int = MAX_OUTPUT_TOKENS):
+        self.completion, self.model, self.limit, self.max_output = completion, model, limit, max_output
         self.sent: list[str] = []
+        self.calls: list[dict] = []  # per request: the messages sent and any tool calls asked for (agent_live_check)
         self.headers: dict[str, str] = {}
         self.reported: list[tuple[int, int]] = []  # (prompt, completion) tokens exactly as Groq reported them
         self.lock = threading.Lock()
@@ -189,12 +190,16 @@ class Fuse:
                 raise FuseBlown(f"refused a request for another model ({kwargs.get('model')}): no fallback")
             if len(self.sent) >= self.limit:
                 raise FuseBlown(f"refused request {len(self.sent) + 1}: the check may send at most {self.limit}")
-            if not isinstance(kwargs.get("max_tokens"), int) or kwargs["max_tokens"] > MAX_OUTPUT_TOKENS:
-                raise FuseBlown(f"refused a request asking for more than {MAX_OUTPUT_TOKENS} tokens")
+            if not isinstance(kwargs.get("max_tokens"), int) or kwargs["max_tokens"] > self.max_output:
+                raise FuseBlown(f"refused a request asking for more than {self.max_output} tokens")
             if kwargs.get("num_retries", 0) or kwargs.get("max_retries", 0):
                 raise FuseBlown("refused a request that could be retried")
             self.sent.append(kwargs["model"])
+            call = {"messages": list(kwargs.get("messages") or []), "tool_calls": []}
+            self.calls.append(call)
         response = self.completion(**kwargs)
+        if not kwargs.get("stream"):
+            call["tool_calls"] = _asked_tools(response)
         hidden = getattr(response, "_hidden_params", None) or {}
         found = rate_headers(hidden.get("additional_headers") or hidden.get("headers"))
         if found:
@@ -204,6 +209,15 @@ class Fuse:
             return _Watched(response, self._note)
         self._note(getattr(response, "usage", None))
         return response
+
+
+def _asked_tools(response) -> list[tuple[str, str]]:
+    """(tool name, raw JSON arguments) for each tool call the model asked for in a response."""
+    try:
+        message = response.choices[0].message
+        return [(c.function.name, c.function.arguments) for c in (getattr(message, "tool_calls", None) or [])]
+    except Exception:
+        return []
 
 
 class _Watched:
