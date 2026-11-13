@@ -33,8 +33,11 @@ Audited in `task_store.py` and `sql_store.py`:
 2. **PostgreSQL: a stale catalog under an advisory lock** (found only against the real server).
    - A process that began its transaction and *then* waited for the migration lock kept a stale view of the catalog
      after getting the lock. It tried to create `tasks` again and got `DuplicateTable`.
-   - **Fix:** schema changes take a **session-level** advisory lock *before* the transaction begins
-     (`db.Connection.lock_session`), for the task store's migrations and `SqlStore.ensure_schema`.
+   - **First fix (G3.2c):** schema changes took a **session-level** advisory lock *before* the transaction began.
+   - **Replaced (connection-pool milestone, §7):** that session lock hung the app behind Neon's transaction-mode
+     pooler (G3.6). Every lock is now **transaction-scoped**: taken as the transaction's first statement, the
+     version re-read inside it, and an "already exists" collision rolled back and retried. The concurrent
+     first-open tests still pass on a real server.
    - Reading the schema version never creates anything (`to_regclass`). `CREATE TABLE IF NOT EXISTS` isn't race-proof
      on PostgreSQL.
 
@@ -42,7 +45,7 @@ Audited in `task_store.py` and `sql_store.py`:
 
 | Requirement | How |
 |---|---|
-| Connection management | a connection per operation, closed after it (`contextlib.closing`), as before. Pooling belongs to the deployment (a managed pooler such as PgBouncer or the provider's) and can wrap `connect()` later. |
+| Connection management | **a bounded pool per database, shared by the whole process** (§7); each operation borrows a connection and gives it back. `PA_DB_POOL=off` restores a connection per operation. |
 | Transactions | every write is one transaction, rolled back on any error; tested on both databases |
 | Parameterised queries | always; user text is never SQL (injection payloads tested on both) |
 | Migrations | versioned per component; serialised by a lock; a newer schema is refused; safe when several processes open a new database at once (tested on both) |
@@ -119,3 +122,198 @@ provider a data processor, so its terms and region matter.
 - **Memory search** on PostgreSQL is the keyword `LIKE` search, without full-text ranking (`tsvector` can come later).
 - **The G3.3 multi-user task tests** (`test_task_tenancy.py`) use SQLite-specific checks and run on SQLite only.
   PostgreSQL task behaviour is covered by `test_postgres.py`.
+
+## 7. Connection pool and pooler-safe locking
+
+Date 2026-11-12. **Not committed.**
+
+| Status | |
+|---|---|
+| Implemented | `src/personal_agent/pg_pool.py`; `db.Database.raw_connection` and `sql_store.PostgresConnector` borrow from it; transaction-scoped locks in `db.Connection.begin_write`, the task store's migration, `SqlStore.ensure_schema` and the usage ledger; `scripts/pool_benchmark.py` |
+| Tested offline | yes. 9 tests without a server; the full offline suite (see the report). |
+| Tested against a real service | **Local only:** PostgreSQL 16.14; **PostgreSQL 18.6** (Docker); **a real PgBouncer 1.26.1 in transaction mode** (Docker), §8. Every PostgreSQL suite (200 tests) passed on each. **Not Neon** (its own pooler and PostgreSQL 18.6 haven't been tested with this code). |
+| Dependency | `psycopg-pool` 3.3.3 (LGPL-3.0, like psycopg), in the optional `postgres` extra and `demo/requirements.txt`; pinned in `constraints.txt` |
+
+### Why
+
+The G3.6 trial opened a new database connection for every operation. That was about 20 per chat message, each one an
+encrypted handshake and a sign-in, so 30–37 s per message from outside the US.
+
+### Design
+
+- **One pool per database** (URL plus schema) for the whole process, shared by every Streamlit session and every
+  store: the shared store, the G2 task store and the usage ledger.
+  - The pools are kept on the `psycopg_pool` module, so the hosted entry point's module reload after a code update
+    finds them again instead of orphaning their connections (tested).
+- **Bounded:** at most `max_size` connections. A request that can't get one within `timeout_s` fails with a clear
+  error that names no password. The pool never opens extra connections.
+- **Exclusive:** a borrowed connection belongs to one operation until it is given back.
+- **Always given back** (`pg_pool.Lease.release`), however the operation ended:
+  - mid-transaction or failed: rolled back first;
+  - closed or broken: thrown away;
+  - autocommit restored.
+- **Healthy:**
+  - each connection is checked when lent, so a connection the server killed is replaced, not handed out (tested);
+  - connections are closed after `max_idle_s` unused (below Neon Free's 5-minute suspend) and after
+    `max_lifetime_s` at most.
+- **No person's data in a connection:** no session state (no `SET`, no session lock); tenant ids stay in every
+  statement; a returned connection is rolled back.
+- **Closed on exit** (`atexit`, `pg_pool.close_all`).
+
+### Settings (environment or the hosted app's Streamlit secrets)
+
+| Setting | Default | Range |
+|---|---|---|
+| `PA_DB_POOL` | `on` | `on` / `off` (off: a connection per operation, as before) |
+| `PA_DB_POOL_MIN_SIZE` | 1 | 0–20 (connections kept open) |
+| `PA_DB_POOL_MAX_SIZE` | 5 | 1–20 |
+| `PA_DB_POOL_TIMEOUT_S` | 10 | 0.5–120 (the longest wait for a free connection) |
+| `PA_DB_POOL_MAX_IDLE_S` | 120 | 10–3600 |
+| `PA_DB_POOL_MAX_LIFETIME_S` | 1800 | 60–86400 |
+| `PA_DB_POOL_CHECK` | `on` | check each connection when it is lent (one empty round trip) |
+
+A value out of range stops the database connection, with a message naming the setting. `staging_check.py` reports the
+pool's settings. Each Streamlit process holds at most `max_size` connections per database, so plan the database's
+connection limit for the number of app processes × `max_size`.
+
+### Transaction and lock strategy
+
+- **No session-level advisory lock remains** (a static test refuses `pg_advisory_lock`, `pg_advisory_unlock`, and
+  `lock_session`/`unlock_session`).
+- **Every lock is `pg_advisory_xact_lock`, taken as the transaction's first statement,** and released by its COMMIT or
+  ROLLBACK, including on errors. A test records every lock statement the app sends while it starts up and works, and
+  checks each one runs inside a transaction.
+- **Schema steps** (`SqlStore.ensure_schema`, the task store's migration, the usage ledger):
+  - one transaction each;
+  - the version re-read inside the lock;
+  - `CREATE … IF NOT EXISTS`;
+  - an "already exists" collision rolled back and retried, at most 3 times (`db.already_exists`).
+
+  The shared store's step runs once per database per process.
+- **Server-side prepared statements are off** (`prepare_threshold=None`), on pooled and direct connections alike: a
+  transaction-mode pooler may run each transaction on a different server connection (tested: none are created).
+
+### PgBouncer compatibility
+
+- **Verified against a real local PgBouncer 1.26.1 in transaction mode on 2026-11-13** (§8). (Previously not verified:
+  Docker's engine wasn't running.)
+- **What is tested:** the boundaries a transaction-mode pooler depends on, on a direct connection:
+  - every lock inside a transaction;
+  - no prepared statements;
+  - no session state.
+- **`staging_check.py` still refuses a pooled endpoint.** The local PgBouncer results (§8) are strong evidence, but
+  Neon's pooler hasn't been tested with this code. Allowing it is a separate, approved step: a staging check through
+  Neon's pooled endpoint.
+
+### Measurements (`scripts/pool_benchmark.py`; local PostgreSQL 16.14 on this computer, fake model)
+
+The real hosted chat session for one signed-in person, with usage limits on:
+
+| Message | New connections, pool off | Pool on: new / lent | Time, off → on (local) |
+|---|---|---|---|
+| add a to-do | 13 | 0 / 13 | 0.515 → 0.061 s |
+| remember that … | 11 | 0 / 11 | 0.443 → 0.035 s |
+| save a note … | 12 | 0 / 12 | 0.489 → 0.041 s |
+| show my to-dos | 12 | 0 / 12 | 0.500 → 0.027 s |
+| a model message (fake model) | 19 | 0 / 19 | 0.820 → 0.054 s |
+| **5 messages plus session start** | **69** | **2 / 68 (97% reuse)** | |
+
+- **One operation:** getting a connection takes median **24.2 ms** opening a new one, against **0.33 ms** borrowed
+  (p95 39.2 → 0.47 ms). A `SELECT 1` takes the same in both (median 0.31–0.32 ms). 200 operations each way.
+- **Concurrency:** 8 sessions sent 32 messages at once on a pool of 3. No errors; 3 connections; 220 loans; waiting
+  for a connection averaged 1.6 ms (worst 37 ms, the first connection opening).
+- **Exhaustion:** with 2 of 2 connections held, a third request was refused after its 1 s timeout, with
+  "no free connection to postgresql://pa_test@127.0.0.1:55439/pa_test within 1 s". No password was shown and no extra
+  connection was opened.
+
+**Measured, not estimated:** the connection counts and the local timings above.
+
+**Estimated (no measurement against Neon was allowed):** from outside the region, where the G3.6 trial measured about
+1.45 s per new connection and 0.24 s per query, removing about 12–19 connection openings per message should remove
+roughly 17–28 s per message. The per-statement round trips remain. From a US host the remaining time should be small.
+**Not claimed until measured on staging.**
+
+### Limits
+
+- **Neon's own pooler and server** are untested with this code. The local PgBouncer and PostgreSQL 18.6 runs (§8)
+  passed.
+- **One pool per process.** Several Streamlit processes each have their own `max_size` connections.
+- **Still about 11–19 statement round trips per message** (now on reused connections). Batching them is a separate
+  optimisation.
+
+## 8. PostgreSQL 18 and a real PgBouncer (2026-11-13, local Docker)
+
+Run on this computer only, in disposable containers on an isolated network, then removed (containers, volumes,
+network). No Neon, no secrets file, no model call. A random throwaway password was used and never printed.
+
+| | |
+|---|---|
+| PostgreSQL | `postgres:18.6` (digest `sha256:e3d24f69…`), PostgreSQL 18.6, on `127.0.0.1:55418` |
+| PgBouncer | `edoburu/pgbouncer:v1.26.1-p0` (digest `sha256:488422e3…`), PgBouncer 1.26.1, on `127.0.0.1:56432` |
+| PgBouncer settings | `pool_mode = transaction`, `default_pool_size = 3` (so transactions really move between server connections), `max_prepared_statements = 0` (the strictest), `track_extra_parameters = IntervalStyle, search_path`, `server_reset_query` empty |
+
+**The pooler is real** (`tests/test_pgbouncer.py`):
+- `SHOW CONFIG` reports `pool_mode = transaction`.
+- One client connection's 60 statements ran on **3 different server processes**.
+- **Negative control:** the old session-lock pattern, through this pooler, reproduces the G3.6 Neon failure. The unlock
+  ran on another server process, returned `false`, and the lock stayed held.
+
+### Results: PostgreSQL 18.6, direct
+
+- **Every PostgreSQL suite:** `test_pg_pool`, `test_postgres`, `test_tenancy`, `test_usage_controls`,
+  `test_g36_postgres_app`, `test_staging_check`.
+- **4 runs: 200, 199 + 1 failure, then 200 and 200 after the fix below.**
+- **The failure was the test's counting:** with PgBouncer's idle server connections on the same server, a server-side count
+  included connections that weren't the test's. Server counts are now taken against a baseline from the test's start.
+  The app's own counters were right throughout.
+
+### Results: through PgBouncer in transaction mode
+
+- **The same suites, through the pooler: 4 runs: 199 + 1 failure, then 200, 200 and 200 after the fix below.** They
+  cover:
+  - the app's pool;
+  - transaction-scoped locks;
+  - concurrent first initialisation of every store;
+  - the G2 task engine with recovery;
+  - per-person usage limits;
+  - the hosted page's two-person flows;
+  - deletion and isolation.
+- **The first run had 1 failure,** again the measuring point. Behind a pooler, the app's connections are its *client*
+  connections at PgBouncer, which keeps its own server connections open by design. The test now counts PgBouncer's
+  `SHOW CLIENTS` when a pooler is configured: 2 while open, 0 after shutdown.
+- **`tests/test_pgbouncer.py`, 8 tests, 6 runs in a row after the fix below:**
+  - the transaction-mode proof and the negative control;
+  - 12 sessions initialising an empty schema at once, through the pooler, with **no advisory lock left held**;
+  - a transaction-scoped lock serialising through the pooler, and released by ROLLBACK;
+  - client connections staying within the pool's maximum (3) under 10 threads;
+  - a failed transaction rolled back;
+  - Alice and Bob kept apart;
+  - shutdown closing every client connection.
+- **Its first version had a flaky negative control** (an earlier unlock sometimes ran on the same server process). It
+  was fixed to use each attempt's first unlock.
+- **Prepared statements:** with `max_prepared_statements = 0`, every suite passed with psycopg's server-side prepared
+  statements off.
+
+### Connections (`scripts/pool_benchmark.py`, local)
+
+| Path | Pool off | Pool on | 8 sessions at once, pool of 3 | Exhaustion |
+|---|---|---|---|---|
+| PostgreSQL 18.6 direct | 69 new connections | 2 (68 loans) | 0 errors, 3 connections, 220 loans | refused after 1.0 s, no password shown |
+| Through PgBouncer | 69 | 2 (68 loans) | 0 errors, 3 connections, 220 loans | refused after 1.0 s |
+
+Timings were taken while other test runs shared the computer, so they aren't compared here. The counts are exact.
+
+### How to repeat
+
+1. Start the two containers with these settings.
+2. Run:
+
+```bash
+PA_TEST_DATABASE_URL=postgresql://pa_test:<pw>@127.0.0.1:55418/pa_test \
+PA_TEST_PGBOUNCER_URL=postgresql://pa_test:<pw>@127.0.0.1:56432/pa_test \
+PA_TEST_PGBOUNCER_ADMIN_URL=postgresql://pa_test:<pw>@127.0.0.1:56432/pgbouncer \
+python -m pytest tests/test_pgbouncer.py
+```
+
+3. For the whole suites through the pooler, point `PA_TEST_DATABASE_URL` at port 56432 and set
+   `PA_TEST_PGBOUNCER_ADMIN_URL`.
