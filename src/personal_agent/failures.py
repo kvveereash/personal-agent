@@ -3,6 +3,9 @@
 Nothing here retries, waits or switches models: every kind's policy is "not tried again". The message says what
 failed and, when it helps, how long to wait. classify() keeps no message text and no key: only the kind, the
 provider's name, the limit type and the wait, read from Groq's 429 text and headers (diagnostics.py).
+
+No message ever holds a provider's own error text, in either app (2026-11-13): only the app's own words, the
+provider's configured name, an HTTP status, a limit type, a wait, and (private app, unknown failures) the error's type.
 """
 
 from __future__ import annotations
@@ -229,11 +232,19 @@ def message(failure: ProviderFailure, provider: ProviderConfig, exc: BaseExcepti
                 f"{name}: the model's service had an error{code}, not retried. Try again shortly.")
     if kind is FailureKind.TOOL_CALL_REJECTED:  # both apps: never Groq's body (it holds the model's own reply)
         return TOOL_CALL_REJECTED_TEXT
-    if kind is FailureKind.BAD_REQUEST and hosted:
-        return "The model could not handle that request."
-    # BAD_REQUEST (private app) and UNKNOWN: a plain description; the caller redacts secrets and caps the length.
+    if kind is FailureKind.BAD_REQUEST:
+        if hosted:
+            return "The model could not handle that request."
+        code = f" (HTTP {failure.status})" if failure.status else ""
+        return f"{name}: the model could not handle that request{code}, not retried."
+    # UNKNOWN. Never the exception's own text in either app (2026-11-13 hardening): a provider's error text can hold
+    # its raw error body, the model's generated tool call and arguments, or request details. The private app may show
+    # the app's own words for its configuration (ConfigError) or a failure already put into words by message() itself
+    # (ProviderUnavailable, llm.single_request); otherwise only the error's type, as a hint for the owner.
     known = next((c for c in _chain(exc) if isinstance(c, ConfigError) or type(c).__name__ == "ProviderUnavailable"),
                  None)
     if known is not None and not hosted:
         return str(known)
-    return "Something went wrong while answering, so nothing was answered." if hosted else f"{type(exc).__name__}: {exc}"
+    if hosted:
+        return "Something went wrong while answering, so nothing was answered."
+    return f"{name}: something went wrong while answering ({type(exc).__name__}), so nothing was answered."

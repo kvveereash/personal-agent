@@ -98,7 +98,10 @@ def test_too_long_and_failed_requests_become_safe_error_replies(tmp_path, monkey
     assert down.kind == "error" and "Is Ollama running?" in down.text
     FakeAssistant.fail = RuntimeError(f"upstream said {FAKE_KEY}")
     leaked = s.reply("hello again")
-    assert leaked.kind == "error" and FAKE_KEY not in leaked.text and "[REDACTED]" in leaked.text
+    # 2026-11-13 hardening: the error's own text is never shown, so the key never reaches the reply at all
+    assert leaked.kind == "error" and "(RuntimeError), so nothing was answered." in leaked.text
+    for leak in (FAKE_KEY, "upstream said", "[REDACTED]", "Traceback", 'File "'):
+        assert leak not in leaked.text
     s.close()
 
 
@@ -352,8 +355,9 @@ def test_page_shows_errors_safely(page, monkeypatch):
     FakeAssistant.fail = RuntimeError(f"boom {FAKE_KEY}")
     send(at, "hello")
     errors = [e.value for e in at.error]
-    assert errors and "[REDACTED]" in errors[0]
-    assert not any(FAKE_KEY in t for t in texts(at))
+    # 2026-11-13 hardening: the page shows the app's words and the error's type, never the error's own text
+    assert errors and "(RuntimeError), so nothing was answered." in errors[0]
+    assert not any(FAKE_KEY in t or "boom" in t or "Traceback" in t for t in texts(at))
     FakeAssistant.fail = ConnectionError("refused")
     send(at, "again")
     assert any("Is Ollama running?" in e.value for e in at.error)

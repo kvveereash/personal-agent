@@ -98,7 +98,8 @@ def test_error_does_not_end_session():
 
     code, out = run(["one", "two", "exit"], flaky)
     assert code == 0
-    assert "error> RuntimeError: boom" in out
+    # the error's type, never its text (2026-11-13 hardening: an exception's text can hold a provider's raw body)
+    assert "error> " in out and "(RuntimeError), so nothing was answered." in out and "boom" not in out
     assert "agent> recovered" in out
 
 
@@ -151,8 +152,10 @@ def test_secrets_are_redacted_from_errors():
         raise RuntimeError(f"bad header Authorization: Bearer {FAKE_KEY}")
 
     _, out = run(["hello", "exit"], leaky, secrets=[FAKE_KEY])
-    assert FAKE_KEY not in out
-    assert "[REDACTED]" in out
+    # 2026-11-13: an error's own text is never shown, so the key never reaches the message at all (redaction stays
+    # in describe_error as a second guard)
+    assert FAKE_KEY not in out and "Bearer" not in out and "Authorization" not in out
+    assert "(RuntimeError), so nothing was answered." in out
 
 
 def test_long_errors_are_truncated():

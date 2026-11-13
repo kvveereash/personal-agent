@@ -246,7 +246,7 @@ def test_web_disabled_sends_research_requests_to_the_normal_path(tmp_path):
 def test_failed_research_reports_an_error_and_never_falls_back(tmp_path):
     RoutingAssistant.fail = True
     out, assistant, _, web = run(tmp_path, ["Research what Python is used for.", "exit"])
-    assert "error> RuntimeError: model failed" in out
+    assert "(RuntimeError), so nothing was answered." in out and "model failed" not in out  # the type, not its text
     assert assistant.asks == []  # not retried on the full agent
     assert [a.provider.name for a in RoutingAssistant.created] == ["ollama-local"]  # no other provider
     assert BackupStore(tmp_path / "memory_backup.db").count_turns() == 0  # a failure is not saved as history

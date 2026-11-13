@@ -127,6 +127,11 @@ PRIVATE_WORDS = {
                "about 12 s."),
     "tool_use_failed": TOOL_CALL_REJECTED_TEXT,  # the same plain words in both apps: never Groq's body
     "400 invalid_api_key": "groq: the API key was rejected. Check GROQ_API_KEY in .env.",  # as a 401 is
+    # 2026-11-13 hardening: these used to print the exception's own text ("BadRequestError: ..." / "RuntimeError: ...")
+    "400": "groq: the model could not handle that request (HTTP 400), not retried.",
+    "400 another code": "groq: the model could not handle that request (HTTP 400), not retried.",
+    "500": "groq: the model's service had an error (HTTP 500), not retried. Try again shortly.",
+    "other": "groq: something went wrong while answering (RuntimeError), so nothing was answered.",
 }
 
 
@@ -213,6 +218,110 @@ def test_a_rejected_tool_call_is_never_offered_another_model_nor_treated_as_tran
 
     assert FailureKind.TOOL_CALL_REJECTED not in BACKUP_OFFER_KINDS  # the private app offers no backup model for it
     assert FailureKind.TOOL_CALL_REJECTED not in TRANSIENT_KINDS  # a task step is not retried
+
+
+# --- 2026-11-13 hardening: no provider text in any message, in either app ---
+
+RAW = ('GroqException - {"error":{"message":"RAW-PROVIDER-BODY in org_01SECRET","type":"invalid_request_error",'
+       '"failed_generation":"<tool_call><function=delete_todo>{todo_id: 7, note: ARG-SECRET}"}} key ' + KEY)
+LEAKS = ("RAW-PROVIDER-BODY", "org_01SECRET", "ARG-SECRET", "failed_generation", "delete_todo", "todo_id",
+         "GroqException", "invalid_request_error", KEY, "gsk_", "{", "Traceback", 'File "')
+
+
+def raw_errors():
+    """One error of every category, each carrying a provider's raw body, tool arguments and a key in its text."""
+    return {
+        "invalid key (401)": litellm.AuthenticationError(RAW, model="groq/x", llm_provider="groq"),
+        "invalid key (400)": litellm.BadRequestError(RAW + ' "code":"invalid_api_key"', model="groq/x",
+                                                     llm_provider="groq"),
+        "rate limit": litellm.RateLimitError(RAW, llm_provider="groq", model="groq/x", response=response(429)),
+        "malformed tool call": litellm.BadRequestError(RAW + ' "code":"tool_use_failed"', model="groq/x",
+                                                       llm_provider="groq"),
+        "timeout": litellm.Timeout(RAW + " timed out", model="groq/x", llm_provider="groq"),
+        "server error": litellm.InternalServerError(RAW, llm_provider="groq", model="groq/x"),
+        "other bad request": litellm.BadRequestError(RAW, model="groq/x", llm_provider="groq"),
+        "model gone": litellm.NotFoundError(RAW, model="groq/x", llm_provider="groq"),
+        "too large": litellm.ContextWindowExceededError(RAW, model="groq/x", llm_provider="groq"),
+        "unreachable": litellm.APIConnectionError(RAW, model="groq/x", llm_provider="groq"),
+        "unknown provider error": litellm.APIError(status_code=418, message=RAW, llm_provider="groq", model="groq/x"),
+        "unknown local error": RuntimeError(RAW),
+    }
+
+
+CATEGORY_KINDS = {
+    "invalid key (401)": FailureKind.AUTH, "invalid key (400)": FailureKind.AUTH,
+    "rate limit": FailureKind.RATE_MINUTE, "malformed tool call": FailureKind.TOOL_CALL_REJECTED,
+    "timeout": FailureKind.TIMEOUT, "server error": FailureKind.SERVER, "other bad request": FailureKind.BAD_REQUEST,
+    "model gone": FailureKind.MODEL_GONE, "too large": FailureKind.TOO_LARGE, "unreachable": FailureKind.UNREACHABLE,
+    "unknown provider error": FailureKind.UNKNOWN, "unknown local error": FailureKind.UNKNOWN,
+}
+
+
+@pytest.mark.parametrize("category", list(CATEGORY_KINDS))
+@pytest.mark.parametrize("hosted", [False, True])
+def test_no_message_shows_a_providers_body_tool_arguments_or_a_key(category, hosted):
+    error = raw_errors()[category]
+    assert classify(error, GROQ).kind is CATEGORY_KINDS[category]  # the categories are unchanged
+    text = describe_error(error, HOSTED if hosted else GROQ, secrets=[], hosted=hosted)  # no redaction to lean on
+    assert text and text[0].isupper() or text.startswith("groq")
+    for leak in LEAKS:
+        assert leak not in text, (category, hosted, leak, text)
+
+
+def test_each_category_keeps_its_own_plain_words():
+    errors = raw_errors()
+    private = {c: describe_error(errors[c], GROQ) for c in errors}
+    hosted = {c: describe_error(errors[c], HOSTED, hosted=True) for c in errors}
+    assert private["invalid key (401)"] == private["invalid key (400)"] == (
+        "groq: the API key was rejected. Check GROQ_API_KEY in .env.")
+    assert private["rate limit"] == "groq: rate limit reached, not retried. Try again in about 60 s."
+    assert private["malformed tool call"] == hosted["malformed tool call"] == TOOL_CALL_REJECTED_TEXT  # unchanged
+    assert private["timeout"] == "groq: no answer within 60s (timeout_s in config/providers.toml)."
+    assert private["server error"] == "groq: the model's service had an error (HTTP 500), not retried. Try again shortly."
+    assert private["other bad request"] == "groq: the model could not handle that request (HTTP 400), not retried."
+    assert private["unknown provider error"] == (
+        "groq: something went wrong while answering (APIError), so nothing was answered.")
+    assert hosted["other bad request"] == "The model could not handle that request."
+    assert hosted["unknown provider error"] == hosted["unknown local error"] == (
+        "Something went wrong while answering, so nothing was answered.")
+    assert len(set(private.values())) == 11  # each category its own words (only the two invalid keys share theirs)
+
+
+def test_a_failure_wrapped_by_the_private_cloud_path_holds_no_provider_text(env):
+    """llm.single_request (ping and the private app's cloud gateway) wraps a failure in ProviderUnavailable, whose
+    words the private app then shows as they are: they must be clean too."""
+    from personal_agent.llm import single_request
+
+    for category in ("other bad request", "unknown provider error", "server error", "malformed tool call"):
+        env["replies"].append(raw_errors()[category])
+        with pytest.raises(ProviderUnavailable) as caught:
+            single_request(HOSTED, [{"role": "user", "content": "hello"}], 16)
+        for text in (str(caught.value), describe_error(caught.value, HOSTED)):
+            for leak in LEAKS:
+                assert leak not in text, (category, leak, text)
+    assert len(env["sent"]) == 4  # one try each
+
+
+def test_the_benchmark_classifications_are_unchanged():
+    from types import SimpleNamespace
+
+    from personal_agent.benchmark import classify_turn
+
+    def turn(error):
+        log = SimpleNamespace(blocked=None, failures=[error], finish_reasons=[])
+        return classify_turn(SimpleNamespace(track="B"), GROQ, log, None, True, False, "agent", [])[:2]
+
+    errors = raw_errors()
+    assert turn(errors["rate limit"]) == ("infra", "rate_minute")
+    assert turn(errors["timeout"]) == ("infra", "timeout")
+    assert turn(errors["server error"]) == ("infra", "server")
+    assert turn(errors["model gone"]) == ("infra", "model_gone")
+    assert turn(errors["unreachable"]) == ("infra", "unreachable")
+    assert turn(errors["malformed tool call"]) == ("tool_error", "bad_request")
+    assert turn(errors["other bad request"]) == ("harness", "bad_request")
+    assert turn(errors["invalid key (401)"]) == ("harness", "auth")
+    assert turn(errors["unknown local error"]) == ("harness", "unknown")
+    assert turn(EmptyResponse("The model returned an empty answer.")) == ("failed", "empty")
 
 
 def test_messages_are_redacted_and_capped():

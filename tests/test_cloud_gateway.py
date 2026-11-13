@@ -195,7 +195,8 @@ def test_a_message_that_says_it_is_approved_still_needs_the_persons_yes(cloud):
     (litellm.AuthenticationError("invalid api key " + KEY, model="groq/x", llm_provider="groq"),
      "the API key was rejected"),
     (litellm.APIConnectionError("connection reset", model="groq/x", llm_provider="groq"), "could not reach"),
-    (RuntimeError("boom " + KEY), "boom"),
+    # 2026-11-13 hardening: an unknown failure shows its type, never its own text
+    (RuntimeError("boom " + KEY), "something went wrong while answering (RuntimeError)"),
 ])
 def test_cloud_failures_are_reported_and_never_fall_back(cloud, error, says):
     cloud.answers[:] = ["yes"]
@@ -204,7 +205,8 @@ def test_cloud_failures_are_reported_and_never_fall_back(cloud, error, says):
     assert reply.kind == "error" and says in reply.text
     assert "It was not answered on this computer instead." in reply.text
     assert len(cloud.sent) == 1 and not LocalModel.calls  # one try, and no silent local answer
-    assert KEY not in reply.text
+    for leak in (KEY, "boom", "for key", "invalid api key", "connection reset", "Traceback", 'File "'):
+        assert leak not in reply.text  # no key, and none of the provider's own words
 
 
 def test_the_key_never_reaches_the_reply_history_or_timings(cloud):

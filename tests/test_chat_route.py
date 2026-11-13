@@ -254,7 +254,11 @@ def test_chat_route_failures_become_safe_errors(tmp_path, monkeypatch):
     assert "Is Ollama running?" in s.reply("hi").text
     RouteAssistant.fail = RuntimeError(f"bad {FAKE_KEY}")
     err = s.reply("hello")
-    assert err.kind == "error" and FAKE_KEY not in err.text and "[REDACTED]" in err.text
+    # 2026-11-13 hardening: the error's own text is never shown, so the key never reaches the message at all (and
+    # needs no redaction); only the app's words and the error's type
+    assert err.kind == "error" and "(RuntimeError), so nothing was answered." in err.text
+    for leak in (FAKE_KEY, "bad ", "[REDACTED]", "Traceback", 'File "'):
+        assert leak not in err.text
     s.close()
 
 
