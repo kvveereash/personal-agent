@@ -71,8 +71,9 @@ requests: exactly 60 are sent.
 |---|---|
 | Before sending | The **estimate** is reserved: the prompt's size (characters ÷ 3, as G0.3 counts) plus all of `max_tokens` (the person's output limit when a call sets none), priced. |
 | Success | Settled to the tokens the provider **reported**. If it reported none, the whole estimate stays counted. |
-| Refused before sending (G0.3) or by the provider (any 4xx, 429 included) | **Released.** It was never processed. |
+| Refused before sending (G0.3) or by the provider (a 4xx, 429 included) | **Released.** It was never processed. |
 | Failed or timed out after sending | The estimate **stays counted**: it may have been processed. |
+| Groq's 400 `tool_use_failed` | The estimate **stays counted** (`failed`). The model did generate a reply, a tool call Groq couldn't parse, and Groq's error carries it. Added 2026-11-13: the agent live check saw it on 2 of 7 turns (`docs/agent-live-check.md` §6). |
 | The process dies mid-call | The estimate stays counted. Its running-request slot expires after 15 minutes. |
 
 Days are UTC. Totals start again at midnight UTC.
@@ -173,7 +174,7 @@ The fairness rule holds exactly: 4 × 40,000 = 160,000. Tested in `test_usage_co
 (`usage_controls.cloudflare_prices`). A Cloudflare provider must have a neuron ceiling. Cloudflare isn't used by the
 hosted app today: it stays gateway-only in the private app, and nothing in G2.15 changed.
 
-## 7. Tests (`tests/test_usage_controls.py`: 62, plus 2 on PostgreSQL)
+## 7. Tests (`tests/test_usage_controls.py`: 65, plus 2 on PostgreSQL)
 
 **Fixed in G3.5:** with usage limits on, the hosted chat couldn't start (`DemoChatSession` used its model before
 defining it; these tests had attached the scope after building the session). A regression test now builds the
@@ -210,7 +211,8 @@ session with its scope and checks answers are capped at the person's output limi
   - a dead process's slot expires;
   - 8 people on 8 threads never pass 60 shared requests.
 - **Failed requests:**
-  - 429 and 400 are released (`refused`);
+  - 429 and 400 are released (`refused`), as is Groq's `invalid_api_key`;
+  - Groq's 400 `tool_use_failed` is kept (`failed`), whether its code is in the message or only in the body;
   - a G0.3 refusal is released (`budget`);
   - a timeout is kept (`timeout`);
   - a 500 is kept (`failed`);

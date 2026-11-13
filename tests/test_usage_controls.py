@@ -461,9 +461,30 @@ class Status(Exception):
         self.status_code = status_code
 
 
+class ToolUseFailed(Status):
+    """Groq's 400 as LiteLLM words it: the code in the message."""
+
+    def __init__(self):
+        Exception.__init__(self, 'GroqException - {"error":{"message":"Failed to call a function.",'
+                                 '"type":"invalid_request_error","code":"tool_use_failed"}}')
+        self.status_code = 400
+
+
+class GroqBody(Status):
+    """A 4xx whose message says nothing, with Groq's error code only in its body (as LiteLLM keeps it)."""
+
+    def __init__(self, status_code, code):
+        super().__init__(status_code)
+        self.body = {"error": {"message": "Failed to call a function.", "code": code}}
+
+
 @pytest.mark.parametrize("error,outcome,kept", [
     (Status(429), "refused", False),  # the provider refused it: never processed, released
     (Status(400), "refused", False),
+    # Groq's tool_use_failed: the model generated a tool call Groq couldn't parse, so it was processed (2026-11-13)
+    (ToolUseFailed(), "failed", True),
+    (GroqBody(400, "tool_use_failed"), "failed", True),
+    (GroqBody(400, "invalid_api_key"), "refused", False),  # a key Groq rejected: nothing generated
     (budget.BudgetExhausted(30.0), "budget", False),  # G0.3 refused it before sending
     (TimeoutError("timed out"), "timeout", True),  # sent: it may have been processed
     (Status(500), "failed", True),

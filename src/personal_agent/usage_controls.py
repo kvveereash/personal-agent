@@ -532,8 +532,18 @@ def _record(scope: UsageScope, provider: str, model: str, counted: Estimate, out
                                   max(0, int(counted.output_tokens)), round(max(0.0, counted.cost_usd), 8), outcome))
 
 
+def _generated(cur: BaseException) -> bool:
+    """A 4xx answer for a call the model had already generated text for: Groq's 400 tool_use_failed, whose error
+    carries the model's "failed_generation" (2 of 7 agent turns in the 2026-11-13 live check,
+    docs/agent-live-check.md). The same detection as the message the person reads (failures.provider_error_code)."""
+    from personal_agent.failures import TOOL_USE_FAILED, provider_error_code
+
+    return provider_error_code(cur) == TOOL_USE_FAILED
+
+
 def _not_processed(exc: BaseException) -> bool:
-    """The provider certainly did not process the call: our own refusal, or its 4xx answer (429 included)."""
+    """The provider certainly did not process the call: our own refusal, or its 4xx answer (429 included). Not a
+    tool_use_failed: the model generated that answer, so its estimate stays counted (as after a timeout)."""
     cur, seen = exc, set()
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
@@ -541,7 +551,7 @@ def _not_processed(exc: BaseException) -> bool:
             return True
         status = getattr(cur, "status_code", None)
         if isinstance(status, int) and 400 <= status < 500:
-            return True
+            return not _generated(cur)
         cur = cur.__cause__ or cur.__context__
     return False
 
@@ -553,6 +563,8 @@ def _outcome(exc: BaseException) -> str:
         name = type(cur).__name__
         if name in {"BudgetExhausted", "UsageRefused"}:
             return "budget"
+        if _generated(cur):
+            return "failed"  # processed, then refused: counted, unlike a refusal
         status = getattr(cur, "status_code", None)
         if name == "RateLimitError" or (isinstance(status, int) and 400 <= status < 500):
             return "refused"  # the provider refused it (429 included)
