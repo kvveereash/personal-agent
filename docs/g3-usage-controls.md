@@ -120,29 +120,60 @@ was not sent" instead of "Nothing was sent", as G0.3 does.
 | `PA_USAGE_CONTROLS` | `off` | `off` / `on`. **On needs database storage and sign-in**; otherwise the app stops. |
 | `PA_USAGE_PRICE_INPUT_PER_M`, `PA_USAGE_PRICE_OUTPUT_PER_M` | **required when on** | the hosted model's US dollars per million tokens. **There is no built-in Groq price**: the operator sets it from Groq's current pricing page. |
 | `PA_USAGE_USER_DAILY_REQUESTS` | 150 | 1–2,000 |
-| `PA_USAGE_USER_DAILY_INPUT_TOKENS` | 60,000 | 1–2,000,000 |
-| `PA_USAGE_USER_DAILY_OUTPUT_TOKENS` | 10,000 | 1–500,000 |
-| `PA_USAGE_USER_DAILY_COST_USD` | 0.10 | 0.0001–50 |
+| `PA_USAGE_USER_DAILY_INPUT_TOKENS` | 34,000 | 1–2,000,000 |
+| `PA_USAGE_USER_DAILY_OUTPUT_TOKENS` | 6,000 | 1–500,000, and at least `PA_USAGE_USER_MAX_OUTPUT_TOKENS` |
+| `PA_USAGE_USER_DAILY_COST_USD` | 0.06 | 0.0001–50, and at least one longest answer's cost |
 | `PA_USAGE_USER_MAX_CONCURRENT` | 1 | 1–4 |
 | `PA_USAGE_USER_MAX_OUTPUT_TOKENS` | 600 | 350–2,000. The planner asks for 350, and a call asking for more than this is refused. |
-| `PA_USAGE_PROVIDER_DAILY_REQUESTS` | 800 | 1–100,000 |
-| `PA_USAGE_PROVIDER_DAILY_TOKENS` | 400,000 | 1–50,000,000 |
+| `PA_USAGE_PROVIDER_DAILY_REQUESTS` | 800 | 1–1,000 (Groq's own daily requests) |
+| `PA_USAGE_PROVIDER_DAILY_TOKENS` | 160,000 | 1–200,000 (Groq's own daily tokens) |
 | `PA_USAGE_PROVIDER_MAX_CONCURRENT` | `PA_DEMO_MAX_CONCURRENT` (2) | 2–16 |
-| `PA_USAGE_DAILY_COST_USD` | 1.00 | 0.0001–500 |
+| `PA_USAGE_DAILY_COST_USD` | 0.25 | 0.0001–500 |
 | `PA_USAGE_USER_SHARE` | 0.25 | 0.01–0.5 |
 
 Rules for these settings:
 - A value out of range, not a number, or unfair (§2) **stops the app**. It never falls back to a default.
+- So do two inconsistent ones, each of which would refuse every full-length answer:
+  - a person's daily output below one answer's `PA_USAGE_USER_MAX_OUTPUT_TOKENS`;
+  - a person's daily cost below that answer's cost.
 - Every one of them is a secret name the page copies server-side only. None is shown on the page.
 
-The provider defaults sit below Groq's free-plan daily limits as we understand them; **confirm them against the
-account's real limits before turning this on.**
+### Why these defaults (changed 2026-11-13)
+
+Groq's own daily limits for `qwen/qwen3.8-27b`:
+- **1,000 requests and 200,000 tokens**, for the whole organisation;
+- from its rate-limits page, and confirmed by its `x-ratelimit-limit-requests` header on the 2026-11-13 live check.
+
+**The problem:** the shared token default was **400,000, twice Groq's limit**. Past 200,000 Groq would refuse with a 429. A person would get a provider error instead of the app's own clear "shared capacity is used up" message.
+
+**The defaults now follow from Groq's limits:**
+
+1. **Shared limits are 80% of Groq's:** 800 requests and 160,000 tokens.
+   - The rest leaves room for the account's other keys (local development, live checks) and for estimation.
+   - It's the same idea as the per-minute window, which uses 5,800 of Groq's 8,000.
+   - Settings above Groq's own limits now stop the app (`demo/config.GROQ_DAILY_REQUESTS` and `GROQ_DAILY_TOKENS`). **Raise those two constants with the Groq plan.**
+2. **One person gets at most a quarter:** 40,000 tokens.
+   - Split about 85/15, like real chat traffic: 34,000 input and 6,000 output.
+   - 6,000 output tokens is 10 full-length answers.
+   - 150 requests is under a quarter of 800.
+3. **A person's cost limit is a backstop:**
+   - At $0.80 / $4.00 per million, a full token allowance costs $0.0512, so the token limits run out first.
+   - $0.06 sits just above it, and within a quarter of the app's budget.
+4. **The app's spending budget is $0.25 a day:**
+   - It must be at least $0.06 ÷ 0.25 = $0.24.
+   - Four full allowances, which is all the shared tokens, cost about $0.20.
+
+The fairness rule holds exactly: 4 × 40,000 = 160,000. Tested in `test_usage_controls.py`:
+- the defaults against Groq's limits;
+- settings above them stopping the app;
+- four people filling the shared tokens and a fifth refused;
+- 800 shared requests, then a refusal.
 
 **Cloudflare** prices come from its neuron rates (`cloudflare_ledger.NEURONS_PER_M`) × $0.011 per 1,000 neurons
 (`usage_controls.cloudflare_prices`). A Cloudflare provider must have a neuron ceiling. Cloudflare isn't used by the
 hosted app today: it stays gateway-only in the private app, and nothing in G2.15 changed.
 
-## 7. Tests (`tests/test_usage_controls.py`: 52, plus 2 on PostgreSQL)
+## 7. Tests (`tests/test_usage_controls.py`: 62, plus 2 on PostgreSQL)
 
 **Fixed in G3.5:** with usage limits on, the hosted chat couldn't start (`DemoChatSession` used its model before
 defining it; these tests had attached the scope after building the session). A regression test now builds the

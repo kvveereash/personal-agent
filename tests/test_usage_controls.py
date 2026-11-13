@@ -147,6 +147,98 @@ def test_unsafe_hosted_settings_stop_the_app(extra, error):
                     "PA_USAGE_PRICE_OUTPUT_PER_M": "0.6", **extra})
 
 
+# --- the hosted defaults against Groq's own daily limits (2026-11-13: the shared tokens were 400,000, Groq's 200,000) ---
+
+GROQ_PRICE = {"PA_USAGE_CONTROLS": "on", "PA_USAGE_PRICE_INPUT_PER_M": "0.80", "PA_USAGE_PRICE_OUTPUT_PER_M": "4.00"}
+
+
+def hosted_policy(**extra):
+    return load_usage({**GROQ_PRICE, **{f"PA_USAGE_{k}": str(v) for k, v in extra.items()}}, max_concurrent=2)
+
+
+def test_the_default_shared_limits_sit_inside_groqs_own_daily_limits():
+    from personal_agent.demo.config import GROQ_DAILY_REQUESTS, GROQ_DAILY_TOKENS
+
+    shared = hosted_policy().providers["groq"]
+    assert (GROQ_DAILY_REQUESTS, GROQ_DAILY_TOKENS) == (1_000, 200_000)  # Groq's limits for qwen/qwen3.8-27b
+    assert (shared.daily_requests, shared.daily_tokens) == (800, 160_000)  # 80%: room for other keys and estimates
+    assert shared.daily_requests < GROQ_DAILY_REQUESTS and shared.daily_tokens < GROQ_DAILY_TOKENS
+
+
+@pytest.mark.parametrize("extra,error", [
+    (dict(PROVIDER_DAILY_TOKENS=400_000), "from 1 to 200000"),  # the old default: twice Groq's daily tokens
+    (dict(PROVIDER_DAILY_TOKENS=200_001), "from 1 to 200000"),
+    (dict(PROVIDER_DAILY_REQUESTS=1_001), "from 1 to 1000"),
+])
+def test_shared_limits_above_groqs_own_daily_limits_stop_the_app(extra, error):
+    with pytest.raises(DemoConfigError, match=error):
+        hosted_policy(**extra)
+
+
+def test_shared_limits_up_to_groqs_own_are_accepted():
+    shared = hosted_policy(PROVIDER_DAILY_TOKENS=200_000, PROVIDER_DAILY_REQUESTS=1_000).providers["groq"]
+    assert (shared.daily_requests, shared.daily_tokens) == (1_000, 200_000)
+
+
+def test_the_default_limits_are_fair_and_consistent():
+    pol = hosted_policy()
+    user, shared, price = pol.user, pol.providers["groq"], pol.prices[("groq", "qwen/qwen3.8-27b")]
+    assert (user.daily_requests, user.daily_input_tokens, user.daily_output_tokens, user.daily_cost_usd) == (
+        150, 34_000, 6_000, 0.06)
+    assert pol.daily_cost_usd == 0.25 and pol.user_share == 0.25
+    # fairness: one person holds at most a quarter of each shared allowance, so at least 4 people always fit
+    assert user.daily_input_tokens + user.daily_output_tokens <= pol.user_share * shared.daily_tokens
+    assert user.daily_requests <= pol.user_share * shared.daily_requests
+    assert user.daily_cost_usd <= pol.user_share * pol.daily_cost_usd
+    # consistent: a person's tokens run out before their cost limit, which is a backstop
+    full_allowance = price.cost(user.daily_input_tokens, user.daily_output_tokens)
+    assert full_allowance == pytest.approx(0.0512) and full_allowance < user.daily_cost_usd
+    # and four full allowances (the shared tokens, used the same way) fit the app's spending budget
+    assert 4 * full_allowance < pol.daily_cost_usd
+    # one longest answer always fits a fresh person's output and cost allowance
+    assert user.max_output_tokens <= user.daily_output_tokens
+    assert price.cost(0, user.max_output_tokens) <= user.daily_cost_usd
+
+
+@pytest.mark.parametrize("extra,error", [
+    (dict(USER_DAILY_OUTPUT_TOKENS=500), "below one answer"),  # under USER_MAX_OUTPUT_TOKENS (600)
+    (dict(USER_DAILY_COST_USD=0.001), "below the cost of one longest answer"),  # 600 x $4/M = $0.0024
+])
+def test_limits_that_would_refuse_every_full_answer_stop_the_app(extra, error):
+    with pytest.raises(DemoConfigError, match=error):
+        hosted_policy(**extra)
+
+
+def test_four_people_at_their_full_allowance_fill_the_shared_tokens_and_a_fifth_is_refused(ledger):
+    pol = hosted_policy()
+    price = pol.prices[("groq", "qwen/qwen3.8-27b")]
+    full = Estimate(34_000, 6_000, price.cost(34_000, 6_000), 0.0)
+    for person in PEOPLE[:4]:
+        ledger.admit(person.id, "groq", pol, full)
+    shared = ledger.provider_today("groq")
+    assert shared.input_tokens + shared.output_tokens == 160_000  # exactly full, never past it
+    with pytest.raises(UsageRefused) as refused:  # the fifth person, with an allowance of their own untouched
+        ledger.admit(PEOPLE[4].id, "groq", pol, Estimate(100, 10, price.cost(100, 10), 0.0))
+    assert refused.value.code == CAPACITY and refused.value.what == "tokens"
+    with pytest.raises(UsageRefused) as own:  # one of the four: their own limit first
+        ledger.admit(PEOPLE[0].id, "groq", pol, Estimate(100, 10, price.cost(100, 10), 0.0))
+    assert own.value.code == QUOTA and own.value.what == "input tokens"
+    assert ledger.provider_today("groq").input_tokens + ledger.provider_today("groq").output_tokens == 160_000
+    assert ledger.today(PEOPLE[4].id).requests == 0  # a refusal counts nothing
+
+
+def test_the_default_shared_requests_hold_when_people_use_their_whole_allowance(ledger):
+    pol = hosted_policy()
+    nothing = Estimate(0, 0, 0.0, 0.0)
+    for n in range(800):  # 5 people at their 150 requests, then 50 more: the shared 800
+        ledger.admit(PEOPLE[n // 150].id, "groq", pol, nothing)
+    with pytest.raises(UsageRefused) as refused:
+        ledger.admit(PEOPLE[6].id, "groq", pol, nothing)
+    assert refused.value.code == CAPACITY and refused.value.what == "requests"
+    assert ledger.provider_today("groq").requests == 800  # below Groq's own 1,000
+    assert max(ledger.today(p.id).requests for p in PEOPLE[:6]) == 150
+
+
 # --- cost and token estimates ---
 
 def test_cost_is_estimated_from_the_price_per_million_tokens():

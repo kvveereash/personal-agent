@@ -87,11 +87,14 @@ class UsageRefused(Exception):
 
 @dataclass(frozen=True)
 class UserLimits:
-    """One person's allowance per UTC day (and at any moment)."""
+    """One person's allowance per UTC day (and at any moment). The defaults fit the hosted app's shared defaults
+    (demo/config.py): input plus output is a quarter of its 160,000 shared tokens, split about 85/15 like real chat
+    traffic, and the daily cost sits just above what those tokens can cost at Groq's price ($0.051), so the token
+    limits run out first and the cost limit is a backstop (docs/g3-usage-controls.md §6)."""
     daily_requests: int = 150  # model calls (one agent turn is usually two)
-    daily_input_tokens: int = 60_000
-    daily_output_tokens: int = 10_000
-    daily_cost_usd: float = 0.10
+    daily_input_tokens: int = 34_000
+    daily_output_tokens: int = 6_000
+    daily_cost_usd: float = 0.06
     max_concurrent: int = 1  # messages being answered at once (several tabs count together)
     max_output_tokens: int = 600  # the longest answer one call may ask for (max_tokens)
 

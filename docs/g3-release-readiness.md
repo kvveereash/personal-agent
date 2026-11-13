@@ -57,8 +57,8 @@ synthetic accounts. Production readiness can't be claimed without the real-servi
 | Streamlit Community Cloud | $0 | $0 (or a paid host if uptime matters) |
 | Google OAuth | $0 | $0 |
 | PostgreSQL | Neon Free: $0 | Neon Launch: about 50 CU-h × $0.106 + 1 GB × $0.35 ≈ **$6/month** (pay as you go; depends on activity). Or Supabase Pro: $25/month. |
-| Groq model calls | Free plan: $0 within its limits | **Capped by our own limits:** at most `PA_USAGE_DAILY_COST_USD` a day (default $1, so at most about $30/month), and per person `PA_USAGE_USER_DAILY_COST_USD` (default $0.10). The real price must be set from Groq's pricing page. |
-| **Total** | **$0** | **about $6–55/month**, bounded by the configured spending cap |
+| Groq model calls | Free plan: $0 within its limits | **Capped by our own limits:** at most `PA_USAGE_DAILY_COST_USD` a day (default $0.25, so at most about $7.50/month), and per person `PA_USAGE_USER_DAILY_COST_USD` (default $0.06). The shared daily tokens (160,000) sit inside Groq's own 200,000 (`docs/g3-usage-controls.md` §6). The real price must be set from Groq's pricing page. |
+| **Total** | **$0** | **about $6–33/month**, bounded by the configured spending cap |
 
 ## 5. Remaining blockers before production
 

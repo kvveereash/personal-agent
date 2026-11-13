@@ -251,7 +251,7 @@ def test_each_person_has_their_own_usage_counters(page, env, db, database_mode, 
     assert all(r[0] == ALICE.id for r in rows(db, "SELECT tenant_id FROM pa_usage"))
     for at in (alice, bob):  # never the shared totals, another person's numbers or a secret
         page_text = " ".join(texts(at))
-        assert "800" not in page_text and "400,000" not in page_text and "gsk_" not in page_text
+        assert "800" not in page_text and "160,000" not in page_text and "gsk_" not in page_text
 
 
 def test_a_person_at_their_limit_is_refused_and_another_is_not(page, env, db, database_mode, usage_on, monkeypatch):

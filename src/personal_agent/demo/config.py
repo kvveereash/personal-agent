@@ -192,13 +192,23 @@ def load_storage(root: Path, env: Mapping[str, str] | None = None) -> StorageCon
 
 USAGE_ENV = "PA_USAGE_CONTROLS"  # "off" (default) or "on"
 USAGE_PREFIX = "PA_USAGE_"
+# Groq's own daily limits for the hosted model (qwen/qwen3.8-27b) for the whole organisation: its rate-limits page,
+# and the x-ratelimit-limit-requests header on the 2026-11-13 live check. The shared limits may never be set above
+# them (Groq would refuse with a 429 before the app's own, clearer refusal). Raise these with the Groq plan.
+GROQ_DAILY_REQUESTS = 1_000
+GROQ_DAILY_TOKENS = 200_000
+# The shared defaults: 80% of Groq's limits, leaving room for the account's other keys (local development, checks)
+# and for estimates. The same idea as the per-minute window (5,800 of Groq's 8,000).
+PROVIDER_DAILY_REQUESTS_DEFAULT = 800
+PROVIDER_DAILY_TOKENS_DEFAULT = 160_000
+DAILY_COST_USD_DEFAULT = 0.25  # at least the person's $0.06 / user_share 0.25; four full allowances cost ~$0.20
 # Ranges a setting must fall in (a typo must not lift a limit). max_output_tokens starts at 350: the planner's calls
 # ask for 350 tokens, and a call asking for more than the person's limit is refused.
 _USAGE_RANGES = {
     "USER_DAILY_REQUESTS": (int, 1, 2_000), "USER_DAILY_INPUT_TOKENS": (int, 1, 2_000_000),
     "USER_DAILY_OUTPUT_TOKENS": (int, 1, 500_000), "USER_DAILY_COST_USD": (float, 0.0001, 50.0),
     "USER_MAX_CONCURRENT": (int, 1, 4), "USER_MAX_OUTPUT_TOKENS": (int, 350, 2_000),
-    "PROVIDER_DAILY_REQUESTS": (int, 1, 100_000), "PROVIDER_DAILY_TOKENS": (int, 1, 50_000_000),
+    "PROVIDER_DAILY_REQUESTS": (int, 1, GROQ_DAILY_REQUESTS), "PROVIDER_DAILY_TOKENS": (int, 1, GROQ_DAILY_TOKENS),
     "PROVIDER_MAX_CONCURRENT": (int, 2, 16), "DAILY_COST_USD": (float, 0.0001, 500.0),
     "USER_SHARE": (float, 0.01, 0.5),
     "PRICE_INPUT_PER_M": (float, 0.0, 100.0), "PRICE_OUTPUT_PER_M": (float, 0.0, 100.0),
@@ -247,13 +257,28 @@ def load_usage(env: Mapping[str, str] | None = None, max_concurrent: int | None 
             max_concurrent=values.get("USER_MAX_CONCURRENT", user_defaults.max_concurrent),
             max_output_tokens=values.get("USER_MAX_OUTPUT_TOKENS", user_defaults.max_output_tokens))
         shared = ProviderLimits(
-            daily_requests=values.get("PROVIDER_DAILY_REQUESTS", 800),
-            daily_tokens=values.get("PROVIDER_DAILY_TOKENS", 400_000),
+            daily_requests=values.get("PROVIDER_DAILY_REQUESTS", PROVIDER_DAILY_REQUESTS_DEFAULT),
+            daily_tokens=values.get("PROVIDER_DAILY_TOKENS", PROVIDER_DAILY_TOKENS_DEFAULT),
             max_concurrent=values.get("PROVIDER_MAX_CONCURRENT", max_concurrent or DemoLimits().max_concurrent))
-        return UsagePolicy(user=user, providers={provider: shared},
-                           prices={(provider, model): Price(values["PRICE_INPUT_PER_M"],
-                                                            values["PRICE_OUTPUT_PER_M"])},
-                           daily_cost_usd=values.get("DAILY_COST_USD", 1.0),
-                           user_share=values.get("USER_SHARE", 0.25))
+        price = Price(values["PRICE_INPUT_PER_M"], values["PRICE_OUTPUT_PER_M"])
+        policy = UsagePolicy(user=user, providers={provider: shared}, prices={(provider, model): price},
+                             daily_cost_usd=values.get("DAILY_COST_USD", DAILY_COST_USD_DEFAULT),
+                             user_share=values.get("USER_SHARE", 0.25))
     except UsageConfigError as exc:
         raise DemoConfigError(f"usage limits: {exc}") from None
+    _check_consistent(user, price)
+    return policy
+
+
+def _check_consistent(user, price) -> None:
+    """Limits that would refuse every full-length answer are a mistake, not a policy: stop the app (fail closed).
+    A person's daily output must hold at least one longest answer, and their daily cost at least that answer's cost."""
+    if user.daily_output_tokens < user.max_output_tokens:
+        raise DemoConfigError(f"usage limits: {USAGE_PREFIX}USER_DAILY_OUTPUT_TOKENS ({user.daily_output_tokens}) "
+                              f"is below one answer's {USAGE_PREFIX}USER_MAX_OUTPUT_TOKENS "
+                              f"({user.max_output_tokens}), so every full-length answer would be refused")
+    longest = price.cost(0, user.max_output_tokens)
+    if user.daily_cost_usd < longest:
+        raise DemoConfigError(f"usage limits: {USAGE_PREFIX}USER_DAILY_COST_USD (${user.daily_cost_usd:g}) is "
+                              f"below the cost of one longest answer (${longest:.4f}), so every full-length answer "
+                              "would be refused")
