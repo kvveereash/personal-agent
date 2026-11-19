@@ -15,6 +15,7 @@ dev = ["pytest>=8"]
 ui = ["streamlit==1.66.1"]  # optional local web UI: python -m personal_agent ui
 postgres = ["psycopg[binary]>=3.2,<4", "psycopg-pool>=3.2,<4"]  # optional (G3.2c): the shared multi-user store on PostgreSQL
 auth = ["streamlit[auth]==1.66.1"]  # optional (G3.6): sign-in through Streamlit's OIDC (Authlib), for the multi-user hosted app
+api = ["fastapi==0.165.0", "uvicorn==0.54.0", "Authlib==1.9.5", "itsdangerous==2.2.0", "cryptography==50.0.2"]  # optional (W2, W3 sign-in): the FastAPI backend for the React client (docs/react-fastapi-architecture.md)
 
 [build-system]
 requires = ["setuptools>=77"]  # 77 is the first version that reads license = "MIT" (PEP 639)
