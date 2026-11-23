@@ -4,6 +4,10 @@ Date 2026-11-19. Repository state audited: branch `hosted-parity` at `4442ffe` (
 **Design only.** No code, database, credential or deployment change was made. Companion:
 `docs/react-fastapi-migration-roadmap.md`.
 
+**Implementation status (2026-11-20):** W2 (read-only API), W3 (Google sign-in) and W4 (streamed chat) are built and
+committed (`b04ff4f`). W5 (tasks, §3.11), W6 (account, §3.12) and W7 (the React client, §3.2) are built and tested,
+not yet committed. §3.3 shows the routes as built where they differ from this design.
+
 Decisions taken by the owner: a **FastAPI** backend, a **React + TypeScript** frontend, a **gradual** migration, and
 the Streamlit staging app stays in service until the new app replaces it. (This supersedes the G3 roadmap line
 "no React/Next.js replacement".)
@@ -100,7 +104,7 @@ Dependency: `streamlit==1.66.1` (with `Authlib`/`joserfc` for `st.login`), insta
 
 | Control | Where | Scope today |
 |---|---|---|
-| Per-person and app daily requests/cost, running-request slots | `usage_controls.UsageLedger` (tables `pa_usage_totals`, `pa_usage_active`) | **shared** (database) |
+| Per-person and app daily requests/cost, running-request slots | `usage_controls.UsageLedger` (tables `pa_usage_totals`, `pa_usage_running`; W8e: replaces `pa_usage_active`) | **shared** (database) |
 | Daily message budget for the app | `demo/limits.DailyLedger` (`usage.json` in the app folder) | per instance (file) |
 | Concurrent conversations | `demo/limits.Concurrency` | per process (in memory) |
 | Session message quota | `demo/limits.SessionQuota` | per browser session (resets on reload) |
@@ -145,13 +149,13 @@ API tests and React tests, and stay in place while Streamlit runs.
 | Chat message | `ui/page.py` + `ui/worker.py` | `DemoChatSession.reply` | `pa_turns`, `pa_facts`, `pa_todos`, `pa_notes`, usage tables | `POST /api/chat/messages` (SSE stream) | `ChatScreen`, `Composer`, `MessageList` | `test_chat*`, `test_demo`, `test_hosted_*` |
 | Confirmation (delete, etc.) | approval card in `ui/page.py` | session `confirm` callback | the action's own | `POST /api/chat/confirmations/{id}` | `ConfirmationCard` | `test_ui`, `test_todo_commands` |
 | Chat list / earlier chats | sidebar in `ui/page.py` | `demo.session.earlier_chats(turns)` | read `pa_turns` | `GET /api/chats`, `GET /api/chats/{session_id}` | `ChatList` | `test_g35_app` |
-| Clear history | Account view | `TenantStore.clear_history` | delete `pa_turns` | `DELETE /api/history` | `AccountScreen` | `test_g35_app` |
+| Clear history | Account view | `TenantStore.clear_history` | delete `pa_turns` | `DELETE /api/account/chats` (W6) | `AccountScreen` | `test_g35_app`, `test_api_w6` |
 | To-dos | via chat | `todo_commands`, `TenantTodos` | `pa_todos` | `GET /api/todos` (read-only list) | `TodoPanel` | `test_todos`, `test_todo_commands` |
 | Notes | via chat | `note_commands`, `TenantNotes` | `pa_notes` | `GET /api/notes`, `GET /api/notes/{name}` | `NotesPanel` | `test_notes`, `test_note_commands` |
 | Memory | `ui/account.render_memory` | `TenantStore.list_facts/search_facts/forget_fact` | `pa_facts` | `GET /api/memory?q=`, `DELETE /api/memory/{id}` | `MemoryScreen` | `test_memory*`, `test_g35_app` |
-| Tasks | `ui/tasks.py` | `TaskService` | `tasks`, `task_steps`, `task_events` | `GET/POST /api/tasks`, `GET /api/tasks/{id}`, `POST /api/tasks/{id}/approve|reject|cancel`, `POST /api/tasks/{id}/steps/{step}/confirm` | `TasksScreen`, `TaskPanel` | `test_task_*`, `test_g2_end_to_end` |
+| Tasks | `ui/tasks.py` | `TaskService` | `tasks`, `task_steps`, `task_events` | built in W5: see §3.11 | `TasksScreen`, `TaskPanel` | `test_task_*`, `test_g2_end_to_end`, `test_api_w5` |
 | Usage | `ui/account.render_usage` | `UsageLedger.today`, `UsagePolicy` | `pa_usage_totals` | `GET /api/usage` | `UsageScreen` | `test_usage_controls` |
-| Account, export, delete | `ui/account.render_account` | `export_tenant`, `SqlStore.delete_account`, `UsageLedger.forget_user` | all tenant rows | `GET /api/account`, `GET /api/account/export`, `DELETE /api/account` (typed confirmation) | `AccountScreen` | `test_g35_app`, `test_storage_integration` |
+| Account, export, delete | `ui/account.render_account` | `export_tenant`, `SqlStore.delete_account`, `UsageLedger.forget_user` | all tenant rows | built in W6: see §3.12 | `AccountScreen` | `test_g35_app`, `test_storage_integration`, `test_api_w6` |
 | Settings | Account view | `get_settings` / `update_settings` (`tenancy.validate_settings`) | `pa_settings` | `GET/PATCH /api/settings` | `SettingsForm` | `test_tenancy` |
 | Help / about | chat command | `DemoChatSession.help_text`, `about.py` | none | `GET /api/help` | `HelpPanel` | `test_about` |
 | Health | badge | `worker.check_health`, `pg_pool.stats` | none | `GET /healthz` (no data) | status badge | `test_doctor` |
@@ -195,14 +199,40 @@ meaning.
 Start from the existing Astryx prototype (`ui-astryx/`, React 19 + TypeScript + Vite), replacing its simulated store
 with API calls.
 
+**As built (W7):** `web/` holds the client. It uses the prototype's toolchain, lockfile and neutral theme, and pages
+scaffolded from Astryx templates (`shell-side-nav`, `ai-chat`, `login-sso`, `settings`) or adapted from the
+prototype. `ui-astryx/` is left as it was, for reference.
+
 ```
-web/                      # renamed from ui-astryx when it becomes the real client
-  src/api/                # typed client: fetch wrappers, SSE reader, error envelope
-  src/auth/               # AuthProvider (GET /api/me), SignInPage
-  src/screens/            # Chat, Tasks, Memory, Usage, Account, Help
-  src/components/         # MessageList, Composer, ConfirmationCard, TaskPanel, SourceCard, ChatList
-  src/state/              # server state with TanStack Query; no tenant id anywhere in the client
+web/
+  src/api/        client.ts (fetch, CSRF header, error envelope, no retries), sse.ts (SSE parser), types.ts
+  src/auth.tsx    GET /api/me; any 401 shows the sign-in page; sign-in is a visit to /auth/login
+  src/router.tsx  a small path router (no dependency)
+  src/chat/       ChatProvider: the open chat, shared by every page
+  src/tasks/      TaskPanel (preview, steps, decisions, verification), labels
+  src/pages/      Login, Chat (and saved chats), Tasks, Memory, Notes, To-dos, Usage, Account
+  src/shell/      the side navigation (a drawer on phones)
+  src/test/       Vitest setup, a fake backend, the app renderer
+  dev/fake_api.py DEV ONLY: the real API on 127.0.0.1 with a fake Google and a fake model
 ```
+
+**Design rules kept:**
+- **No business logic in the client.** Which buttons a task shows comes from its `actions` and `needs`; refusals
+  and limits are shown in the backend's words.
+- **No retries.** One click sends one request. A chat stream that breaks is never sent again: the client waits for
+  `GET /api/chat` to hand over the finished reply, which is W4's own recovery path.
+- **No identity in the client.** No tenant id, owner or user id is held or sent, and nothing is kept in
+  `localStorage`, `sessionStorage` or a readable cookie.
+- **Writes carry the CSRF header.** `X-PA-CSRF: 1` goes with every write; the browser adds the Origin.
+
+**Dependencies:**
+- **No new runtime dependency.** TanStack Query and react-router were planned but not needed: there is a small
+  fetch hook and a small router.
+- **Development only:** Vitest, Testing Library and jsdom.
+
+**Serving:** in development, Vite forwards `/api`, `/auth` and `/healthz` to FastAPI with the Host header kept. So
+the page and the API share one origin, `PA_API_PUBLIC_URL=http://localhost:5173`. In production FastAPI will serve
+the built `web/dist` from the same origin; that is W9, not done yet.
 
 ### 3.3 API routes
 
@@ -212,22 +242,16 @@ session; `/api/me` answers 401 when signed out.
 | Method and path | Request | Response |
 |---|---|---|
 | `GET /api/me` | | `{display_name, email, signed_in_at, expires_at}` (no tenant id) |
-| `POST /api/chat/messages` | `{chat_id, text}` | `text/event-stream`: `progress{stage}`, `delta{text}`, `confirm{id, question}`, `done{kind, text, chips, sources, facts}`, `error{code, message}` |
-| `POST /api/chat/confirmations/{id}` | `{yes: bool}` | `204`; the waiting stream continues |
-| `GET /api/chats` / `GET /api/chats/{chat_id}` | | saved chats (titles, then messages) |
-| `DELETE /api/history` | | `{deleted: n}` |
+| `POST /api/chat/messages` (W4, as built) | `{text}` | `text/event-stream`: `start{chat_id}`, `status{stage, model}`, `delta{text}` / `replace{text}`, `confirm{question}`, `done{kind, text, route, model, seconds, notes, sources, facts}` (authoritative) |
+| `POST /api/chat/confirm` (W4) | `{answer: bool}` | `204`; the waiting stream continues; `409 nothing_to_confirm` |
+| `GET /api/chat`, `POST /api/chat/new`, `GET /api/chat/history` (W4) | | the chat's state (and a reply finished after a disconnect) / a fresh chat / saved chats. W8d: served by any worker from the shared run; adds `interrupted`; `messages_left`/`messages_limit` are `null` with shared limits (D1) |
 | `GET /api/todos` | `?include_done=` | list |
 | `GET /api/notes`, `GET /api/notes/{name}` | | list, content |
 | `GET /api/memory` | `?q=` | facts |
 | `DELETE /api/memory/{id}` | | the forgotten fact |
-| `GET /api/tasks`, `POST /api/tasks` | `{text, client_token}` | tasks / the new task with its preview and fingerprint |
-| `GET /api/tasks/{id}` | | `TaskView` (steps, preview, approvals) |
-| `POST /api/tasks/{id}/approve` | `{fingerprint}` | response |
-| `POST /api/tasks/{id}/reject`, `/cancel` | | task |
-| `POST /api/tasks/{id}/steps/{step_id}/confirm` | `{yes}` | result |
+| `/api/tasks/...` (W5, as built) | see §3.11 | list, create, detail, preview, approve, reject, execute, status, cancel, results, step confirm / retry / give-up, delete |
 | `GET /api/usage` | | today's numbers and limits |
-| `GET /api/account`, `GET /api/account/export` | | details / zip download |
-| `DELETE /api/account` | `{confirm: "delete my account"}` | `204`, then signed out |
+| `/api/account/...` (W6, as built) | see §3.12 | profile and storage summary, export, sessions, logout, delete chat history, delete account |
 | `GET/PATCH /api/settings` | validated changes | settings |
 
 Writes to to-dos, notes and memory go through the chat (code routes and the agent), exactly as today; the API adds no
@@ -259,7 +283,7 @@ sequenceDiagram
   rules are enforced exactly as today. Cookie key from a new secret (`PA_SESSION_SECRET`), not Streamlit's.
 - **CSRF:** `SameSite=Lax` plus a required `X-Requested-With`/custom header on every state-changing request, and
   `Origin` checked against the app origin.
-- **Sign-out:** clears the cookie and drops that tenant's cached sessions (the equivalent of `bind_session`).
+- **Sign-out:** clears the cookie and drops that tenant's cached sessions (the equivalent of `bind_session`). As built in W6, it also ends the session in this process, so a copy of the cookie stops working (§3.12).
 - **Allowlist** (G3.7 S3) slots in after `identify`.
 
 ### 3.5 Tenant identity preservation
@@ -319,6 +343,155 @@ sequenceDiagram
   tenant, not per browser tab.
 - Per-IP and per-tenant request rate limits on the API (a small middleware) in addition to the model limits.
 
+### 3.11 Tasks (W5, as built)
+
+`src/personal_agent/api/tasks.py`, tests in `tests/test_api_w5.py`.
+
+**Same engine, no second one.** Every rule stays the G2 engine's, reached through the `TaskService` the Streamlit
+Tasks view uses:
+- decomposition (code templates);
+- the permission preview and the plan fingerprint (`task_permissions`);
+- approval by the person only (`person_ui`), and the approval's 15-minute expiry;
+- the executor and its retry policy, the write-ahead intent and recovery (`task_recovery`);
+- read-after-write verification (`task_verification`);
+- each task's own limits (`HOSTED_LIMITS`) and the five-open-tasks limit;
+- the store's state transitions.
+
+The API only says who is asking and turns the engine's answers and refusals into HTTP.
+
+**Where a task runs.**
+- **Store:** each person's tasks are in their tenant store (`SqlStore(...).tasks()`, owner = tenant id). A
+  `TaskHub` keeps one `TaskService` per person in the process.
+- **Session:** creating and running use the person's **own W4 chat session** (`services_for(session)`,
+  `conditions_for(session)`), exactly as the hosted page does. So every model call a task makes passes the same
+  admission as a chat message: the session quota, the app-wide concurrency slot, the person's usage limits (recorded
+  with cost), the daily budget and the G0.3 per-minute token budget.
+- **One run at a time per person**, on the service's own thread. While it runs, that chat session is kept: it isn't
+  evicted, and `POST /api/chat/new` answers 409.
+- **Recovery on open:** opening a person's service decides any step a previous process left running (applied, not
+  applied or unknown, from their stores), before anything can run.
+
+**Contracts.**
+- Every route needs a signed-in session (401 otherwise), and every write route passes the CSRF and Origin check.
+- Errors use the W2 envelope `{"error": {"code", "message"}}`.
+- Request bodies forbid extra fields (422), so no tenant id, owner, source or limits can be sent.
+- Another person's task or step answers 404, the same as one that doesn't exist.
+
+| Method and path | Request | Success | Refusals (code) |
+|---|---|---|---|
+| `GET /api/tasks` | | `{tasks: [TaskSummary], open, max_open}` (newest first) | |
+| `POST /api/tasks` | `{request: 1-2000 chars, client_token: [A-Za-z0-9_-]{8,64}}` | `201 TaskDetail`. The same token again returns the same task. | 422 `not_a_task`, `refused` (e.g. needs the web), `invalid_request`; 409 `too_many_open`; 503 `chat_unavailable` |
+| `GET /api/tasks/{id}` | | `TaskDetail` | 404 |
+| `GET /api/tasks/{id}/preview` | | `Preview` | 404 |
+| `POST /api/tasks/{id}/approve` | `{fingerprint: 64 hex}` | `TaskDetail` (`ready`, `approval_expires_at`) | 409 `plan_changed`, `not_allowed_now` |
+| `POST /api/tasks/{id}/reject` | | `TaskDetail` (`cancelled`, outcome `rejected`) | 409 `not_allowed_now` |
+| `POST /api/tasks/{id}/execute` | | `202 Status` (the run started, or resumed from `waiting`) | 409 `not_approved`, `approval_expired`, `plan_changed`, `already_running`, `finished` |
+| `GET /api/tasks/{id}/status` | | `Status` (poll this). W8e: `running` is true while any worker runs the task (its lease is live) | 404 |
+| `POST /api/tasks/{id}/cancel` | | `TaskDetail`. A running step finishes first; nothing else starts. | 409 when finished |
+| `GET /api/tasks/{id}/results` | | `Results` | 404 |
+| `POST /api/tasks/{id}/steps/{step}/confirm` | `{answer: bool}` | `TaskDetail` | 409 when that step isn't asking; 404 |
+| `POST /api/tasks/{id}/steps/{step}/retry` | | `TaskDetail` (the step is `ready`; then execute) | 409 unless it was cut off with an unknown outcome; 409 `budget_exhausted` |
+| `POST /api/tasks/{id}/steps/{step}/give-up` | | `TaskDetail` | 409 |
+| `DELETE /api/tasks/{id}` | | `204` (to-dos and notes stay) | 409 while open |
+
+**Shapes.**
+- `TaskSummary`: `id`, `objective`, `status`, `outcome_code`, `template`, `created_at`, `updated_at`, `finished_at`,
+  `verification`, `approval_expires_at` (only while `ready`), `tokens_used`, `token_ceiling`.
+- `TaskDetail`:
+  - `task`: a `TaskSummary`;
+  - `running`;
+  - `actions`: what the person can do now, from `approve`, `reject`, `execute`, `cancel` and `delete`;
+  - `steps`: each with `id`, `ref_id`, `position`, `description`, `purpose`, `capability`, `status`, `confirm`,
+    `confirmation`, `attempts`, `max_attempts`, `effect`, `error_class`, `error_code`, `depends_on`, `started_at`,
+    `finished_at`, and `needs`, which is `null`, `"confirmation"` or `"decision"`;
+  - `approvals`: codes only;
+  - `resume_plan`.
+- `Preview`:
+  - every step, with what it reads and writes, whether it uses the web, what leaves the server, its confirmation and
+    its side effects;
+  - `fingerprint`, `needs_task_approval`, `asks_separately`;
+  - `text`: the same preview the Streamlit page shows, as Markdown.
+- `Status`: `status`, `outcome_code`, `running`, `finished`, step counts, `waiting_for`, `needs_decision`, tokens and
+  attempts used against their limits, `approval_expires_at`, `verification`, `actions`. `running` is read before the
+  store, so `running: false` means everything in the same response is the run's final state.
+- `Results`:
+  - `report`: Markdown, as on the page;
+  - `verification` with its `checks` (`name`, `passed`, `detail`);
+  - for each step, its `output`, using a fixed list of keys: `plan`, `by`, `tasks`, `items`, `summary`, `sources`,
+    `saved`, `changed`, `already`, `title`, `refused`, `reconciled`.
+- **Never returned:** step arguments, the write-ahead intent, idempotency keys, a tool's raw reply, the client token,
+  the tenant id, or a provider's own text. A tool exception shows only its class name (for example `RuntimeError`).
+
+**Differences from the W1 design.**
+- The preview is a `GET`: it only reads the stored plan.
+- Running is an explicit `POST /execute` followed by polling `/status`, instead of a stream. A task runs for seconds
+  to minutes, and a poll can't be lost on a disconnect.
+- The step answer field is `answer`, as in W4's chat confirm.
+- Added routes: `/status`, `/results`, step `retry` and `give-up` (the page's "Run it again" and "Leave it"), and
+  `DELETE` (the page's "Delete this task's record").
+
+**Behaviours worth knowing.**
+- **Retries:** the task engine retries a *transient* provider failure (503, timeout) once more, on the same model,
+  within the step's attempts. This is the existing G2 policy on the hosted page, not new. It never retries a failure
+  that may have changed something, and it never uses another model. After a 429, the G0.3 budget refuses the retry
+  before it is sent.
+- **Deadline:** a hosted task's deadline is 10 minutes from its **creation** (`HOSTED_LIMITS`), and an approval lasts
+  15 minutes. A plan left unapproved, or approved and not run, for more than 10 minutes therefore stops with
+  `budget_exhausted` when run, before any step starts. This is the engine's existing rule; the client should offer to
+  plan the request again.
+- **Code-only plans:** "plan my day" is planned by code (no model call) only when every task has a duration the
+  planner reads ("for 1 hour", "for 30 minutes"). Otherwise the plan step makes one model call. "Research ... and save
+  it in my notes" needs web research, which the API's session doesn't have, so it is refused with `refused`.
+
+### 3.12 Account (W6, as built)
+
+`src/personal_agent/api/account.py`, tests in `tests/test_api_w6.py`.
+
+**Same logic as the hosted Account view** (`demo/app.py`):
+- the counts it shows;
+- `export_tenant` for "Download my data";
+- `clear_history` for "Delete my chat history";
+- `SqlStore.delete_account` for "Delete my account": every row of the person, their tasks included, in **one
+  transaction**;
+- then the usage ledger's `forget_user`, and removal of the person's content-free log folder.
+
+Every read and deletion goes through the person's own `SqlStore(connector, tenant)`, so nothing can reach another
+person's rows. No route takes a tenant id; bodies forbid extra fields.
+
+| Method and path | Request | Success | Refusals (code) |
+|---|---|---|---|
+| `GET /api/account` | | `{display_name, email, signed_in_at, expires_at, model, provider, where, data_location, memory_facts, history_messages, storage}`. `storage`: `memory_facts`, `history_messages`, `todos_open`, `todos_done`, `notes`, `tasks`, `tasks_open` (each `null` if it can't be read). | 401; 503 `data_unavailable` |
+| `GET /api/account/export` | | `200 application/zip`, `Content-Disposition: attachment; filename="personal-agent-my-data.zip"`, `Cache-Control: no-store`. Holds `README.txt`, `todos.json`, `notes/*.md`, `memory.json`, `history.json`, `settings.json`, `usage.json` (today). | 401; 503 `export_failed`, `data_unavailable` |
+| `GET /api/account/sessions` | | `{current: {signed_in_at, expires_at, provider, ends_on_sign_out}, others_listed: false, others_can_be_ended: false, note}` | 401 |
+| `POST /api/account/logout` | | `204`, cookies cleared; this session ended. Always succeeds, signed in or not. | 403 without the CSRF header and Origin |
+| `DELETE /api/account/chats` | `{confirm: "DELETE"}` | `{deleted_messages: n}`. Facts, notes, to-dos, tasks and usage stay. The reply kept for a disconnected client is dropped too. | 401; 422 `confirmation_required`; 409 `busy` (a reply is being written); 503 `delete_failed` |
+| `DELETE /api/account` | `{confirm: "DELETE"}` | `204`: everything under the account deleted, the session ended, cookies cleared | 401; 422 `confirmation_required`; 409 `busy` (a reply is being written or a task runs); 503 `delete_failed` (nothing was deleted), `data_unavailable` |
+
+`confirm` must be exactly `DELETE`, the word typed on the hosted page.
+
+**Sessions: what the server can and can't do.** Sign-ins aren't stored on the server. Each one is an encrypted
+cookie in its own browser, with a random session id (W3). So:
+- **The current session** is ended by `POST /api/account/logout`, by W3's `POST /auth/logout`, and by
+  `DELETE /api/account`:
+  - its id goes on a list of ended sessions until it would have expired, so a copy of that cookie is refused (401);
+  - the cookie is cleared in the browser;
+  - the person's open chat and task service in this process are closed, unless one is working; that work finishes
+    and is saved.
+- **Other devices' sign-ins** can't be listed or ended. `GET /api/account/sessions` says so instead of pretending.
+- **The list of ended sessions is in memory:** it covers one process and is forgotten on restart. After a restart, a
+  cookie copied before sign-out works again until its own expiry (at most the 12-hour cap). W8 moves the list into
+  the database.
+
+**Deletion details.**
+- Deletion is refused (409) while the person's reply is being written or a task runs, so nothing is half-saved.
+- If the deletion transaction fails, nothing is deleted (503). The test forces a failure at the last table and checks
+  every row is still there, on SQLite and PostgreSQL.
+- `forget_user` runs after the transaction, as on the hosted page. If it fails, the totals (numbers under a hashed id)
+  age out on their own.
+- **Deleting again** with the same cookie gives 401 (the session ended). Signing in again starts a new, empty account
+  under the same tenant id, as on the hosted page.
+- **Logs:** only that an action happened, with the request id, or the type of an error. Never who, and never content.
+
 ---
 
 ## 4. Dependencies (new)
@@ -359,8 +532,13 @@ All versions pinned in `constraints.txt` / `package-lock.json`, as today.
 | No allowlist: any Google account could sign in once the consent screen leaves Testing mode | High for production | G3.7 S3 before inviting anyone |
 | New attack surface: a public API (CSRF, CORS, session fixation, rate abuse) | Medium | same-origin, SameSite cookie, CSRF header + Origin check, rate limits, security headers |
 | Session theft (cookie) | Medium | HttpOnly, Secure, short max age, rotation on sign-in |
+| The neutral theme loads its font (Figtree) from an external font service, so a visitor's browser contacts that service | Low | self-host the font files with the build before the preview deployment (W9) |
+| The API's Content-Security-Policy (`default-src 'none'`) is for JSON; the built pages need their own policy when FastAPI serves them | Medium | W9: a page CSP allowing only the app's own scripts and styles |
+| ~~Ended sessions remembered in memory only~~: fixed in W8b (the shared database; every worker; survives restarts) | — | see `docs/w8-shared-infrastructure-plan.md` §10 |
 | Long-running SSE + thread per reply could exhaust workers | Medium | bounded executor, per-tenant one-at-a-time, the existing concurrency slots |
 | Per-instance limits if scaled out | Medium | single worker until G3.7 I1 lands |
+| Task recovery assumes one process per tenant: opening a person's task service decides any step left `running` as interrupted, so a second process (another API worker, or the Streamlit app on the same database) running that person's task at the same moment would have its step judged early | Medium | single API worker, and don't run the Streamlit app and the API on the same database at once until W8 adds a lease or heartbeat on running steps |
+| Background task threads stop with the process | Low | by design: recovery decides the cut-off step on the next start, from the person's own stores; an unknown outcome waits for the person |
 | Preview environment pointed at the wrong database | Medium | separate Neon branch, `staging_check`-style startup check that refuses the main branch's host |
 | Groq "Preview" model | Medium (product) | G3.7 M1 |
 | Staging app privacy not verified | Low (Google sign-in still gates data) | G3.7 S1 |
