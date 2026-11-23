@@ -170,7 +170,9 @@ class SqlStore(TenantStore):
             raise TenantError("tasks need a database: use sqlite_connector or postgres_connector, or pass tasks_path")
         self.ensure_schema()  # before the TaskStore: one process sets the schema up, under a lock (PostgreSQL)
         with _TASK_STORE_OPEN:  # TaskStore migrates on open; its version re-check makes this safe across processes
-            self._tasks = TaskStore(owner=tenant.id, database=database)
+            from personal_agent.shared_state import WORKER_ID  # W8c: tasks on a shared database run under leases
+
+            self._tasks = TaskStore(owner=tenant.id, database=database, runner=WORKER_ID)
 
     # --- plumbing ---
 

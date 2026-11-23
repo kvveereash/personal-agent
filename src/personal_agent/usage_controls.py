@@ -43,7 +43,13 @@ from personal_agent import db
 from personal_agent.budget import DEFAULT_OUTPUT_ALLOWANCE, estimate_tokens
 
 LOCK = "personal_agent:usage"  # every usage write runs under this one lock (short transactions)
-STALE_SLOT_S = 15 * 60  # a running-request slot older than this was left by a process that died: it is dropped
+# W8e: the process answering a message renews its running-request slot every SLOT_RENEW_S; a slot not renewed for
+# STALE_SLOT_S was left by a process that stopped (killed, crashed, redeployed) and is dropped, so that person's next
+# message is taken within about two minutes instead of the 15 an unrenewed slot used to need. The slots live in
+# pa_usage_running (renewed_at DOUBLE PRECISION): G3.4's pa_usage_active kept its time as REAL, which PostgreSQL stores
+# as a 4-byte float, rounding a timestamp by about a minute either way. pa_usage_active stays as it was, unused.
+STALE_SLOT_S = 120
+SLOT_RENEW_S = 30
 # Cloudflare Workers AI bills neurons; the price per 1,000 neurons above the free allocation. Check the current pricing
 # page before relying on it (the neuron rates themselves are in cloudflare_ledger.NEURONS_PER_M).
 CLOUDFLARE_USD_PER_1000_NEURONS = 0.011
@@ -233,6 +239,10 @@ SCHEMA = (
     # Messages being answered right now: one row each, with the person and the provider.
     "CREATE TABLE IF NOT EXISTS pa_usage_active (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT NOT NULL, "
     "started REAL NOT NULL)",
+    # W8e: messages being answered right now, one row each, renewed by the process answering it (its last renewal in
+    # full precision); replaces pa_usage_active, which is no longer written
+    "CREATE TABLE IF NOT EXISTS pa_usage_running (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT NOT NULL, "
+    "renewed_at DOUBLE PRECISION NOT NULL)",
 )
 COLUMNS = ("requests", "input_tokens", "output_tokens", "cost_usd", "neurons")
 
@@ -255,14 +265,40 @@ class Ticket:
     reserved: Estimate
 
 
+PRECISE_TOTALS = (("cost_usd_dp", "cost_usd"), ("neurons_dp", "neurons"))
+
+
+def _add_precise_totals(conn: db.Connection) -> None:
+    """W8: full-precision copies of pa_usage_totals' cost_usd and neurons. Those are REAL, which PostgreSQL stores as a
+    4-byte float (about 7 significant digits), so a day's running cost drifted by a share of each small call. Additive
+    and safe: two nullable DOUBLE PRECISION columns are added (nothing rewritten, no row changed; on PostgreSQL a
+    metadata-only change). A row's copy starts from its old value the first time this code adds to it (COALESCE), and
+    the old columns are still written, so code from before this change reads what it always did. Readers here use the
+    copy when it is set. Idempotent; runs under the schema lock."""
+    if conn.dialect == "sqlite":
+        have = {r[1] for r in conn.execute("PRAGMA table_info(pa_usage_totals)").fetchall()}
+        for column, _old in PRECISE_TOTALS:
+            if column not in have:
+                conn.execute(f"ALTER TABLE pa_usage_totals ADD COLUMN {column} DOUBLE PRECISION")
+        return
+    for column, _old in PRECISE_TOTALS:
+        conn.execute(f"ALTER TABLE pa_usage_totals ADD COLUMN IF NOT EXISTS {column} DOUBLE PRECISION")
+
+
 class UsageLedger:
     """The usage totals and running requests of everybody, in a database every process shares (the hosted app's
     database: PostgreSQL, or a SQLite file on one machine). Any database failure refuses (UNVERIFIED): fail closed."""
 
-    def __init__(self, database: db.Database, clock: Callable[[], float] = time.time):
-        self.database, self.clock = database, clock
+    def __init__(self, database: db.Database, clock: Callable[[], float] | None = None):
+        # W8a: no clock given, the time (and so the UTC day and the stale-slot cut-off) is the database's own on
+        # PostgreSQL, so every worker and host agrees; SQLite (one machine) uses this process's clock
+        self.database, self._clock = database, clock
         self._ready = False
         self._ready_lock = threading.Lock()
+        self.stale_s, self.renew_s = STALE_SLOT_S, SLOT_RENEW_S
+        self._held: set[str] = set()  # this process's running-request slots, renewed by _heartbeat
+        self._held_lock = threading.Lock()
+        self._beat: threading.Thread | None = None
 
     # plumbing
 
@@ -297,6 +333,7 @@ class UsageLedger:
                         try:
                             for statement in SCHEMA:
                                 conn.execute(statement)
+                            _add_precise_totals(conn)
                             conn.commit()
                         except BaseException:
                             conn.rollback()
@@ -308,13 +345,30 @@ class UsageLedger:
                     raise UsageRefused(UNVERIFIED) from exc
             self._ready = True
 
+    def clock(self) -> float:
+        """Now, by the injected clock, else by the database's (a short read)."""
+        if self._clock is not None:
+            return self._clock()
+        with closing(self.database.connect()) as conn:
+            return self._now(conn)
+
+    def _now(self, conn: db.Connection) -> float:
+        if self._clock is not None:
+            return self._clock()
+        from personal_agent.shared_state import database_now
+        return database_now(conn)
+
+    def _day(self, conn: db.Connection) -> str:
+        return datetime.datetime.fromtimestamp(self._now(conn), datetime.timezone.utc).date().isoformat()
+
     def day(self) -> str:
         return datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).date().isoformat()
 
     @staticmethod
     def _totals(conn: db.Connection, day: str, scope: str, key: str) -> Totals:
-        row = conn.execute("SELECT requests, input_tokens, output_tokens, cost_usd, neurons FROM pa_usage_totals "
-                           "WHERE day = ? AND scope = ? AND key = ?", (day, scope, key)).fetchone()
+        row = conn.execute("SELECT requests, input_tokens, output_tokens, COALESCE(cost_usd_dp, cost_usd), "
+                           "COALESCE(neurons_dp, neurons) FROM pa_usage_totals WHERE day = ? AND scope = ? AND key = ?",
+                           (day, scope, key)).fetchone()
         return Totals(*row) if row else Totals()
 
     @staticmethod
@@ -324,14 +378,18 @@ class UsageLedger:
                      (day, scope, key))
         conn.execute("UPDATE pa_usage_totals SET requests = MAX(requests + ?, 0), "
                      "input_tokens = MAX(input_tokens + ?, 0), output_tokens = MAX(output_tokens + ?, 0), "
-                     "cost_usd = MAX(cost_usd + ?, 0), neurons = MAX(neurons + ?, 0) "
+                     "cost_usd = MAX(cost_usd + ?, 0), neurons = MAX(neurons + ?, 0), "
+                     "cost_usd_dp = MAX(COALESCE(cost_usd_dp, cost_usd) + ?, 0), "
+                     "neurons_dp = MAX(COALESCE(neurons_dp, neurons) + ?, 0) "
                      "WHERE day = ? AND scope = ? AND key = ?" if conn.dialect == "sqlite" else
                      "UPDATE pa_usage_totals SET requests = GREATEST(requests + ?, 0), "
                      "input_tokens = GREATEST(input_tokens + ?, 0), output_tokens = GREATEST(output_tokens + ?, 0), "
-                     "cost_usd = GREATEST(cost_usd + ?, 0), neurons = GREATEST(neurons + ?, 0) "
+                     "cost_usd = GREATEST(cost_usd + ?, 0), neurons = GREATEST(neurons + ?, 0), "
+                     "cost_usd_dp = GREATEST(COALESCE(cost_usd_dp, cost_usd) + ?, 0), "
+                     "neurons_dp = GREATEST(COALESCE(neurons_dp, neurons) + ?, 0) "
                      "WHERE day = ? AND scope = ? AND key = ?",
                      (sign * requests, sign * est.input_tokens, sign * est.output_tokens, sign * est.cost_usd,
-                      sign * est.neurons, day, scope, key))
+                      sign * est.neurons, sign * est.cost_usd, sign * est.neurons, day, scope, key))
 
     # running requests (per message)
 
@@ -341,37 +399,61 @@ class UsageLedger:
         if limits is None:
             raise UsageRefused(MODEL_UNAVAILABLE, f"no shared limits are set for {provider}")
         slot = uuid.uuid4().hex
-        now = self.clock()
         with self._tx() as conn:
-            conn.execute("DELETE FROM pa_usage_active WHERE started < ?", (now - STALE_SLOT_S,))
-            mine = conn.execute("SELECT COUNT(*) FROM pa_usage_active WHERE user_id = ?", (user_id,)).fetchone()[0]
+            now = self._now(conn)
+            conn.execute("DELETE FROM pa_usage_running WHERE renewed_at < ?", (now - self.stale_s,))
+            mine = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE user_id = ?", (user_id,)).fetchone()[0]
             if mine >= policy.user.max_concurrent:
                 raise UsageRefused(SHARE_BUSY, "a request" if policy.user.max_concurrent == 1
                                    else f"{policy.user.max_concurrent} requests")
-            theirs = conn.execute("SELECT COUNT(*) FROM pa_usage_active WHERE provider = ?", (provider,)).fetchone()[0]
+            theirs = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE provider = ?", (provider,)).fetchone()[0]
             if theirs >= limits.max_concurrent:
                 raise UsageRefused(PROVIDER_BUSY)
-            conn.execute("INSERT INTO pa_usage_active (id, user_id, provider, started) VALUES (?, ?, ?, ?)",
+            conn.execute("INSERT INTO pa_usage_running (id, user_id, provider, renewed_at) VALUES (?, ?, ?, ?)",
                          (slot, user_id, provider, now))
+        with self._held_lock:
+            self._held.add(slot)
+            if self._beat is None:
+                self._beat = threading.Thread(target=self._heartbeat, name="pa-usage-slots", daemon=True)
+                self._beat.start()
         return slot
 
     def release_slot(self, slot: str) -> None:
+        with self._held_lock:
+            self._held.discard(slot)  # no longer renewed, even if the delete below fails (it then lapses)
         with self._tx() as conn:
-            conn.execute("DELETE FROM pa_usage_active WHERE id = ?", (slot,))
+            conn.execute("DELETE FROM pa_usage_running WHERE id = ?", (slot,))
+
+    def _heartbeat(self) -> None:
+        """While this process holds slots: renew them every renew_s. Ends when none are held. A renewal that fails
+        is not retried early: the slot then lapses after stale_s (it frees, it never blocks for long)."""
+        stop = threading.Event()
+        while not stop.wait(self.renew_s):
+            with self._held_lock:
+                held = list(self._held)
+                if not held:
+                    self._beat = None
+                    return
+            try:
+                with self._tx() as conn:
+                    now = self._now(conn)
+                    for slot in held:
+                        conn.execute("UPDATE pa_usage_running SET renewed_at = ? WHERE id = ?", (now, slot))
+            except Exception:
+                pass
 
     # calls
 
     def check_open(self, user_id: str, provider: str, policy: UsagePolicy) -> None:
         """Before a message starts: refuse at once when a limit is already used up, so no tool runs and nothing is
         sent for a message that can't be answered. The calls are still checked one by one."""
-        day = self.day()
         with self._tx() as conn:
-            self._check(conn, day, user_id, provider, policy, Estimate(0, 0, 0.0, 0.0), requests=1)
+            self._check(conn, self._day(conn), user_id, provider, policy, Estimate(0, 0, 0.0, 0.0), requests=1)
 
     def admit(self, user_id: str, provider: str, policy: UsagePolicy, est: Estimate) -> Ticket:
         """Check every limit for this call and reserve its estimate, in one locked transaction; or UsageRefused."""
-        day = self.day()
         with self._tx() as conn:
+            day = self._day(conn)
             self._check(conn, day, user_id, provider, policy, est, requests=1)
             for scope, key in (("user", user_id), ("provider", provider), ("app", "app")):
                 self._add(conn, day, scope, key, 1, est)
@@ -426,22 +508,23 @@ class UsageLedger:
     def today(self, user_id: str) -> Totals:
         """This person's totals today (for their usage view)."""
         with self._tx() as conn:
-            return self._totals(conn, self.day(), "user", user_id)
+            return self._totals(conn, self._day(conn), "user", user_id)
 
     def provider_today(self, provider: str) -> Totals:
         """Everybody's totals today for one provider (an operator's view; no person in it)."""
         with self._tx() as conn:
-            return self._totals(conn, self.day(), "provider", provider)
+            return self._totals(conn, self._day(conn), "provider", provider)
 
     def forget_user(self, user_id: str) -> None:
         """Account deletion: this person's totals and running requests. The shared totals keep their numbers."""
         with self._tx() as conn:
             conn.execute("DELETE FROM pa_usage_totals WHERE scope = 'user' AND key = ?", (user_id,))
-            conn.execute("DELETE FROM pa_usage_active WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM pa_usage_active WHERE user_id = ?", (user_id,))  # rows from before W8e
+            conn.execute("DELETE FROM pa_usage_running WHERE user_id = ?", (user_id,))
 
     def prune(self, keep_days: int = 35) -> None:
-        cutoff = (datetime.date.fromisoformat(self.day()) - datetime.timedelta(days=keep_days)).isoformat()
         with self._tx() as conn:
+            cutoff = (datetime.date.fromisoformat(self._day(conn)) - datetime.timedelta(days=keep_days)).isoformat()
             conn.execute("DELETE FROM pa_usage_totals WHERE day < ?", (cutoff,))
 
 
@@ -498,7 +581,7 @@ def enter(scope: UsageScope) -> Callable[[], None]:
 
     def close() -> None:
         _message.reset(token)
-        _quietly(lambda: scope.ledger.release_slot(slot))  # a stale slot is dropped after STALE_SLOT_S anyway
+        _quietly(lambda: scope.ledger.release_slot(slot))  # not released: it lapses after STALE_SLOT_S unrenewed
     return close
 
 

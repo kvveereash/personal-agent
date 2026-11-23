@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 
 from personal_agent.api import session
 from personal_agent.api.config import ApiConfig
-from personal_agent.api.errors import ApiError
+from personal_agent.api.errors import ApiError, envelope
 from personal_agent.auth import AuthError, identify
 
 log = logging.getLogger("personal_agent.api")
@@ -76,9 +76,16 @@ async def callback(request: Request):
         return _refused(exc.code, cfg)
     if not cfg.allows(claims):
         return _refused("not_allowed", cfg)
+    try:  # W8e: issued on the shared database's clock (the one an account deletion's cut-off is taken on)
+        issued = request.app.state.revocations.now()
+    except session.RevocationUnavailable:
+        log.warning("sign-in failed: the session store can't be read")
+        response = RedirectResponse("/?signin=failed", status_code=303)
+        session.clear_cookies(response, secure=cfg.oidc.secure)
+        return response
     remaining = int((user.expires_at - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
     response = RedirectResponse("/", status_code=303)
-    session.set_cookie(response, session.seal(claims, cfg.oidc.session_secret), secure=cfg.oidc.secure,
+    session.set_cookie(response, session.seal(claims, cfg.oidc.session_secret, issued), secure=cfg.oidc.secure,
                        max_age_s=max(remaining, 1))
     return response
 
@@ -94,5 +101,12 @@ async def logout(request: Request):
     cfg: ApiConfig = request.app.state.config
     request.session.clear()
     response = Response(status_code=204)
-    session.clear_cookies(response, secure=cfg.oidc.secure)
+    # W6/W8b: the session is ended in the shared database too (a copy of its cookie stops working on every worker),
+    # as at /api/account/logout. Not recorded: the cookie is still cleared, and the reply says so (503).
+    if not session.end_session(request, response, secret=cfg.oidc.session_secret,
+                               max_age_s=cfg.auth.max_session_s, secure=cfg.oidc.secure,
+                               revocations=request.app.state.revocations):
+        refused = envelope(503, "signout_not_recorded", session.NOT_RECORDED, request)
+        session.clear_cookies(refused, secure=cfg.oidc.secure)
+        return refused
     return response

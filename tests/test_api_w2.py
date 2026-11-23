@@ -289,13 +289,24 @@ def write_routes(app) -> list:
     return sorted((path, sorted(m)) for path, m in all_routes(app.routes) if m & {"POST", "PUT", "PATCH", "DELETE"})
 
 
+CHAT_WRITES = [("/api/chat/confirm", ["POST"]), ("/api/chat/messages", ["POST"]), ("/api/chat/new", ["POST"])]
+TASK_WRITES = [("/api/tasks", ["POST"]), ("/api/tasks/{task_id}", ["DELETE"]),
+               ("/api/tasks/{task_id}/approve", ["POST"]), ("/api/tasks/{task_id}/cancel", ["POST"]),
+               ("/api/tasks/{task_id}/execute", ["POST"]), ("/api/tasks/{task_id}/reject", ["POST"]),
+               ("/api/tasks/{task_id}/steps/{step_id}/confirm", ["POST"]),
+               ("/api/tasks/{task_id}/steps/{step_id}/give-up", ["POST"]),
+               ("/api/tasks/{task_id}/steps/{step_id}/retry", ["POST"])]
+ACCOUNT_WRITES = [("/api/account", ["DELETE"]), ("/api/account/chats", ["DELETE"]),
+                  ("/api/account/logout", ["POST"])]
+
+
 def test_the_w2_data_routes_only_read(world):
-    """W2 added reads only. The only routes that write are W4's chat routes (and W3's sign-out when sign-in is on)."""
+    """W2 added reads only. The only routes that write are W4's chat, W5's task and W6's account routes (and W3's
+    sign-out when sign-in is on)."""
     app = create_app(world[0])
     served = dict(all_routes(app.routes))
     assert {"/healthz", "/api/me", "/api/todos", "/api/notes/{name}", "/api/account"} <= set(served)  # not vacuous
-    assert write_routes(app) == [("/api/chat/confirm", ["POST"]), ("/api/chat/messages", ["POST"]),
-                                 ("/api/chat/new", ["POST"])]
+    assert write_routes(app) == sorted(CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES)
 
 
 # --- configuration ---

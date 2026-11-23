@@ -181,7 +181,12 @@ class DemoChatSession(ChatSession):
         if self.quota.left <= 0:
             self._decide("reason", "refused_session_quota")
             return Reply("command", SESSION_USED.format(limit=self.quota.limit))
-        if not self.concurrency.acquire():
+        try:
+            acquired = self.concurrency.acquire()
+        except LimitUnavailable:  # W8a: the shared slots are in the database; unreadable means refused
+            self._decide("reason", "refused_limit_unverified")
+            return Reply("error", UNVERIFIED)
+        if not acquired:
             self._decide("reason", "refused_busy")
             return Reply("error", BUSY)
         try:
@@ -219,7 +224,10 @@ class DemoChatSession(ChatSession):
 
     def help_text(self) -> str:
         """The hosted help with this session's limits, and a note when web search cannot run on this server."""
-        text = HOSTED_HELP.format(messages=self.limits.max_messages_per_session, chars=self.limits.max_input_chars)
+        template = HOSTED_HELP
+        if getattr(self.quota, "limit", 0) is None:  # W8d (D1): no session count; the person's own daily limits
+            template = HOSTED_HELP.replace("{messages} messages per session", "your own daily limits (see Usage)")
+        text = template.format(messages=self.limits.max_messages_per_session, chars=self.limits.max_input_chars)
         search_off = self.research is None or self.research.unavailable_reason() is not None
         return text + RESEARCH_OFF_HELP if search_off else text
 

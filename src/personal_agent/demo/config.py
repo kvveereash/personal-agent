@@ -188,6 +188,49 @@ def load_storage(root: Path, env: Mapping[str, str] | None = None) -> StorageCon
     return StorageConfig("database", path=path)
 
 
+# --- W8a: where the shared limits live (shared_state.py; docs/w8-shared-infrastructure-plan.md) ---
+
+WORKERS_ENV = "WEB_CONCURRENCY"  # how many server processes this deployment runs (uvicorn and most hosts read it)
+
+
+def default_shared_state(storage: StorageConfig, usage_enabled: bool) -> str:
+    """W8f: the Streamlit app's default when PA_SHARED_STATE is unset: "database" on PostgreSQL with per-person usage
+    limits on (the hosted setup: every server and app on the database shares the limits, as the API does), "local"
+    otherwise (as before W8). A PostgreSQL deployment without usage limits keeps "local" rather than being stopped by
+    the new default; setting PA_SHARED_STATE = "database" there is refused (decision D2)."""
+    return "database" if storage.url and usage_enabled else "local"
+
+
+def load_shared_state(storage: StorageConfig, usage_enabled: bool, default: str = "local",
+                      env: Mapping[str, str] | None = None) -> str:
+    """PA_SHARED_STATE: "local" (the daily budget and the per-minute window in files, the concurrency limit in memory:
+    one process, one disk) or "database" (all three in the shared database, so every worker, host and app on it counts
+    against the same limits). `default` when unset. Refused, never guessed:
+    - "database" without database storage (there is no database to share);
+    - "database" without per-person usage controls (W8 decision D2: a deployment that shares limits also enforces
+      the per-person and shared daily cost limits);
+    - "local" when more than one worker is configured (each would keep its own limits)."""
+    from personal_agent.shared_state import SHARED_STATE_ENV, load_mode
+
+    env = os.environ if env is None else env
+    try:
+        mode = load_mode(env) or default
+    except ValueError as exc:
+        raise DemoConfigError(str(exc)) from None
+    if mode == "database" and not storage.database:
+        raise DemoConfigError(f"{SHARED_STATE_ENV} = \"database\" needs database storage (PA_STORAGE = \"database\")")
+    if mode == "database" and not usage_enabled:
+        raise DemoConfigError(f"{SHARED_STATE_ENV} = \"database\" needs per-person usage limits on "
+                              f"({USAGE_ENV} = \"on\")")
+    workers = (env.get(WORKERS_ENV) or "1").strip()
+    if not workers.isdigit() or int(workers) < 1:
+        raise DemoConfigError(f"{WORKERS_ENV} must be a whole number of at least 1")
+    if mode == "local" and int(workers) > 1:
+        raise DemoConfigError(f"{workers} workers can't share limits kept in one process: set {SHARED_STATE_ENV} = "
+                              "\"database\"")
+    return mode
+
+
 # --- G3.4: per-person usage and cost limits (usage_controls.py; docs/g3-usage-controls.md) ---
 
 USAGE_ENV = "PA_USAGE_CONTROLS"  # "off" (default) or "on"

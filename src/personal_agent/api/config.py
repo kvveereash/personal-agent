@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from personal_agent.auth import AuthError, AuthSettings, load_auth_settings
 from personal_agent.demo.config import (DEMO_KEY_ENV, DEMO_MODEL_NAME, DemoConfigError, DemoLimits, StorageConfig,
-                                        load_backup_mode, load_limits, load_storage, load_usage)
+                                        load_backup_mode, load_limits, load_shared_state, load_storage, load_usage)
 from personal_agent.demo.sandbox import demo_root
 from personal_agent.usage_controls import UsagePolicy
 
@@ -67,6 +67,8 @@ class ApiConfig:
     db_schema: str | None = None  # tests only: one schema of the local test database (tests/pgtest.py)
     oidc: OidcConfig | None = None  # None: no sign-in configured, so every protected route answers 401
     allowed_emails: frozenset[str] = frozenset()  # empty: no allowlist
+    # W8a: "database" (the shared limits in the database: any number of workers) or "local" (files and memory: one)
+    shared_state: str = "local"
 
     def allows(self, claims) -> bool:
         """The allowlist hook: True when there is no list, or the verified email (or its domain) is on it."""
@@ -107,8 +109,12 @@ def load_config(env: Mapping[str, str] | None = None) -> ApiConfig:
         usage = load_usage(env, max_concurrent=limits.max_concurrent)
     except DemoConfigError as exc:
         raise ApiConfigError(f"Usage limits are not configured safely: {exc}") from None
+    try:  # W8a: on PostgreSQL the limits are shared through it by default; a SQLite file is one machine's
+        shared_state = load_shared_state(storage, usage is not None, "database" if storage.url else "local", env)
+    except DemoConfigError as exc:
+        raise ApiConfigError(f"Shared limits are not configured safely: {exc}") from None
     return ApiConfig(auth, storage, limits, usage, root, oidc=load_oidc(env, auth),
-                     allowed_emails=load_allowlist(env))
+                     allowed_emails=load_allowlist(env), shared_state=shared_state)
 
 
 def load_allowlist(env: Mapping[str, str]) -> frozenset[str]:

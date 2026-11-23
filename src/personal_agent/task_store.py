@@ -379,10 +379,20 @@ def migrate(conn) -> int:
 
 class TaskStore:
     """Tasks and steps for one owner: in one SQLite file (the workspace's tasks.db), or (G3.2c) a db.Database, SQLite
-    or PostgreSQL, shared by many owners."""
+    or PostgreSQL, shared by many owners.
+
+    W8c: with a `runner` (this process's id, shared_state.WORKER_ID), a running task is held by a LEASE in the shared
+    database (pa_task_leases): start() takes it with a new fence, a keeper renews it (keeping_lease), and every
+    start_step() checks that this runner still holds it with that fence. A lease nobody renews lapses after LEASE_S;
+    only then does recovery treat the task's running step as cut off (abandoned()), so another worker never judges a
+    step that is still running. Without a runner (the private app's own tasks.db: one process), nothing changes."""
+
+    LEASE_S = 60.0  # a lease not renewed for this long was left by a worker that stopped
+    RENEW_S = 15.0
 
     def __init__(self, db_path: Path | None = None, owner: str = "local", clock: Callable[[], datetime] | None = None,
-                 *, database: db.Database | None = None):
+                 *, database: db.Database | None = None, runner: str | None = None,
+                 lease_clock: Callable[[], float] | None = None):
         if database is None:
             if db_path is None:
                 raise TaskStoreError("A task store needs a file or a database.")
@@ -390,6 +400,10 @@ class TaskStore:
         self.database = database
         self.db_path = database.path  # None on PostgreSQL
         self.owner = _text(owner, "owner", 200)
+        if clock is None and runner is not None:  # W8: on the shared database, its clock (shared_state.DatabaseClock):
+            from personal_agent.shared_state import database_clock  # approval expiry and the deadline agree on
+                                                                    # every worker, however their own clocks drift
+            clock = database_clock(database)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         try:
             with closing(self._connect()) as conn:
@@ -398,6 +412,12 @@ class TaskStore:
             raise TaskStoreError(f"The task store can't be opened: {exc}") from None
         except database.errors as exc:
             raise TaskStoreError("The task store file is damaged or not a task store.") from exc
+        self.runner, self._lease_clock = runner, lease_clock
+        self._fences: dict[str, int] = {}  # the fence of each lease this store took (W8c)
+        if runner is not None:
+            from personal_agent.shared_state import ensure_schema  # the lease table: additive, outside the versions
+
+            ensure_schema(self.database)
 
     # --- plumbing ---
 
@@ -700,12 +720,16 @@ class TaskStore:
                 raise TransitionError(f"A task cannot start from {row['status']}.")
             if row["cancel_requested"]:
                 raise TransitionError("The task was cancelled.")
+            if self.runner is not None:
+                self._check_no_other_runner(conn, task_id)
             problem = self._approval_problem(conn, row)
             if problem == "approval_expired":
                 self._set_task(conn, row, "awaiting_confirmation", problem, approved_at=None,
                                approval_fingerprint=None, approval_source=None, approval_expires_at=None)
             elif problem is None:
                 self._set_task(conn, row, "running")
+                if self.runner is not None:
+                    self._take_lease(conn, task_id)
         if problem is not None:
             raise TransitionError("The approval lapsed: show the plan and ask again." if problem == "approval_expired"
                                   else "The plan changed since it was approved: show it and ask again.")
@@ -775,6 +799,8 @@ class TaskStore:
                 raise TransitionError("The step already succeeded; it is never run again.")
             if task["status"] != "running":
                 raise TransitionError(f"The task is {task['status']}, not running.")
+            if self.runner is not None and not self._holds_lease(conn, task["id"]):
+                raise TransitionError("This worker no longer holds the task's lease: another may be running it.")
             unmet = [d["id"] for d in self._deps(conn, step_id) if d["status"] != "succeeded"]
             if unmet:
                 raise TransitionError("A step it depends on has not succeeded.")
@@ -982,6 +1008,125 @@ class TaskStore:
                 conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
             return len(rows)
 
+    # --- W8c: leases ---
+
+    def _lease_now(self, conn) -> float:
+        if self._lease_clock is not None:
+            return self._lease_clock()
+        from personal_agent.shared_state import database_now
+
+        return database_now(conn)
+
+    def _check_no_other_runner(self, conn, task_id: str) -> None:
+        row = conn.execute("SELECT holder, lease_expires_at FROM pa_task_leases WHERE task_id = ?",
+                           (task_id,)).fetchone()
+        if row is not None and row["lease_expires_at"] >= self._lease_now(conn) and row["holder"] != self.runner:
+            raise TransitionError("The task is running on another worker.")
+
+    def _take_lease(self, conn, task_id: str) -> None:
+        now = self._lease_now(conn)
+        # leases of this owner's deleted tasks go; others stay, so a fence never starts again from 1
+        conn.execute("DELETE FROM pa_task_leases WHERE owner = ? AND lease_expires_at < ? AND task_id NOT IN "
+                     "(SELECT id FROM tasks WHERE owner = ?)", (self.owner, now, self.owner))
+        row = conn.execute("SELECT fence FROM pa_task_leases WHERE task_id = ?", (task_id,)).fetchone()
+        fence = (int(row["fence"]) if row is not None else 0) + 1
+        conn.execute("INSERT INTO pa_task_leases (task_id, owner, holder, fence, lease_expires_at) VALUES (?, ?, ?, ?, ?) "
+                     "ON CONFLICT (task_id) DO UPDATE SET holder = excluded.holder, fence = excluded.fence, "
+                     "lease_expires_at = excluded.lease_expires_at",
+                     (task_id, self.owner, self.runner, fence, now + self.LEASE_S))
+        self._event(conn, task_id, "lease", code=f"lease_taken:{fence}")
+        self._fences[task_id] = fence
+
+    def _holds_lease(self, conn, task_id: str) -> bool:
+        fence = self._fences.get(task_id)
+        if fence is None:
+            return False
+        row = conn.execute("SELECT holder, fence, lease_expires_at FROM pa_task_leases WHERE task_id = ?",
+                           (task_id,)).fetchone()
+        return (row is not None and row["holder"] == self.runner and int(row["fence"]) == fence
+                and row["lease_expires_at"] >= self._lease_now(conn))
+
+    def renew_lease(self, task_id: str) -> bool:
+        """Extend this runner's lease; False when it no longer holds a live one (lapsed or taken over): the run then
+        stops before its next step (start_step refuses)."""
+        if self.runner is None or task_id not in self._fences:
+            return False
+        with self._tx() as conn:
+            if not self._holds_lease(conn, task_id):
+                return False
+            conn.execute("UPDATE pa_task_leases SET lease_expires_at = ? WHERE task_id = ? AND holder = ? AND fence = ?",
+                         (self._lease_now(conn) + self.LEASE_S, task_id, self.runner, self._fences[task_id]))
+            return True
+
+    def release_lease(self, task_id: str) -> None:
+        """The run ended (settled, waiting for the person, or stopped): this runner's lease goes. Another runner's
+        lease, or a later one, is never touched."""
+        fence = self._fences.pop(task_id, None)
+        if self.runner is None or fence is None:
+            return
+        with self._tx() as conn:  # lapsed at once, the row kept: the next lease's fence goes on from this one
+            conn.execute("UPDATE pa_task_leases SET lease_expires_at = 0 WHERE task_id = ? AND holder = ? AND fence = ?",
+                         (task_id, self.runner, fence))
+
+    @contextmanager
+    def keeping_lease(self, task_id: str) -> Iterator[None]:
+        """While a run goes: renew its lease every RENEW_S (from a thread), then release it. Nothing without a
+        runner. A lease that can't be renewed lapses: the run stops before its next step (fail closed)."""
+        if self.runner is None:
+            yield
+            return
+        import threading
+
+        stop = threading.Event()
+
+        def renew() -> None:
+            while not stop.wait(self.RENEW_S):
+                try:
+                    self.renew_lease(task_id)
+                except Exception:
+                    continue  # the next round tries again; a lease that keeps failing lapses
+
+        keeper = threading.Thread(target=renew, daemon=True, name=f"task-lease-{task_id[:8]}")
+        keeper.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            try:
+                self.release_lease(task_id)
+            except Exception:
+                pass  # not released: it lapses after LEASE_S
+
+    def live_leases(self) -> set[str]:
+        """This owner's tasks someone holds a live lease on (any worker)."""
+        if self.runner is None:
+            return set()
+        with closing(self._connect()) as conn:
+            now = self._lease_now(conn)
+            rows = conn.execute("SELECT task_id FROM pa_task_leases WHERE owner = ? AND lease_expires_at >= ?",
+                                (self.owner, now)).fetchall()
+            return {r["task_id"] for r in rows}
+
+    def abandoned(self) -> tuple[list[Step], list[str]]:
+        """For recovery, read together under this owner's lock: the steps still marked running, and the tasks marked
+        running, that NOBODY holds a live lease on (their worker stopped). Without leases (one process), every running
+        step and task, as before W8c."""
+        with self._tx() as conn:
+            if self.runner is None:
+                live: set[str] = set()
+            else:
+                now = self._lease_now(conn)
+                live = {r["task_id"] for r in conn.execute(
+                    "SELECT task_id FROM pa_task_leases WHERE owner = ? AND lease_expires_at >= ?",
+                    (self.owner, now)).fetchall()}
+            steps = conn.execute("SELECT s.* FROM task_steps s JOIN tasks t ON t.id = s.task_id "
+                                 "WHERE t.owner = ? AND s.status = 'running' ORDER BY s.task_id, s.position",
+                                 (self.owner,)).fetchall()
+            tasks = conn.execute("SELECT id FROM tasks WHERE owner = ? AND status = 'running'",
+                                 (self.owner,)).fetchall()
+            return ([self._to_step(conn, r) for r in steps if r["task_id"] not in live],
+                    [r["id"] for r in tasks if r["id"] not in live])
+
     def running_steps(self) -> list[Step]:
         """Every step of this owner still marked running (after a restart: cut off mid-attempt)."""
         with closing(self._connect()) as conn:
@@ -1026,6 +1171,12 @@ class TaskStore:
         with self._tx() as conn:
             rows = conn.execute("SELECT s.* FROM task_steps s JOIN tasks t ON t.id = s.task_id "
                                 "WHERE t.owner = ? AND s.status = 'running'", (self.owner,)).fetchall()
+            if self.runner is not None:  # W8c: a step another worker is still running is not cut off
+                now = self._lease_now(conn)
+                live = {r["task_id"] for r in conn.execute(
+                    "SELECT task_id FROM pa_task_leases WHERE owner = ? AND lease_expires_at >= ?",
+                    (self.owner, now)).fetchall()}
+                rows = [r for r in rows if r["task_id"] not in live]
             for step in rows:
                 self._set_step(conn, step, "failed", "interrupted", error_class="interrupted", effect="unknown",
                                finished_at=self._now())

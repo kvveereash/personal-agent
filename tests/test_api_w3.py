@@ -174,7 +174,9 @@ def test_session_cookie_flags_and_contents(world):
     for plain in ("alice", PEOPLE["alice"][0], tenant("alice").id):
         assert plain not in value  # encrypted: nothing readable, and no tenant id at all
     kept = session.unseal(value, SESSION_SECRET, cfg.auth.max_session_s)
-    assert set(kept) == set(session.KEPT_CLAIMS) | {"sid"} and "nonce" not in kept and "aud" not in kept
+    # W8b adds "at": when this server issued the session (account deletion ends those issued before it)
+    assert set(kept) == set(session.KEPT_CLAIMS) | {"sid", "at"} and "nonce" not in kept and "aud" not in kept
+    assert abs(kept["at"] - time.time()) < 60
     assert cleared(set_cookies(r)[session.OAUTH_COOKIE])  # the handshake is over
 
 
@@ -365,11 +367,13 @@ def test_every_state_changing_method_gets_the_csrf_check(world):
     assert client.get("/api/todos").status_code == 200  # reads need no header
 
 
-def test_the_write_routes_are_sign_out_and_chat(world):
+def test_the_write_routes_are_sign_out_chat_tasks_and_account(world):
+    from test_api_w2 import ACCOUNT_WRITES, CHAT_WRITES, TASK_WRITES
+
     app = world[2].app
     assert {"/auth/login", "/auth/callback", "/api/me"} <= {path for path, _ in all_routes(app.routes)}
-    assert write_routes(app) == [("/api/chat/confirm", ["POST"]), ("/api/chat/messages", ["POST"]),
-                                 ("/api/chat/new", ["POST"]), ("/auth/logout", ["POST"])]
+    expected = CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES + [("/auth/logout", ["POST"])]
+    assert write_routes(app) == sorted(expected)
 
 
 def test_without_sign_in_configured_there_are_no_auth_routes(tmp_path):

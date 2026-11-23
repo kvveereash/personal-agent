@@ -217,7 +217,8 @@ def test_an_unusable_database_stops_the_app_without_falling_back(page, env, data
     monkeypatch.setenv("PA_DATABASE_PATH", str(bad))
     database_mode["sign_in"]("alice-123")
     at = page()
-    assert any("can't be opened" in e.value for e in at.error) and not at.chat_input
+    # W8f: the session check (in the same database) is the first thing that reads it, so it stops there
+    assert any("can't be opened" in e.value or "can't be checked" in e.value for e in at.error) and not at.chat_input
     assert "sandbox" not in at.session_state  # no folder fallback
 
 

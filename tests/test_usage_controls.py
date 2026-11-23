@@ -430,6 +430,24 @@ def test_a_slot_left_by_a_dead_process_expires(ledger, shared, clock):
     ledger.release_slot(ledger.acquire(ALICE.id, "groq", pol))
 
 
+def test_a_held_slot_is_renewed_by_its_process_and_the_renewing_stops_with_it(ledger, shared, clock):
+    """W8e: a long message keeps its slot (its process renews it); only a slot nobody renews lapses."""
+    import time
+
+    pol = policy(provider=ProviderLimits(1_000, 1_000_000, 2))
+    ledger.renew_s = 0.05
+    slot = ledger.acquire(ALICE.id, "groq", pol)
+    clock.t += STALE_SLOT_S - 10
+    time.sleep(0.4)  # renewed at the (injected) time now
+    clock.t += 20  # past STALE_SLOT_S since it was taken, not since it was renewed
+    with pytest.raises(UsageRefused):
+        ledger.acquire(ALICE.id, "groq", pol)  # still held: one message at a time
+    ledger.release_slot(slot)
+    time.sleep(0.3)
+    assert ledger._beat is None  # nothing held: no renewing thread
+    ledger.release_slot(ledger.acquire(ALICE.id, "groq", pol))
+
+
 def test_many_people_at_once_never_pass_the_shared_limit(ledger, shared):
     pol = policy(user=UserLimits(daily_requests=15), provider=ProviderLimits(60, 1_000_000, 16))
     sent, refused, lock = [], [], threading.Lock()
@@ -742,3 +760,22 @@ def test_a_hosted_session_built_with_a_usage_scope_starts_and_caps_its_answers(e
                               DailyLedger(env["root"] / "usage.json", 50), Concurrency(2),
                               storage=storage_for(SqlStore(sqlite_connector(db), ALICE)), usage=scope)
     assert session.usage is scope and session.assistant.llm.max_tokens == 400
+
+
+def test_a_slot_keeps_its_time_to_the_millisecond_on_each_database(backend, clock):
+    """W8e: the running-request slots' time is DOUBLE PRECISION (pa_usage_running). G3.4's pa_usage_active kept it as
+    REAL, a 4-byte float on PostgreSQL, which rounds a timestamp by about a minute: too coarse for a 120 s lapse."""
+    from contextlib import closing
+
+    led, _connect = backend
+    pol = policy(provider=ProviderLimits(1_000, 1_000_000, 2))
+    clock.t = 1_795_417_442.807
+    slot = led.acquire(ALICE.id, "groq", pol)
+    with closing(led.database.connect()) as conn:
+        [(renewed,)] = conn.execute("SELECT renewed_at FROM pa_usage_running WHERE id = ?", (slot,)).fetchall()
+    assert abs(float(renewed) - 1_795_417_442.807) < 0.001
+    clock.t += STALE_SLOT_S - 1
+    with pytest.raises(UsageRefused):
+        led.acquire(ALICE.id, "groq", pol)  # one second before it lapses: still held
+    clock.t += 2
+    led.release_slot(led.acquire(ALICE.id, "groq", pol))  # lapsed: free

@@ -59,17 +59,31 @@ def tenant_store(user: AuthUser = Depends(current_user), cfg: ApiConfig = Depend
     yield store
 
 
+_DATABASES: dict[str, object] = {}  # one db.Database per database and schema, per process (it holds no data)
+
+
+def shared_database(cfg: ApiConfig):
+    """The shared database as a db.Database (for the usage ledger and W8's shared limits): PostgreSQL through the
+    process's pool, or the SQLite file."""
+    from personal_agent import db
+
+    key = f"{cfg.storage.url or cfg.storage.path}|{cfg.db_schema}"
+    with _LEDGERS_LOCK:
+        if key not in _DATABASES:
+            _DATABASES[key] = (db.Database.postgres(cfg.storage.url, schema=cfg.db_schema) if cfg.storage.url
+                               else db.Database.sqlite(cfg.storage.path))
+        return _DATABASES[key]
+
+
 def usage_ledger(cfg: ApiConfig):
     """The shared usage ledger for this database (G3.4), or None when usage limits are off."""
     if cfg.usage is None:
         return None
-    from personal_agent import db
     from personal_agent.usage_controls import UsageLedger
 
+    database = shared_database(cfg)
     key = f"{cfg.storage.url or cfg.storage.path}|{cfg.db_schema}"
     with _LEDGERS_LOCK:
         if key not in _LEDGERS:
-            database = (db.Database.postgres(cfg.storage.url, schema=cfg.db_schema) if cfg.storage.url
-                        else db.Database.sqlite(cfg.storage.path))
             _LEDGERS[key] = UsageLedger(database)
         return _LEDGERS[key]

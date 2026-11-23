@@ -138,10 +138,20 @@ class TokenBudget:
                            self.window_s, self._now, primary_model=model, admission=self.admission)
 
     def _read(self, now: float) -> dict:
-        empty = {"entries": [], "blocked_until": 0.0, "groq": None}
         if not self.path.exists():
+            return self._parse(None, now)
+        return self._parse(self.path.read_text(encoding="utf-8"), now)  # an OSError here refuses the call (_state)
+
+    @staticmethod
+    def _dump(data: dict) -> str:
+        return json.dumps(data)
+
+    def _parse(self, text: str | None, now: float) -> dict:
+        """The stored window (W8a: a file's or a database row's JSON) as of `now`: calls older than the window
+        dropped; anything damaged is an empty window that refuses calls for one window."""
+        empty = {"entries": [], "blocked_until": 0.0, "groq": None}
+        if text is None:
             return empty
-        text = self.path.read_text(encoding="utf-8")  # an OSError here refuses the call (see _state)
         try:
             data = json.loads(text)
             entries = []
@@ -163,7 +173,7 @@ class TokenBudget:
 
     def _write(self, data: dict) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_text(self._dump(data), encoding="utf-8")
         os.replace(tmp, self.path)
 
     @contextmanager

@@ -99,3 +99,21 @@ class SessionQuota:
     @property
     def left(self) -> int:
         return max(0, self.limit - self.used)
+
+
+@dataclass
+class UnlimitedQuota:
+    """W8d (decision D1): no per-session message count. With the limits shared through the database, each signed-in
+    person's own G3.4 daily limits (requests, tokens, cost) take its place; `limit` is None so nothing shows a count."""
+    limit: None = None
+    used: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def take(self) -> bool:
+        with self.lock:
+            self.used += 1
+            return True
+
+    @property
+    def left(self) -> int:
+        return 1_000_000_000  # never the reason a message is refused

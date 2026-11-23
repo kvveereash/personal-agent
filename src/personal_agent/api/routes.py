@@ -1,4 +1,5 @@
-"""W2 routes, all read-only: health, the signed-in person, to-dos, notes, memory, usage and account.
+"""W2 routes, all read-only: health, the signed-in person, to-dos, notes, memory and usage (the account is
+W6's api/account.py).
 
 Every data route depends on `tenant_store`, so it reads only the signed-in person's rows. Object ids in paths (a note
 name) are looked up inside that tenant; another person's object behaves exactly like one that doesn't exist."""
@@ -99,16 +100,3 @@ def _usage(user: AuthUser, store, cfg: ApiConfig) -> dict:
 @api.get("/usage")
 def usage(user: AuthUser = Depends(current_user), store=Depends(tenant_store), cfg: ApiConfig = Depends(config)) -> dict:
     return _usage(user, store, cfg)
-
-
-@api.get("/account")
-def account(user: AuthUser = Depends(current_user), store=Depends(tenant_store),
-            cfg: ApiConfig = Depends(config)) -> dict:
-    facts = turns = None
-    try:
-        facts, turns = store.count_facts(), store.count_turns()
-    except Exception:
-        pass
-    return {**me(user), "model": cfg.model_name, "provider": cfg.provider_name,
-            "where": "Runs in the cloud: the hosted app has no local model", "data_location": DATA_LOCATION,
-            "memory_facts": facts, "history_messages": turns}

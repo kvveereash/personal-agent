@@ -180,7 +180,9 @@ class TaskService:
         with self._lock:
             executor = Executor(self.store, services, self.context(self.store.get_task(task_id).objective))
             recovery = Recovery(self.store, services.todos, services.notes)
-            return recovery.resume(task_id, executor)
+            # W8c: on the shared database, the run holds the task's lease, renewed while it goes and released after
+            with self.store.keeping_lease(task_id):
+                return recovery.resume(task_id, executor)
 
     def run_in_background(self, task_id: str) -> bool:
         """Run on the service's own thread; False when a run is already going (one at a time per owner)."""
@@ -272,7 +274,11 @@ def hosted_admission(session) -> Callable[[str], Callable[[], None]]:
     def admit(kind: str):
         if session.quota.left <= 0:
             raise BudgetRefused("session_quota")
-        if not session.concurrency.acquire():
+        try:
+            acquired = session.concurrency.acquire()
+        except LimitUnavailable:  # W8a: the shared slots are in the database; unreadable means refused
+            raise BudgetRefused("limit_unverified") from None
+        if not acquired:
             raise BudgetRefused("busy")
         close_usage = lambda: None  # noqa: E731
         try:

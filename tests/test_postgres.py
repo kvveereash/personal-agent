@@ -237,6 +237,10 @@ def test_pg_the_task_engine_runs_with_ownership_enforced(pg):
     step = alice.start_step(steps[0].id)
     alice.record_intent(step.id, {"op": "list"})
     assert bob.recover_interrupted() == [] and len(alice.running_steps()) == 1
+    # W8c: on the shared database the run holds a lease: while it does, its step is not cut off, not even for its
+    # own store. Once the run's process stops (its lease lapses or is released), it is.
+    assert alice.recover_interrupted() == [] and len(alice.running_steps()) == 1
+    alice.release_lease(first.id)
     assert alice.recover_interrupted() and alice.running_steps() == []
     assert len(alice.events(first.id)) >= 4
 

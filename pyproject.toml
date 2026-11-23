@@ -27,6 +27,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["live: calls a real model (local Ollama); skipped unless RUN_LIVE=1",
-           "postgres: needs a local test PostgreSQL database (PA_TEST_DATABASE_URL); skipped without one"]
+           "postgres: needs a local test PostgreSQL database (PA_TEST_DATABASE_URL); skipped without one",
+           "loopback: may connect to servers it started on this computer (127.0.0.1) only; nothing else"]
 # Deprecation warnings raised inside CrewAI itself, not by this project.
 filterwarnings = ["ignore::DeprecationWarning:crewai.*"]

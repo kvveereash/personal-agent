@@ -129,10 +129,14 @@ class Recovery:
 
     def reconcile(self) -> list[RecoveryItem]:
         """At start-up: every step this owner left running is decided from the stores. Tasks that were running wait
-        for a resume. Safe to run twice and from two places: the second finds nothing running."""
+        for a resume. Safe to run twice and from two places: the second finds nothing running.
+        W8c: with leases (the shared database), only what nobody holds a live lease on: a step another worker is
+        running right now is never judged cut off (TaskStore.abandoned)."""
         items = []
         tasks = set()
-        for step in self.store.running_steps():
+        steps, running = self.store.abandoned() if hasattr(self.store, "abandoned") else (
+            self.store.running_steps(), [t.id for t in self.store.list_tasks(("running",))])
+        for step in steps:
             result, ref, evidence = verdict(step.intent, step, self.todos, self.notes)
             try:
                 if result == "applied":
@@ -145,8 +149,8 @@ class Recovery:
                 continue  # another recovery decided it first
             tasks.add(step.task_id)
             items.append(RecoveryItem(step.task_id, step.id, step.ref_id, result, evidence))
-        for task in self.store.list_tasks(("running",)):
-            self.store.pause(task.id)
+        for task_id in running:
+            self.store.pause(task_id)
         for task_id in tasks:
             if self.store.get_task(task_id).cancel_requested:
                 self.store.settle(task_id)

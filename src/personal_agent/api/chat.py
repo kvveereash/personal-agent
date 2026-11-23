@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -39,11 +40,16 @@ from personal_agent.api.deps import _connector, current_user, tenant_store, usag
 from personal_agent.api.errors import ApiError
 from personal_agent.auth import AuthUser
 
+log = logging.getLogger("personal_agent.api")
+
 IDLE_S = 30 * 60  # a chat nobody used for this long is closed (its history is already saved)
 MAX_CHATS = 32  # chats open at once in this process: each holds one thread
 START_TIMEOUT_S = 60.0
 POLL_S = 0.05
 HEARTBEAT_S = 15.0
+POLL_RUN_S = 0.25  # W8d: how often the answering worker mirrors its run into the shared row (and looks for an answer)
+PUBLISH_S = 0.5  # at most this often a changed run is written
+RENEW_S = 15.0  # and at least this often, which renews its lease
 MAX_BODY_CHARS = 20_000  # far above the hosted limit (the engine refuses long messages itself, for free)
 HISTORY_EXCHANGES, HISTORY_CHATS = 100, 10  # as the hosted page lists earlier chats
 
@@ -51,6 +57,7 @@ BUSY_SELF = "Your previous message is still being answered. Wait for it, or answ
 FULL = "The app is busy with other people's chats right now. Please try again in a minute. Nothing was sent."
 UNAVAILABLE = "The chat can't start right now. Nothing was sent; please try again later."
 NOTHING_PENDING = "There is no question waiting for an answer."
+TASK_RUNNING = "One of your tasks is running on this chat. Wait for it to finish, or cancel it, then start a new chat."
 
 
 class MessageIn(BaseModel):
@@ -86,6 +93,7 @@ class Chat:
     used: float
     last: dict | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    seq: int = 0  # W8d: finished replies taken so far (whoever took one: the stream or the run's publisher)
 
     @property
     def chat_id(self) -> str:
@@ -97,6 +105,7 @@ class Chat:
         newest = None
         for result in self.worker.results():
             newest = self.last = result_payload(result)
+            self.seq += 1
         return newest
 
     def shown(self, text: str) -> str:
@@ -120,11 +129,28 @@ class ChatHub:
         from personal_agent.demo.limits import Concurrency, DailyLedger
 
         self.cfg, self.idle_s, self.max_chats, self._clock = cfg, idle_s, max_chats, clock
-        self.ledger = DailyLedger(Path(cfg.root) / "usage.json", cfg.limits.daily_budget)
-        self.concurrency = Concurrency(cfg.limits.max_concurrent)
+        if cfg.shared_state == "database":  # W8a: every worker, host and app on the database counts against these
+            from personal_agent.api.deps import shared_database
+            from personal_agent.shared_state import SharedConcurrency, SharedDailyLedger
+
+            self.ledger = SharedDailyLedger(shared_database(cfg), cfg.limits.daily_budget)
+            self.concurrency = SharedConcurrency(shared_database(cfg), cfg.limits.max_concurrent)
+        else:  # one process: the hosted app's files under the same root, and a semaphore
+            self.ledger = DailyLedger(Path(cfg.root) / "usage.json", cfg.limits.daily_budget)
+            self.concurrency = Concurrency(cfg.limits.max_concurrent)
         self._chats: dict[str, Chat] = {}
         self._lock = threading.Lock()
         self._budget_on = False
+        # W8d: with the limits shared (database mode), the person's chat run is shared too: any worker can show its
+        # progress, answer its question and hand over its reply; one message at a time per person across workers
+        self.runs = None
+        if cfg.shared_state == "database":
+            from personal_agent.api.chat_runs import ChatRuns
+            from personal_agent.api.deps import shared_database
+
+            self.runs = ChatRuns(shared_database(cfg))
+        # W5: whether a person's task is running on their chat session (api/tasks.py sets it); that session is kept
+        self.in_use = lambda tenant_id: False
 
     # --- building a person's chat ---
 
@@ -135,8 +161,16 @@ class ChatHub:
         from personal_agent import budget
         from personal_agent.demo.config import demo_provider
 
-        budget.enable(budget.TokenBudget(Path(self.cfg.root) / "tokens.json", self.cfg.limits.tokens_per_minute,
-                                         primary_model=demo_provider().litellm_model, admission=True))
+        model = demo_provider().litellm_model
+        if self.cfg.shared_state == "database":  # W8a: one window for every worker, host and app on the database
+            from personal_agent.api.deps import shared_database
+            from personal_agent.shared_state import DbTokenBudget
+
+            budget.enable(DbTokenBudget(shared_database(self.cfg), self.cfg.limits.tokens_per_minute,
+                                        primary_model=model, admission=True))
+        else:
+            budget.enable(budget.TokenBudget(Path(self.cfg.root) / "tokens.json", self.cfg.limits.tokens_per_minute,
+                                             primary_model=model, admission=True))
         self._budget_on = True
 
     def _session_factory(self, user: AuthUser, quota):
@@ -167,7 +201,10 @@ class ChatHub:
         from personal_agent.demo.limits import SessionQuota
         from personal_agent.ui.worker import ChatWorker
 
-        quota = quota or SessionQuota(self.cfg.limits.max_messages_per_session)
+        if quota is None:  # W8d (decision D1): with shared limits, each person's G3.4 daily limits replace it
+            from personal_agent.demo.limits import UnlimitedQuota
+
+            quota = UnlimitedQuota() if self.runs is not None else SessionQuota(self.cfg.limits.max_messages_per_session)
         worker = ChatWorker(self._session_factory(user, quota))
         return Chat(user.tenant.id, worker, quota, self._clock())
 
@@ -175,7 +212,7 @@ class ChatHub:
         """Close chats left idle too long (called with the hub lock held)."""
         now = self._clock()
         for tenant_id, chat in list(self._chats.items()):
-            if now - chat.used >= self.idle_s and not chat.worker.busy:
+            if now - chat.used >= self.idle_s and not chat.worker.busy and not self.in_use(tenant_id):
                 chat.worker.stop()
                 del self._chats[tenant_id]
 
@@ -201,6 +238,9 @@ class ChatHub:
             old = self._chats.get(user.tenant.id)
             if old is not None and old.worker.busy:
                 raise ApiError(409, "busy", BUSY_SELF)
+            if old is not None and self.in_use(user.tenant.id):
+                raise ApiError(409, "busy", TASK_RUNNING)
+            self._refuse_if_live_elsewhere(user.tenant.id)
             quota = old.quota if old is not None else None
             if old is not None:
                 old.worker.stop()
@@ -212,11 +252,113 @@ class ChatHub:
             chat = self._chats[user.tenant.id] = self._new_chat(user, quota)
             return chat
 
+    def drop(self, tenant_id: str) -> None:
+        """W6: close this person's open chat (sign-out, account deletion); its saved history is untouched. Refused
+        while a reply is being written or a task runs on it, so nothing is half-saved."""
+        with self._lock:
+            chat = self._chats.get(tenant_id)
+            if chat is None:
+                return
+            if chat.worker.busy:
+                raise ApiError(409, "busy", BUSY_SELF)
+            if self.in_use(tenant_id):
+                raise ApiError(409, "busy", TASK_RUNNING)
+            chat.worker.stop()
+            del self._chats[tenant_id]
+        self._refuse_if_live_elsewhere(tenant_id)
+
+    def forget_replies(self, tenant_id: str) -> None:
+        """W6: after the person deletes their chat history, the latest reply kept for a disconnected client goes too.
+        The chat itself (and its message count) stays. Refused while a reply is being written."""
+        self._refuse_if_live_elsewhere(tenant_id)
+        if self.runs is not None:
+            self.runs.forget(tenant_id)
+        with self._lock:
+            chat = self._chats.get(tenant_id)
+        if chat is None:
+            return
+        with chat.lock:
+            if chat.worker.busy:
+                raise ApiError(409, "busy", BUSY_SELF)
+            chat.take_results()
+            chat.last = None
+
     def close(self) -> None:
         with self._lock:
             for chat in self._chats.values():
                 chat.worker.stop()
             self._chats.clear()
+
+    # --- W8d: the run shared across workers ---
+
+    def _refuse_if_live_elsewhere(self, tenant_id: str) -> None:
+        """409 while this person's run is live on any worker (database mode); a run store that can't be read
+        refuses too (fail closed)."""
+        if self.runs is None:
+            return
+        from personal_agent.api.chat_runs import RunsUnavailable
+
+        try:
+            live = self.runs.live(tenant_id)
+        except RunsUnavailable:
+            raise ApiError(503, "chat_unavailable", UNAVAILABLE) from None
+        if live:
+            raise ApiError(409, "busy", BUSY_SELF)
+
+    def claim(self, chat: Chat) -> str | None:
+        """Database mode: take the person's run row for this message (409 while a run is live on any worker)."""
+        if self.runs is None:
+            return None
+        import uuid
+
+        from personal_agent.api.chat_runs import RunsUnavailable
+
+        run_id = uuid.uuid4().hex
+        try:
+            taken = self.runs.claim(chat.tenant_id, run_id, chat.chat_id or None)
+        except RunsUnavailable:
+            raise ApiError(503, "chat_unavailable", UNAVAILABLE) from None
+        if not taken:
+            raise ApiError(409, "busy", BUSY_SELF)
+        return run_id
+
+    def publish(self, chat: Chat, run_id: str, start_seq: int) -> None:
+        """Mirror this worker's run into the shared row until its reply is done, on a thread of its own (so a client
+        that stops reading changes nothing): the stage, the reply so far and the question (in the hosted app's words,
+        secrets removed), the lease renewed; an answer given on another worker is passed to the engine here."""
+        def loop() -> None:
+            runs, last_write, last_state = self.runs, 0.0, None
+            try:
+                while True:
+                    with chat.lock:
+                        chat.take_results()
+                        finished = chat.seq > start_seq
+                    if finished:
+                        runs.finish(chat.tenant_id, run_id, chat.last)
+                        return
+                    if not chat.worker.busy and chat.worker.unavailable:
+                        runs.finish(chat.tenant_id, run_id, None, status="interrupted")
+                        return
+                    progress = chat.worker.progress()
+                    question = chat.worker.pending_confirmation()
+                    state = (progress.stage if progress else None,
+                             chat.shown(progress.text) if progress and progress.text else None,
+                             chat.shown(question) if question else None)
+                    now = time.monotonic()
+                    if state != last_state and now - last_write >= PUBLISH_S or now - last_write >= RENEW_S:
+                        if not runs.publish(chat.tenant_id, run_id, stage=state[0], partial=state[1],
+                                            question=state[2]):
+                            return  # this run no longer holds the row (its lease lapsed and another took it)
+                        last_write, last_state = now, state
+                    if question is not None:
+                        answer = runs.take_answer(chat.tenant_id, run_id)
+                        if answer is not None:
+                            chat.worker.answer_confirmation(answer)
+                    time.sleep(POLL_RUN_S)
+            except Exception as exc:  # the row can't be written: the lease lapses and the run shows as interrupted
+                log.warning("chat run could not be published: %s", type(exc).__name__)
+
+        threading.Thread(target=loop, daemon=True, name="pa-chat-run").start()
 
     # --- one message ---
 
@@ -233,22 +375,35 @@ class ChatHub:
             raise ApiError(503, "chat_unavailable", UNAVAILABLE)
 
     @staticmethod
-    def submit(chat: Chat, text: str) -> None:
+    def submit(chat: Chat, text: str) -> int:
+        """Queue the message; returns how many replies had been taken before it (its reply is the next one)."""
         with chat.lock:  # two requests for one person never both get in
             chat.take_results()
             if not chat.worker.submit(text):
                 raise ApiError(409, "busy", BUSY_SELF)
+            return chat.seq
 
-    async def stream(self, chat: Chat):
-        """The events of the message just submitted, read from the worker until its reply is done."""
+    async def stream(self, chat: Chat, start_seq: int | None = None, run_id: str | None = None):
+        """The events of the message just submitted, read from the worker until its reply is done. W8d: the shared
+        run is marked finished before "done" is sent, so whatever the client asks next (on any worker) sees it done."""
         yield sse("start", {"chat_id": chat.chat_id})
         shown, stage, asked, quiet = "", None, None, 0.0
+        if start_seq is None:
+            start_seq = chat.seq
         while True:
             with chat.lock:
-                done = chat.take_results()
-            if done is not None:
+                chat.take_results()
+                finished = chat.seq > start_seq
+            if finished:
                 chat.used = self._clock()
-                yield sse("done", done)
+                if run_id is not None and self.runs is not None:
+                    from fastapi.concurrency import run_in_threadpool
+
+                    try:
+                        await run_in_threadpool(self.runs.finish, chat.tenant_id, run_id, chat.last)
+                    except Exception:
+                        pass  # the publisher finishes it too
+                yield sse("done", chat.last)
                 return
             progress = chat.worker.progress()
             if progress is not None:
@@ -287,34 +442,66 @@ router = APIRouter(prefix="/api/chat")
 async def send_message(body: MessageIn, user: AuthUser = Depends(current_user), chats: ChatHub = Depends(hub)):
     chat = chats.get(user)
     await chats.ready(chat)
-    chats.submit(chat, body.text)
-    return StreamingResponse(chats.stream(chat), media_type="text/event-stream",
+    run_id = chats.claim(chat)  # W8d: one message at a time per person, on every worker
+    try:
+        start_seq = chats.submit(chat, body.text)
+    except ApiError:
+        if run_id is not None:
+            chats.runs.finish(chat.tenant_id, run_id, None)
+        raise
+    if run_id is not None:
+        chats.publish(chat, run_id, start_seq)
+    return StreamingResponse(chats.stream(chat, start_seq, run_id), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.post("/confirm", status_code=204)
 async def confirm(body: ConfirmIn, user: AuthUser = Depends(current_user), chats: ChatHub = Depends(hub)):
     chat = chats.peek(user)
-    if chat is None or chat.worker.pending_confirmation() is None:
-        raise ApiError(409, "nothing_to_confirm", NOTHING_PENDING)
-    chat.worker.answer_confirmation(body.answer)
-    return Response(status_code=204)
+    if chat is not None and chat.worker.pending_confirmation() is not None:
+        chat.worker.answer_confirmation(body.answer)  # asked on this worker: answered at once
+        return Response(status_code=204)
+    if chats.runs is not None:  # W8d: asked on another worker: the answer goes through the shared row
+        from personal_agent.api.chat_runs import RunsUnavailable
+
+        try:
+            if chats.runs.answer(user.tenant.id, body.answer):
+                return Response(status_code=204)
+        except RunsUnavailable:
+            raise ApiError(503, "chat_unavailable", UNAVAILABLE) from None
+    raise ApiError(409, "nothing_to_confirm", NOTHING_PENDING)
 
 
 @router.get("")
 async def state(user: AuthUser = Depends(current_user), chats: ChatHub = Depends(hub)):
     chat = chats.peek(user)
+    if chats.runs is not None and (chat is None or not chat.worker.busy):
+        # W8d: the run may be on another worker (or have been, before a restart): the shared row says
+        from personal_agent.api.chat_runs import RunsUnavailable
+
+        try:
+            run = chats.runs.read(user.tenant.id)
+        except RunsUnavailable:
+            raise ApiError(503, "chat_unavailable", UNAVAILABLE) from None
+        if run is not None and (run.live or chat is None or run.interrupted):
+            return {"chat_id": run.chat_id or (chat.chat_id if chat else None) or None, "busy": run.live,
+                    "pending_confirmation": run.question,
+                    "progress": {"stage": run.stage, "text": run.partial or ""} if run.live else None,
+                    "last": run.reply if not run.live else None, "interrupted": run.interrupted,
+                    "messages_left": None, "messages_limit": None}
     if chat is None:
         return {"chat_id": None, "busy": False, "pending_confirmation": None, "progress": None, "last": None,
-                "messages_left": None, "messages_limit": None}
+                "interrupted": False, "messages_left": None, "messages_limit": None}
     with chat.lock:
         chat.take_results()
     progress = chat.worker.progress()
     question = chat.worker.pending_confirmation()
+    limit = chat.quota.limit  # W8d (D1): None with shared limits: no per-session count to show
     return {"chat_id": chat.chat_id or None, "busy": chat.worker.busy,
             "pending_confirmation": chat.shown(question) if question else None,
             "progress": {"stage": progress.stage, "text": chat.shown(progress.text)} if progress else None,
-            "last": chat.last, "messages_left": chat.quota.left, "messages_limit": chat.quota.limit}
+            "last": chat.last, "interrupted": False,
+            "messages_left": chat.quota.left if limit is not None else None, "messages_limit": limit}
 
 
 @router.post("/new")

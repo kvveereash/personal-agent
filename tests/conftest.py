@@ -150,10 +150,13 @@ def diagnostics_off():
 
 
 @pytest.fixture(autouse=True)
-def no_network(monkeypatch):
+def no_network(monkeypatch, request):
     if os.environ.get("RUN_LIVE") == "1" or os.environ.get("RUN_LIVE_WEB") == "1":
         yield
         return
+    # W8e: a test marked "loopback" talks to the API workers it spawned on this computer; every other address stays
+    # blocked for it too.
+    loopback = request.node.get_closest_marker("loopback") is not None
 
     # Offline tests must not depend on the user's own settings (e.g. a contact set with setx).
     monkeypatch.delenv("PERSONAL_AGENT_WEB_CONTACT", raising=False)
@@ -168,16 +171,26 @@ def no_network(monkeypatch):
         finally:
             _inside_socketpair.active = False
 
+    real_create_connection = socket.create_connection
+
+    def local(address) -> bool:
+        return loopback and isinstance(address, tuple) and str(address[0]) in ("127.0.0.1", "::1", "localhost")
+
     def connect(self, address):
-        if getattr(_inside_socketpair, "active", False):
+        if getattr(_inside_socketpair, "active", False) or local(address):
             return real_connect(self, address)
         raise NetworkBlocked(f"network access is blocked in the offline test suite (tried {address!r})")
 
     def refuse(*args, **kwargs):
         raise NetworkBlocked("network access is blocked in the offline test suite")
 
+    def create_connection(address, *args, **kwargs):
+        if local(address):
+            return real_create_connection(address, *args, **kwargs)
+        raise NetworkBlocked(f"network access is blocked in the offline test suite (tried {address!r})")
+
     monkeypatch.setattr(socket, "socketpair", socketpair)
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", refuse)
-    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "create_connection", create_connection)
     yield

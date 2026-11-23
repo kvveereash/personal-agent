@@ -22,7 +22,7 @@ from personal_agent.auth import AuthError, load_auth_settings
 from personal_agent.budget import TokenBudget
 from personal_agent.budget import enable as enable_token_budget
 from personal_agent.demo.config import (DATABASE_PATH_ENV, DATABASE_URL_ENV, STORAGE_ENV, load_storage,
-                                        USAGE_SECRET_NAMES, load_usage,
+                                        USAGE_SECRET_NAMES, default_shared_state, load_shared_state, load_usage,
                                         BACKUP_MODE_ENV, DEMO_KEY_ENV, DEMO_MODEL_NAME, WEB_CONTACT_ENV, DemoConfigError,
                                         demo_provider, load_backup_mode, load_limits)
 from personal_agent.demo.export import FILE_NAME, export_tenant, export_zip
@@ -43,6 +43,8 @@ SECRET_NAMES = (DEMO_KEY_ENV, WEB_CONTACT_ENV, "PA_DEMO_ROOT", "PA_DEMO_MAX_MESS
                 "PA_AUTH_MODE", "PA_AUTH_ISSUERS", "PA_AUTH_MAX_SESSION_HOURS", "PA_AUTH_REQUIRE_VERIFIED_EMAIL",
                 # G3.3: where signed-in people's data lives (folders unless PA_STORAGE = "database")
                 STORAGE_ENV, DATABASE_URL_ENV, DATABASE_PATH_ENV,
+                # W8a: where the shared limits live ("local" unless set), and how many processes the host runs
+                "PA_SHARED_STATE", "WEB_CONCURRENCY",
                 # G3.4: per-person usage and cost limits (off unless PA_USAGE_CONTROLS = "on")
                 *USAGE_SECRET_NAMES,
                 # the PostgreSQL connection pool (pg_pool.py): PA_DB_POOL and PA_DB_POOL_*
@@ -67,16 +69,41 @@ def _secret(name: str) -> str | None:
     return str(value) if value else None
 
 
+_DATABASES: dict[str, object] = {}  # one db.Database per database, per process (it holds no data)
+
+
+def _database(key: str):
+    """The shared database (key: its URL or SQLite path) as a db.Database, for the usage ledger and W8's limits."""
+    from personal_agent import db
+
+    if key not in _DATABASES:
+        _DATABASES[key] = (db.Database.postgres(key) if key.startswith(("postgresql://", "postgres://"))
+                           else db.Database.sqlite(Path(key)))
+    return _DATABASES[key]
+
+
 @st.cache_resource
-def _shared(root: str, budget: int, concurrent: int):
-    """One ledger and one concurrency limit for every session of this server process."""
+def _shared(root: str, budget: int, concurrent: int, database_key: str | None = None):
+    """One ledger and one concurrency limit for every session of this server process; W8a: with database_key, in
+    the shared database, for every process, host and app on it."""
+    if database_key is not None:
+        from personal_agent.shared_state import SharedConcurrency, SharedDailyLedger
+
+        return SharedDailyLedger(_database(database_key), budget), SharedConcurrency(_database(database_key),
+                                                                                     concurrent)
     return DailyLedger(os.path.join(root, "usage.json"), budget), Concurrency(concurrent)
 
 
-def _token_budget(root: str, tokens_per_minute: int) -> TokenBudget:
-    """The per-minute token budget shared by every session and process of this server (budget.py). Its state is
-    the file, so it is turned on afresh on every run rather than cached: a cached object would outlive a code update
-    that reloads budget.py (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
+def _token_budget(root: str, tokens_per_minute: int, database_key: str | None = None) -> TokenBudget:
+    """The per-minute token budget shared by every session and process of this server (budget.py), or W8a: by every
+    process, host and app on the shared database. Its state is the file (or the database row), so it is turned on
+    afresh on every run rather than cached: a cached object would outlive a code update that reloads budget.py
+    (demo/streamlit_app.py drops stale modules) and leave the new module's budget off."""
+    if database_key is not None:
+        from personal_agent.shared_state import DbTokenBudget
+
+        return enable_token_budget(DbTokenBudget(_database(database_key), tokens_per_minute,
+                                                 primary_model=demo_provider().litellm_model, admission=True))
     return enable_token_budget(TokenBudget(Path(root) / "tokens.json", tokens_per_minute,
                                            primary_model=demo_provider().litellm_model, admission=True))
 
@@ -99,13 +126,11 @@ _LEDGERS: dict[str, object] = {}  # one usage ledger per database, per process (
 
 def _usage_ledger(storage):
     """G3.4: the shared usage ledger, in the same database as the people's data."""
-    from personal_agent import db
     from personal_agent.usage_controls import UsageLedger
 
     key = storage.url or str(storage.path)
     if key not in _LEDGERS:
-        database = db.Database.postgres(storage.url) if storage.url else db.Database.sqlite(storage.path)
-        _LEDGERS[key] = UsageLedger(database)
+        _LEDGERS[key] = UsageLedger(_database(key))
     return _LEDGERS[key]
 
 
@@ -184,6 +209,7 @@ class DemoProfile(page.Profile):
         except AuthError as exc:
             st.error(f"Sign-in is not configured safely, so the demo is stopped: {exc}")
             st.stop()
+        self.auth_settings = auth_settings
         self.user = auth_gate.require_user(auth_settings, self.page_title)
         try:
             self.storage = load_storage(self.root)
@@ -203,12 +229,23 @@ class DemoProfile(page.Profile):
             st.error("Per-person usage limits are kept in the shared database, so they need database storage "
                      "(PA_STORAGE = \"database\") and sign-in. The demo is stopped.")
             st.stop()
+        if self.storage.database:  # W8f: a session ended by an account deletion (here or in the API) stops here
+            auth_gate.refuse_if_ended(self.user, self._session_ended, self.page_title)
         if self.storage.database and "tenant_store" not in state:
             state.tenant_store = _open_tenant_store(self.storage, self.user.tenant)
         if self.usage_policy is not None and "usage" not in state:  # dropped with the person (USER_STATE_KEYS)
             state.usage = _usage_scope(self.usage_policy, self.storage, self.user, state.tenant_store)
-        self.ledger, self.concurrency = _shared(str(self.root), self.limits.daily_budget, self.limits.max_concurrent)
-        _token_budget(str(self.root), self.limits.tokens_per_minute)  # every Groq call must fit it before it is sent
+        try:  # W8a/W8f: "database" (shared with every server and app on the database) by default on PostgreSQL with
+            # usage limits on, as the API; otherwise "local" (files and memory, as before W8)
+            shared = load_shared_state(self.storage, self.usage_policy is not None,
+                                       default_shared_state(self.storage, self.usage_policy is not None))
+        except DemoConfigError as exc:
+            st.error(f"Shared limits are not configured safely, so the demo is stopped: {exc}")
+            st.stop()
+        database_key = (self.storage.url or str(self.storage.path)) if shared == "database" else None
+        self.ledger, self.concurrency = _shared(str(self.root), self.limits.daily_budget, self.limits.max_concurrent,
+                                                database_key)
+        _token_budget(str(self.root), self.limits.tokens_per_minute, database_key)  # every Groq call must fit it
         self.quota = state.setdefault("quota", SessionQuota(self.limits.max_messages_per_session))
         if "sandbox" not in state:
             sweep(self.root, self.limits.sandbox_ttl_s)  # anonymous visitor folders only, never a tenant's
@@ -218,6 +255,16 @@ class DemoProfile(page.Profile):
                 state.sandbox = LocalStore(self.root, self.user.tenant).workspace
             else:
                 state.sandbox = new_sandbox(self.root)
+
+    def _session_floor(self):
+        from personal_agent.shared_state import SessionFloor
+
+        return SessionFloor(_database(self.storage.url or str(self.storage.path)))
+
+    def _session_ended(self, user) -> bool:
+        """W8f: whether an account deletion (in this app or the API) ended this sign-in: Google's issue time is
+        before the deletion's cut-off. Raises when the database can't be read (the gate then stops the page)."""
+        return self._session_floor().ended(user.tenant.id, user.signed_in_at.timestamp())
 
     def tenant_tasks(self, state):
         """Database storage: the signed-in person's tasks, from their own tenant store (owner = tenant id)."""
@@ -396,6 +443,17 @@ class DemoProfile(page.Profile):
         if self.storage.database:  # the person's content-free logs
             import shutil
             shutil.rmtree(_tenant_log_folder(self.root, self.user.tenant), ignore_errors=True)
+            try:  # W8f: every session of this person, in this app and the API, issued before now ends
+                self._session_floor().end_all(self.user.tenant.id, self.auth_settings.max_session_s)
+            except Exception:
+                logging.getLogger("personal_agent.demo").warning("ending the deleted account's sessions failed")
+            try:  # W8e/W8f: the deleted tasks' leases (task ids and times under the person's id), as in the API
+                from personal_agent.shared_state import transaction
+
+                with transaction(_database(self.storage.url or str(self.storage.path))) as conn:
+                    conn.execute("DELETE FROM pa_task_leases WHERE owner = ?", (self.user.tenant.id,))
+            except Exception:
+                logging.getLogger("personal_agent.demo").warning("deleting the task leases failed")
         auth_gate.sign_out()
 
     def reset(self, state) -> None:

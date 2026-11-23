@@ -107,6 +107,27 @@ def require_user(settings: AuthSettings, title: str = "Personal Agent") -> AuthU
     return user
 
 
+ENDED = "This sign-in ended when the account was deleted. Sign in again to start afresh."
+UNCHECKED = "Your sign-in can't be checked right now, so the app is stopped. Please try again shortly."
+
+
+def refuse_if_ended(user: AuthUser, ended, title: str = "Personal Agent") -> None:
+    """W8f: stop here when this person's session was ended by an account deletion (in this app or the API, on any
+    server): `ended(user)` says so, from the shared database. When it can't be checked, the page stops too (fail
+    closed). Nothing of the person stays in the tab either way."""
+    try:
+        gone = bool(ended(user))
+    except Exception:
+        bind_session(st.session_state, None)
+        st.error(UNCHECKED)
+        _stop()
+    if gone:
+        bind_session(st.session_state, None)
+        st.logout()  # Streamlit's own identity cookie ends too
+        sign_in_view(title, ENDED)
+        _stop()
+
+
 def account_panel(user: AuthUser) -> None:
     """Who is signed in, and the sign-out button: for a page's settings panel."""
     st.caption(f"Signed in as {user.display_name}" + (f" ({user.email})" if user.email and user.email !=
