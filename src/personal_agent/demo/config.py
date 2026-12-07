@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from personal_agent.config import (
     HOSTED_BACKUP_MODES,
+    OLLAMA_API_KIND,
     PROJECT_ROOT,
     WORKSPACE_DIR,
     ConfigError,
@@ -21,6 +24,15 @@ from personal_agent.config import (
     check_model_settings,
     model_display_name,
 )
+
+# Which model the demo answers with: Groq (the default) or a model on Ollama on this computer or in the same Docker
+# network. Ollama needs no key and no paid service; it is still limited exactly as Groq is (usage_controls.py).
+PROVIDER_ENV = "PA_MODEL_PROVIDER"  # "groq" (default) or "ollama"
+OLLAMA_URL_ENV = "PA_OLLAMA_BASE_URL"  # e.g. http://ollama:11434 (the compose service) or http://127.0.0.1:11434
+OLLAMA_MODEL_ENV = "PA_OLLAMA_MODEL"  # e.g. qwen3.5:2b, already pulled; never a cloud model
+OLLAMA_HOSTS = ("ollama", "localhost", "127.0.0.1")  # the compose service, or this computer: nothing further
+OLLAMA_TIMEOUT_S = 180.0  # CPU inference: a tool turn took 29 to 66 s on the owner's laptop (2026-11-27)
+_OLLAMA_MODEL = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*:[a-z0-9][a-z0-9._-]*", re.IGNORECASE)
 
 DEMO_KEY_ENV = "GROQ_DEMO_API_KEY"  # Streamlit Community Cloud secret; never GROQ_API_KEY
 DEMO_MODEL = "qwen/qwen3.8-27b"
@@ -59,11 +71,21 @@ _CEILINGS = {"max_messages_per_session": 200, "max_input_chars": 4000, "max_outp
              "history_context_chars": 6_000, "facts_context_chars": 3_000}
 
 
+# With a local model the window is not Groq's: it bounds how much work waits for this machine's one model. Evidence
+# (2026-11-27, qwen3.5:2b on the owner's laptop): one agent turn reserves 4,450 to 8,200 estimated tokens (with its
+# held second call), and at most two requests run at once (PA_DEMO_MAX_CONCURRENT), so room for one guest and one
+# signed-in agent turn together is 16,000. docs/w9-zero-cost-demo.md, "Calibration".
+OLLAMA_TOKENS_PER_MINUTE_CEILING = 16_000
+
+
 def load_limits(env: Mapping[str, str] | None = None) -> DemoLimits:
     """The limits, with PA_DEMO_* overrides. A value that is not a whole number from 1 to its ceiling stops the
     demo from starting (fail closed) instead of falling back to a default."""
     env = os.environ if env is None else env
     values = {}
+    ceilings = dict(_CEILINGS)
+    if provider_choice(env) == "ollama":
+        ceilings["tokens_per_minute"] = OLLAMA_TOKENS_PER_MINUTE_CEILING
     for f in fields(DemoLimits):
         raw = env.get(LIMIT_PREFIX + f.name.upper())
         if raw is None or str(raw).strip() == "":
@@ -72,18 +94,53 @@ def load_limits(env: Mapping[str, str] | None = None) -> DemoLimits:
             value = int(str(raw).strip())
         except ValueError:
             raise DemoConfigError(f"{LIMIT_PREFIX}{f.name.upper()} must be a whole number.") from None
-        if not 1 <= value <= _CEILINGS[f.name]:
-            raise DemoConfigError(f"{LIMIT_PREFIX}{f.name.upper()} must be from 1 to {_CEILINGS[f.name]}.")
+        if not 1 <= value <= ceilings[f.name]:
+            raise DemoConfigError(f"{LIMIT_PREFIX}{f.name.upper()} must be from 1 to {ceilings[f.name]}.")
         values[f.name] = value
     return DemoLimits(**values)
 
 
-def demo_provider() -> ProviderConfig:
-    """Groq through the demo's own key, one try per request (a rate limit is reported, not retried).
-    reasoning_effort "none" is set rather than left to Groq's default, so a change there cannot quietly add hidden
-    reasoning tokens to every call (the pre-implementation checks found no difference from leaving it out)."""
+def provider_choice(env: Mapping[str, str] | None = None) -> str:
+    env = os.environ if env is None else env
+    choice = (env.get(PROVIDER_ENV) or "groq").strip().lower()
+    if choice not in ("groq", "ollama"):
+        raise DemoConfigError(f"{PROVIDER_ENV} must be groq or ollama.")
+    return choice
+
+
+def demo_provider(env: Mapping[str, str] | None = None) -> ProviderConfig:
+    """The demo's one model: Groq through the demo's own key, or with PA_MODEL_PROVIDER = ollama a local Ollama
+    model. One try per request (a rate limit is reported, not retried). reasoning_effort "none" is set rather than
+    left to the provider's default, so a change there cannot quietly add hidden reasoning tokens to every call."""
+    if provider_choice(env) == "ollama":
+        return ollama_provider(env)
     return _checked(ProviderConfig(name="groq-demo", kind="groq", model=DEMO_MODEL, hosting="remote", cost="free",
                                    timeout_s=30.0, max_retries=0, api_key_env=DEMO_KEY_ENV, reasoning_effort="none"))
+
+
+def ollama_provider(env: Mapping[str, str] | None = None) -> ProviderConfig:
+    """The model on Ollama, marked "remote" on purpose: a "local" provider skips the usage limits (llm.py). Its
+    address must be this computer or the compose service named ollama, and its model one that runs there: an
+    Ollama "-cloud" model would send messages to Ollama's servers, so it is refused."""
+    env = os.environ if env is None else env
+    url = (env.get(OLLAMA_URL_ENV) or "").strip()
+    model = (env.get(OLLAMA_MODEL_ENV) or "").strip()
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise DemoConfigError(f"{OLLAMA_URL_ENV} is not a usable address.") from None
+    if parts.scheme != "http" or parts.hostname not in OLLAMA_HOSTS or port is None or parts.username \
+            or parts.password or parts.query or parts.fragment or parts.path not in ("", "/"):
+        raise DemoConfigError(f"{OLLAMA_URL_ENV} must be http://HOST:PORT with HOST one of "
+                              f"{', '.join(OLLAMA_HOSTS)} (Ollama stays on this computer or its Docker network).")
+    if not _OLLAMA_MODEL.fullmatch(model) or len(model) > 100:
+        raise DemoConfigError(f"{OLLAMA_MODEL_ENV} must be a model name with its tag, e.g. qwen3.5:2b.")
+    if model.lower().endswith("cloud") or ":cloud" in model.lower():
+        raise DemoConfigError(f"{OLLAMA_MODEL_ENV} is a cloud model: the demo runs only models on its own machine.")
+    return _checked(ProviderConfig(name="ollama-demo", kind=OLLAMA_API_KIND, model=model, hosting="remote",
+                                   cost="free", timeout_s=OLLAMA_TIMEOUT_S, max_retries=0,
+                                   base_url=f"http://{parts.netloc}/v1", reasoning_effort="none"))
 
 
 def demo_backup_provider() -> ProviderConfig:
@@ -107,8 +164,10 @@ def load_backup_mode(env: Mapping[str, str] | None = None) -> str:
     because a mode that does nothing would be a claim the app cannot keep."""
     env = os.environ if env is None else env
     mode = (env.get(BACKUP_MODE_ENV) or "off").strip().lower()
+    provider = demo_provider(env)
+    backup = demo_backup_provider() if provider.kind == "groq" else None  # a local model has no backup
     try:
-        check_backup(demo_provider(), demo_backup_provider(), mode, BACKUP_MODE_ENV, HOSTED_BACKUP_MODES)
+        check_backup(provider, backup, mode, BACKUP_MODE_ENV, HOSTED_BACKUP_MODES)
     except ConfigError as exc:
         raise DemoConfigError(str(exc)) from None
     return mode
@@ -127,14 +186,14 @@ HOSTED_EVIDENCE_CHARS = 2000
 HOSTED_RESEARCH_MAX_ITER = 4  # search, read, answer, and one spare step
 
 
-def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
+def demo_settings(env: Mapping[str, str] | None = None, provider: ProviderConfig | None = None) -> Settings:
     """The hosted app's settings, built in code. The provider is the only one there is (no local model, no cloud
     gateway). Memory is on in keyword-search mode (there is no Ollama for embeddings on the host) and is given to
     the model, because the visitor's memory already lives on the host. The backup model is configured and off. Web research is on with the hosted app's own
     Wikimedia contact (PA_DEMO_WEB_CONTACT); without it, search is off and the app says so. Research is smaller
     than in the private app (the HOSTED_* values above)."""
     env = os.environ if env is None else env
-    provider = demo_provider()
+    provider = provider or demo_provider(env)
     backup_mode = load_backup_mode(env)
     contact = (env.get(WEB_CONTACT_ENV) or "").strip()
     return Settings(active=provider, fallback=None, providers={provider.name: provider}, allow_paid=False,
@@ -146,7 +205,8 @@ def demo_settings(env: Mapping[str, str] | None = None) -> Settings:
                                     max_fetches_per_request=HOSTED_PAGE_READS,
                                     local_research_fetches=HOSTED_PAGE_READS,
                                     max_text_chars=HOSTED_EVIDENCE_CHARS),
-                    cloud=None, backup=demo_backup_provider(), backup_mode=backup_mode)
+                    cloud=None, backup=demo_backup_provider() if provider.kind == "groq" else None,
+                    backup_mode=backup_mode)
 
 
 # --- G3.3 integration: where signed-in people's data lives ---
@@ -290,7 +350,7 @@ def load_usage(env: Mapping[str, str] | None = None, max_concurrent: int | None 
                               f"{USAGE_PREFIX}PRICE_OUTPUT_PER_M (the hosted model's US dollars per million tokens) "
                               "must be set")
     user_defaults = UserLimits()
-    provider, model = provider_of(demo_provider().litellm_model)
+    provider, model = provider_of(demo_provider(env).litellm_model)
     try:
         user = UserLimits(
             daily_requests=values.get("USER_DAILY_REQUESTS", user_defaults.daily_requests),

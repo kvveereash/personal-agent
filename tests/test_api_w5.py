@@ -207,7 +207,8 @@ def test_a_request_that_is_not_a_task_is_refused_for_free(world):
 def test_research_needs_the_web_this_session_does_not_have(world):
     r = as_(world, "alice").post("/api/tasks", json={"request": "research solar panels and save it in my notes",
                                                      "client_token": token()})
-    assert r.status_code == 422 and r.json()["error"]["code"] == "refused" and "cannot run here" in r.text
+    assert r.status_code == 422 and r.json()["error"]["code"] == "refused" and "Web research isn't available here" in r.text
+    assert "condition_unmet" not in r.text  # never the checker's own code
     assert world[3].sent == []
 
 

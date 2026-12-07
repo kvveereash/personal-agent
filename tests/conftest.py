@@ -14,6 +14,7 @@ are checked to be unchanged when the test session ends.
 import hashlib
 import os
 import socket
+import sys
 import threading
 
 import dotenv
@@ -147,6 +148,28 @@ def diagnostics_off():
     yield
     diagnostics.disable()
     budget.disable()
+
+
+@pytest.fixture(autouse=True)
+def task_sweepers_stopped(monkeypatch):
+    """An API app's task hub starts a background sweeper (api/tasks.py), and many tests never close their app. Those
+    threads lived on for the whole run, and one taking a database connection in a later test broke what that test
+    counted (test_pg_pool). Every hub made during a test is closed when the test ends."""
+    tasks = sys.modules.get("personal_agent.api.tasks")  # already imported by any test module that builds an app
+    if tasks is None:
+        yield
+        return
+    made, real = [], tasks.TaskHub.__init__
+
+    def tracked(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(tasks.TaskHub, "__init__", tracked)
+    yield
+    for hub in made:
+        hub.close()  # safe twice, and when its sweeper never started
+    assert not any(hub.sweeping for hub in made), "a task sweeper did not stop"
 
 
 @pytest.fixture(autouse=True)

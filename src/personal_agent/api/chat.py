@@ -24,6 +24,7 @@ saves it and settles its usage exactly as if the reply had been read. The reply 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import threading
@@ -32,12 +33,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.api.config import ApiConfig
-from personal_agent.api.deps import _connector, current_user, tenant_store, usage_ledger
+from personal_agent.api.deps import (_connector, current_user, give_back_allowance, take_allowance, tenant_store,
+                                     usage_ledger)
 from personal_agent.api.errors import ApiError
+from personal_agent.api.guests import is_guest
 from personal_agent.auth import AuthUser
 
 log = logging.getLogger("personal_agent.api")
@@ -91,6 +95,7 @@ class Chat:
     worker: object
     quota: object
     used: float
+    guest: bool = False  # a temporary demo account's: only so many of these are open at once
     last: dict | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     seq: int = 0  # W8d: finished replies taken so far (whoever took one: the stream or the run's publisher)
@@ -141,6 +146,19 @@ class ChatHub:
         self._chats: dict[str, Chat] = {}
         self._lock = threading.Lock()
         self._budget_on = False
+        # the guest demo's own ceilings below the app's: answers at once, messages a day and open chats
+        self.guest_slots = self.guest_ledger = None
+        self.guest_max_chats = max_chats
+        if cfg.guest is not None:
+            from personal_agent.api.deps import shared_database
+            from personal_agent.api.guests import GuestLedger, GuestSlots
+            from personal_agent.shared_state import SharedConcurrency
+
+            own = SharedConcurrency(shared_database(cfg), cfg.guest.app_slots, kind="guest", key="guests")
+            self.guest_slots = GuestSlots(own, self.concurrency)
+            self.guest_ledger = GuestLedger(shared_database(cfg), cfg.guest.total_daily_messages, self.ledger,
+                                            refunds=cfg.guest.daily_refunds)
+            self.guest_max_chats = cfg.guest.shared(max_chats)
         # W8d: with the limits shared (database mode), the person's chat run is shared too: any worker can show its
         # progress, answer its question and hand over its reply; one message at a time per person across workers
         self.runs = None
@@ -154,14 +172,19 @@ class ChatHub:
 
     # --- building a person's chat ---
 
+    def _provider(self):
+        """The demo's one model, as configured (a configuration built without it, in tests: Groq's)."""
+        from personal_agent.demo.config import demo_provider
+
+        return self.cfg.provider or demo_provider()
+
     def _token_budget(self) -> None:
         """G0.3: every Groq call must fit the shared per-minute budget before it is sent (as on the hosted page)."""
         if self._budget_on:
             return
         from personal_agent import budget
-        from personal_agent.demo.config import demo_provider
 
-        model = demo_provider().litellm_model
+        model = self._provider().litellm_model
         if self.cfg.shared_state == "database":  # W8a: one window for every worker, host and app on the database
             from personal_agent.api.deps import shared_database
             from personal_agent.shared_state import DbTokenBudget
@@ -184,18 +207,27 @@ class ChatHub:
         except Exception:
             raise ApiError(503, "data_unavailable", "Your data can't be opened right now. Nothing was changed.") \
                 from None
+        guest = is_guest(user)
+        if guest and cfg.guest is None:  # current_user refuses first; never a demo account on a person's limits
+            raise ApiError(401, "not_signed_in", "Please sign in to continue.")
         usage = None
+        provider = self._provider()
         if cfg.usage is not None:
-            from personal_agent.demo.config import demo_provider
             from personal_agent.usage_controls import UsageScope, provider_of
 
-            usage = UsageScope(user_id=tenant.id, provider=provider_of(demo_provider().litellm_model)[0],
-                               ledger=usage_ledger(cfg), policy=cfg.usage, record=store.record_usage)
+            usage = UsageScope(user_id=tenant.id, provider=provider_of(provider.litellm_model)[0],
+                               ledger=usage_ledger(cfg), policy=cfg.guest.policy if guest else cfg.usage,
+                               record=store.record_usage)
         logs = (Path(cfg.root) / "tenant-logs" / tenant.id).resolve()  # content-free logs, as on the hosted app
         logs.mkdir(parents=True, exist_ok=True)
         storage, limits, ledger, concurrency = storage_for(store), cfg.limits, self.ledger, self.concurrency
+        refund = None
+        if guest:  # their own ceilings first, then the app's; a temporary refusal gives the message back
+            ledger, concurrency = self.guest_ledger, self.guest_slots
+            refund = functools.partial(self.guest_ledger.refund, tenant.id)
         return lambda confirm, write: DemoChatSession(logs, confirm, write, limits, quota, ledger, concurrency,
-                                                      storage=storage, usage=usage)
+                                                      storage=storage, usage=usage, web=not guest, provider=provider,
+                                                      everyday=guest, refund=refund)
 
     def _new_chat(self, user: AuthUser, quota=None) -> Chat:
         from personal_agent.demo.limits import SessionQuota
@@ -206,7 +238,7 @@ class ChatHub:
 
             quota = UnlimitedQuota() if self.runs is not None else SessionQuota(self.cfg.limits.max_messages_per_session)
         worker = ChatWorker(self._session_factory(user, quota))
-        return Chat(user.tenant.id, worker, quota, self._clock())
+        return Chat(user.tenant.id, worker, quota, self._clock(), guest=is_guest(user))
 
     def _evict_idle(self) -> None:
         """Close chats left idle too long (called with the hub lock held)."""
@@ -216,13 +248,19 @@ class ChatHub:
                 chat.worker.stop()
                 del self._chats[tenant_id]
 
+    def _full(self, user: AuthUser) -> bool:
+        """No room for another chat (called with the hub lock held): the process's chats, or the guests' share."""
+        if len(self._chats) >= self.max_chats:
+            return True
+        return is_guest(user) and sum(c.guest for c in self._chats.values()) >= self.guest_max_chats
+
     def get(self, user: AuthUser) -> Chat:
         self._token_budget()
         with self._lock:
             chat = self._chats.get(user.tenant.id)
             if chat is None:
                 self._evict_idle()
-                if len(self._chats) >= self.max_chats:
+                if self._full(user):
                     raise ApiError(503, "busy", FULL)
                 chat = self._chats[user.tenant.id] = self._new_chat(user)
             chat.used = self._clock()
@@ -247,7 +285,7 @@ class ChatHub:
                 del self._chats[user.tenant.id]
             else:
                 self._evict_idle()
-                if len(self._chats) >= self.max_chats:
+                if self._full(user):
                     raise ApiError(503, "busy", FULL)
             chat = self._chats[user.tenant.id] = self._new_chat(user, quota)
             return chat
@@ -439,12 +477,19 @@ router = APIRouter(prefix="/api/chat")
 
 
 @router.post("/messages")
-async def send_message(body: MessageIn, user: AuthUser = Depends(current_user), chats: ChatHub = Depends(hub)):
+async def send_message(body: MessageIn, request: Request, user: AuthUser = Depends(current_user),
+                       chats: ChatHub = Depends(hub)):
     chat = chats.get(user)
     await chats.ready(chat)
     run_id = chats.claim(chat)  # W8d: one message at a time per person, on every worker
     try:
-        start_seq = chats.submit(chat, body.text)
+        taken = await run_in_threadpool(take_allowance, request, user, "message")  # a demo account's day
+        try:
+            start_seq = chats.submit(chat, body.text)
+        except ApiError:
+            if taken:
+                await run_in_threadpool(give_back_allowance, request, user, "message")
+            raise
     except ApiError:
         if run_id is not None:
             chats.runs.finish(chat.tenant_id, run_id, None)

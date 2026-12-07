@@ -1,6 +1,8 @@
 # Secrets
 .env
 .env.*
+# demo database dumps (deploy/local-demo/backup.ps1)
+deploy/local-demo/backups/
 !.env.example
 
 # Python
@@ -26,3 +28,5 @@ benchmarks/results/
 
 # Streamlit secrets (the demo key lives only in Streamlit Community Cloud secrets)
 .streamlit/secrets.toml
+# the native demo keeps its settings outside the repository; this catches a copy made inside it (deploy/native/run.py)
+deploy/native/*.env

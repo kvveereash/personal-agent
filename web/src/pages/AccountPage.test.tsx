@@ -4,7 +4,6 @@ import {describe, expect, it} from 'vitest';
 
 import {ME, apiError, fakeApi, json, signedIn, type Handler} from '../test/fakeApi';
 import {renderApp} from '../test/render';
-import {FORGET_PENDING} from './MemoryPage';
 
 const ACCOUNT = {...ME, model: 'Qwen 3.8 27B', provider: 'Groq', where: 'Runs in the cloud',
   data_location: 'Kept under your account.', memory_facts: 2, history_messages: 4,
@@ -59,7 +58,7 @@ describe('the account page', () => {
     await userEvent.type(within(dialog).getByLabelText('Type DELETE to confirm'), 'DELETE');
     await userEvent.click(within(dialog).getByRole('button', {name: 'Delete my account'}));
     expect(await screen.findByText(/One of your tasks is already running/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', {name: 'Continue with Google'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Sign in with Google'})).not.toBeInTheDocument(); // still signed in
   });
 
   it('clears the chat history after its own confirmation', async () => {
@@ -74,15 +73,12 @@ describe('the account page', () => {
 });
 
 describe('features the API does not have yet', () => {
-  it('shows forgetting a memory as unavailable, and sends nothing', async () => {
-    const api_ = fakeApi(signedIn, ({path}) => (path === '/api/memory' ? json({facts: [{id: 7, content: 'likes green tea',
+  it('offers no button for forgetting a memory, which the page cannot do', async () => {
+    fakeApi(signedIn, ({path}) => (path === '/api/memory' ? json({facts: [{id: 7, content: 'likes green tea',
       category: 'preference', source: 'user request', created_at: '2026-11-20T10:00:00Z', updated_at: ''}], total: 1})
       : undefined));
     renderApp('/memory');
-    const forget = await screen.findByRole('button', {name: 'Forget #7 (not available yet)'});
-    expect(forget).toHaveAttribute('aria-disabled', 'true');
-    expect(FORGET_PENDING).toMatch(/isn't available yet/);
-    await userEvent.click(forget).catch(() => undefined);
-    expect(api_.calls.filter(c => c.method !== 'GET')).toEqual([]);
+    expect(await screen.findByText('likes green tea')).toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: /Forget/})).not.toBeInTheDocument();
   });
 });

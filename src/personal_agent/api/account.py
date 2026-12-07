@@ -26,9 +26,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.api import session
 from personal_agent.api.config import ApiConfig
-from personal_agent.api.deps import config, current_user, shared_database, tenant_store, usage_ledger
+from personal_agent.api.deps import config, current_user, full_account, shared_database, tenant_store, usage_ledger
 from personal_agent.api.errors import ApiError, envelope
-from personal_agent.api.routes import DATA_LOCATION, me
+from personal_agent.api.guests import is_guest
+from personal_agent.api.routes import DATA_LOCATION, me, where_answered
 from personal_agent.auth import AuthUser
 
 log = logging.getLogger("personal_agent.api")
@@ -84,10 +85,36 @@ def _drop_open_work(request: Request, tenant_id: str) -> None:
 def _sign_out(request: Request, response: Response, cfg: ApiConfig) -> bool:
     """W8b: the session ended in the shared database and the cookie cleared; False when the revocation couldn't be
     recorded (the cookie is cleared anyway)."""
-    if cfg.oidc is None:
+    if cfg.sessions is None:
         return True
-    return session.end_session(request, response, secret=cfg.oidc.session_secret, max_age_s=cfg.auth.max_session_s,
-                               secure=cfg.oidc.secure, revocations=request.app.state.revocations)
+    return session.end_session(request, response, secret=cfg.sessions.session_secret, max_age_s=cfg.session_max_age_s,
+                               secure=cfg.sessions.secure, revocations=request.app.state.revocations)
+
+
+def remove_account_data(cfg: ApiConfig, chats, tenant_id: str, store, request_id: str = "?") -> None:
+    """Everything kept under one account (account deletion, and an expired demo account's removal): every row of this
+    person, their tasks included, in ONE transaction (on any failure nothing is deleted, and it is raised); then their
+    usage totals, chat run, task leases and content-free logs, each logged by type if it fails."""
+    store.delete_account()
+    try:  # usage totals are numbers under a hashed id; they also age out (UsageLedger.prune)
+        ledger = usage_ledger(cfg)
+        if ledger is not None:
+            ledger.forget_user(tenant_id)
+    except Exception as exc:
+        log.warning("forgetting usage totals failed: %s (request %s)", type(exc).__name__, request_id)
+    if chats.runs is not None:  # W8d: the person's shared chat-run row (their own text, briefly kept) goes too
+        try:
+            chats.runs.delete(tenant_id)
+        except Exception as exc:
+            log.warning("deleting the chat run failed: %s (request %s)", type(exc).__name__, request_id)
+    try:  # W8e: the leases of the deleted tasks (task ids and times under the person's id) go too
+        from personal_agent.shared_state import transaction
+
+        with transaction(shared_database(cfg)) as conn:
+            conn.execute("DELETE FROM pa_task_leases WHERE owner = ?", (tenant_id,))
+    except Exception as exc:
+        log.warning("deleting the task leases failed: %s (request %s)", type(exc).__name__, request_id)
+    shutil.rmtree((Path(cfg.root) / "tenant-logs" / tenant_id), ignore_errors=True)  # content-free logs
 
 
 router = APIRouter(prefix="/api/account")
@@ -97,14 +124,16 @@ router = APIRouter(prefix="/api/account")
 def account(user: AuthUser = Depends(current_user), store=Depends(tenant_store),
             cfg: ApiConfig = Depends(config)) -> dict:
     storage = _storage(store)
-    return {**me(user), "model": cfg.model_name, "provider": cfg.provider_name,
-            "where": "Runs in the cloud: the hosted app has no local model", "data_location": DATA_LOCATION,
+    where = ("Runs on the demo's own computer, with a local model on Ollama" if cfg.local_model else
+             "Runs in the cloud: the hosted app has no local model")
+    return {**me(user), **where_answered(cfg), "model": cfg.model_name, "provider": cfg.provider_name,
+            "where": where, "data_location": DATA_LOCATION,
             "memory_facts": storage["memory_facts"], "history_messages": storage["history_messages"],
             "storage": storage}
 
 
 @router.get("/export")
-def export(request: Request, user: AuthUser = Depends(current_user), store=Depends(tenant_store)):
+def export(request: Request, user: AuthUser = Depends(full_account), store=Depends(tenant_store)):
     from personal_agent.demo.export import export_tenant
 
     try:
@@ -120,9 +149,9 @@ def export(request: Request, user: AuthUser = Depends(current_user), store=Depen
 @router.get("/sessions")
 def sessions(user: AuthUser = Depends(current_user), cfg: ApiConfig = Depends(config)) -> dict:
     current = me(user)
+    provider = "the temporary demo" if is_guest(user) else user.issuer.removeprefix("https://").rstrip("/")
     return {"current": {"signed_in_at": current["signed_in_at"], "expires_at": current["expires_at"],
-                        "provider": user.issuer.removeprefix("https://").rstrip("/"),
-                        "ends_on_sign_out": cfg.oidc is not None},
+                        "provider": provider, "ends_on_sign_out": cfg.sessions is not None},
             "others_listed": False, "others_can_be_ended": False, "note": SESSIONS_NOTE}
 
 
@@ -142,13 +171,13 @@ def logout(request: Request, cfg: ApiConfig = Depends(config)):
     if not _sign_out(request, response, cfg):  # cleared here, but not recorded for other workers: say so
         log.warning("sign-out not recorded (request %s)", _request_id(request))
         refused = envelope(503, "signout_not_recorded", session.NOT_RECORDED, request)
-        session.clear_cookies(refused, secure=cfg.oidc.secure if cfg.oidc else False)
+        session.clear_cookies(refused, secure=cfg.sessions.secure if cfg.sessions else False)
         return refused
     return response
 
 
 @router.delete("/chats")
-def delete_chats(body: ConfirmIn, request: Request, user: AuthUser = Depends(current_user),
+def delete_chats(body: ConfirmIn, request: Request, user: AuthUser = Depends(full_account),
                  store=Depends(tenant_store)) -> dict:
     _confirmed(body)
     request.app.state.chat_hub.forget_replies(user.tenant.id)  # 409 while a reply is being written
@@ -162,42 +191,21 @@ def delete_chats(body: ConfirmIn, request: Request, user: AuthUser = Depends(cur
 
 
 @router.delete("", status_code=204)
-def delete_account(body: ConfirmIn, request: Request, user: AuthUser = Depends(current_user),
+def delete_account(body: ConfirmIn, request: Request, user: AuthUser = Depends(full_account),
                    store=Depends(tenant_store), cfg: ApiConfig = Depends(config)):
     _confirmed(body)
     tenant_id = user.tenant.id
     _drop_open_work(request, tenant_id)  # nothing of this person runs while their data goes (409 if it does)
     try:
-        # every row of this person, their tasks included, in ONE transaction: on any failure nothing is deleted
-        store.delete_account()
+        remove_account_data(cfg, request.app.state.chat_hub, tenant_id, store, _request_id(request))
     except Exception as exc:
         log.error("account deletion failed: %s (request %s)", type(exc).__name__, _request_id(request))
         raise ApiError(503, "delete_failed", DELETE_FAILED) from None
-    ledger = usage_ledger(cfg)
-    if ledger is not None:
-        try:  # usage totals are numbers under a hashed id; they also age out (UsageLedger.prune)
-            ledger.forget_user(tenant_id)
-        except Exception as exc:
-            log.warning("forgetting usage totals failed: %s (request %s)", type(exc).__name__, _request_id(request))
-    runs = request.app.state.chat_hub.runs
-    if runs is not None:  # W8d: the person's shared chat-run row (their own text, briefly kept) goes too
-        try:
-            runs.delete(tenant_id)
-        except Exception as exc:
-            log.warning("deleting the chat run failed: %s (request %s)", type(exc).__name__, _request_id(request))
-    try:  # W8e: the leases of the deleted tasks (task ids and times under the person's id) go too
-        from personal_agent.shared_state import transaction
-
-        with transaction(shared_database(cfg)) as conn:
-            conn.execute("DELETE FROM pa_task_leases WHERE owner = ?", (tenant_id,))
-    except Exception as exc:
-        log.warning("deleting the task leases failed: %s (request %s)", type(exc).__name__, _request_id(request))
-    shutil.rmtree((Path(cfg.root) / "tenant-logs" / tenant_id), ignore_errors=True)  # content-free logs
     log.info("account deleted (request %s)", _request_id(request))
     response = Response(status_code=204)
-    if cfg.oidc is not None:
+    if cfg.sessions is not None:
         try:  # W8b: every session of this person issued before now ends, on every worker and device
-            request.app.state.revocations.end_all(tenant_id, cfg.auth.max_session_s)
+            request.app.state.revocations.end_all(tenant_id, cfg.session_max_age_s)
         except session.RevocationUnavailable:
             log.warning("ending the deleted account's sessions failed (request %s)", _request_id(request))
     if not _sign_out(request, response, cfg):  # this session ends here too; the browser's cookie is cleared

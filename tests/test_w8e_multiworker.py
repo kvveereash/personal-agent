@@ -279,7 +279,12 @@ def answered(result: dict) -> bool:
 # --- shared limits ---
 
 def test_daily_limits_are_exact_across_three_workers(cluster):
-    c = cluster(PA_DEMO_DAILY_BUDGET=7, PA_USAGE_USER_DAILY_REQUESTS=2, PA_USAGE_PROVIDER_DAILY_REQUESTS=8)
+    # Only the daily limits may refuse here. The app-wide concurrency cap and the per-minute token window (each has its
+    # own test below) refuse according to timing, and a refused message uses up one of a person's three tries, so on a
+    # slow machine the day's budget was never reached. Room for all six people at once keeps them out of the way, and
+    # puts six reservations of the same budget in flight together.
+    c = cluster(PA_DEMO_DAILY_BUDGET=7, PA_USAGE_USER_DAILY_REQUESTS=2, PA_USAGE_PROVIDER_DAILY_REQUESTS=8,
+                PA_DEMO_MAX_CONCURRENT=6, PA_DEMO_TOKENS_PER_MINUTE=7500, PA_DEMO_MAX_OUTPUT_TOKENS=350)
     workers = c.spawn("w1", "w2", "w3")
     people = [c.sign_in(f"p{i}", workers[i % 3], workers[(i + 1) % 3]) for i in range(6)]
 
@@ -300,9 +305,10 @@ def test_daily_limits_are_exact_across_three_workers(cluster):
     assert all(n <= 2 for n in per_person.values()) and sum(per_person.values()) == done
     [(provider,)] = c.rows("SELECT requests FROM pa_usage_totals WHERE scope = 'provider'")
     assert provider == done <= 8
+    assert done == 7  # the whole budget bought answers: no refused message used any of it
     refused = [r["done"]["text"].lower() for r in replies if not answered(r)]
-    # refused by the day's budget, the person's own limit, or (three workers at once) the app-wide concurrency cap
-    assert refused and all(any(w in t for w in ("daily", "today", "limit", "busy")) for t in refused)
+    # refused by the day's budget or the person's own limit, and by nothing else
+    assert len(refused) == 11 and all("today's message limit" in t or "your daily limit" in t for t in refused), refused
 
 
 def test_a_429_on_one_worker_blocks_every_worker(cluster):

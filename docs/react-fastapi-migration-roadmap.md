@@ -25,7 +25,8 @@ flowchart TB
     S[Streamlit staging<br/>demo-staging] --> M[(Neon main branch)]
   end
   subgraph Preview
-    PF[FastAPI + React preview<br/>own host, own URL] --> PB[(Neon branch: web-preview<br/>copied from main)]
+    PF[FastAPI + React preview<br/>Fly.io, own URL] --> PB[(Neon branch: web-preview<br/>new empty database)]
+    LS[Streamlit, on this computer<br/>localhost:8502] --> PB
   end
   subgraph Local
     LF[FastAPI + React on this computer] --> LP[(local PostgreSQL / SQLite)]
@@ -35,7 +36,7 @@ flowchart TB
 | Environment | App | Database | Sign-in | Model |
 |---|---|---|---|---|
 | Local | FastAPI + Vite dev server | local PostgreSQL 16/18 or SQLite | fake claims in tests; Google with `http://localhost:<port>/auth/callback` for manual trials | fake model; Groq only with approval |
-| Preview (**approval**) | FastAPI serving the React build, on a container host near US East | **Neon branch `web-preview`**, created from main (copy-on-write) | the same Google client with an added redirect URI, Testing mode, synthetic accounts | Groq with the existing per-person and app limits |
+| Preview (**approval**) | FastAPI serving the React build, on a container host near US East | **Neon branch `web-preview`** with a new, empty database (not a copy, not schema-only: see the runbook §1.1) | the same Google client with an added redirect URI, Testing mode, synthetic accounts | Groq with the existing per-person and app limits |
 | Staging (today) | Streamlit | Neon main | unchanged | unchanged |
 
 The preview's start-up check refuses to run if its database host is the main branch's host (same idea as
@@ -53,7 +54,7 @@ The preview's start-up check refuses to run if its database host is the main bra
 | W6 | Account actions (**built**: profile, export, sessions, sign-out, clear history, delete account; contracts in the architecture doc §3.12) | memory forget, clear history, export, delete account (typed confirmation), settings | port of `test_g35_app` account flows; deletion leaves other tenants untouched (PostgreSQL). **Met:** 20 tests on SQLite and 16 of them again on a local PostgreSQL 16, all passing. Memory forget and settings were not in the W6 brief: still to do | no |
 | W7 | React client (**built**, §3.3) | turn `ui-astryx` into `web/`: real API client, sign-in page, chat, tasks, memory, usage, account | Vitest + Playwright against the local API with a fake model; accessibility check. **Met in part:** 38 Vitest tests, a contract test against the real API, and a browser run of every page against the local API with a fake model; Playwright and a full accessibility audit not done | no |
 | W8 | Shared limits (plan: `docs/w8-shared-infrastructure-plan.md`; **W8a–W8f built**) | daily budget, concurrency and G0.3 window in the database (G3.7 I1); retention scheduling (I2); then session revocation, task leases and chat runs (W8b–W8d) | two processes share one limit in tests. **W8a met:** three spawned processes and two API instances share one daily budget, window and concurrency cap; Streamlit and the API on one database share one daily budget. **W8b met:** sign-out and account deletion on one instance end the session on every instance and after a restart; a store that can't be read refuses. **W8c met:** another instance never interrupts a running task; a task left by a stopped worker is recovered by the sweep or an execute and finishes with nothing repeated. **W8d met:** one message at a time per person across instances; progress, questions and replies served by any instance; a stopped worker's run shows as interrupted, never resent. **W8e met:** real uvicorn workers on one SQLite file and one PostgreSQL schema keep every limit exact, end sessions everywhere, recover a task whose worker was killed mid-step, survive restarting every worker, keep people apart, refuse when the database is unreachable and agree with clocks 90 s apart; four fixes it found are in. **W8f met:** Streamlit shares the limits by default on PostgreSQL with usage limits on; an account deletion in either app ends the person's sessions in both; one person's daily limits count both apps. Staging verification plan for W9 written (plan §14.4) | no |
-| W9 | Preview deployment | container image, host, `web-preview` Neon branch, secrets, redirect URI | the G3.6 checklist on preview with two synthetic accounts; read-only DB checks; logs clean | **yes** (host, Neon branch, secrets, Groq checks) |
+| W9 | Preview deployment (**stages 1 and 2 built locally 2026-11-24: the API serves the React build with a page CSP and system fonts; a structured request log with the worker id; the task sweeper starts with the app and recovery is safe with several workers. Stage 3 built locally and accepted: the production command `uvicorn … --factory --workers 2 --no-access-log` tested with two real worker processes, and the preview database guard that refuses the main endpoint. Stage 4 accepted (2026-11-25): the image is built and smoke-tested locally with fakes. `fly.toml` written and checked offline (2026-11-26), not validated by flyctl. Nothing is pushed or deployed; the preview needs a named allowlist, and Streamlit runs locally on port 8502 against the preview database (2026-11-26). The image was rebuilt from the working folder and re-tested locally the same day, allowlist rule included (runbook §0.2)**) | container image, host, `web-preview` Neon branch, secrets, redirect URI | the G3.6 checklist on preview with two synthetic accounts; read-only DB checks; logs clean | **yes** (host, Neon branch, secrets, Groq checks) |
 | W10 | Cutover | point the new app at Neon main, switch users over, Streamlit read-only, then retired | a week of preview with no blocker; rollback rehearsed | **yes** |
 
 ### 3.1 W5 status
@@ -124,8 +125,8 @@ The preview's start-up check refuses to run if its database host is the main bra
 
 ## 4. Data and cutover
 
-- **Preview data:** the `web-preview` branch starts as a copy of main, so existing accounts and their rows are there.
-  Writes on preview stay on that branch and are **discarded** at cutover (the branch is deleted, with approval); they
+- **Preview data:** a new, empty database on the `web-preview` branch; synthetic test accounts only (decided
+  2026-11-24). Writes on preview stay on that branch and are **discarded** at cutover (the branch is deleted, with approval); they
   are never merged back.
 - **No dual-write:** at no point does one request write to two databases. Before cutover, Streamlit writes to main
   and preview writes to its branch.

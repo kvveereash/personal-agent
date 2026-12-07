@@ -4,6 +4,7 @@
 
 import {type ReactNode} from 'react';
 import {AppShell} from '@astryxdesign/core/AppShell';
+import {Banner} from '@astryxdesign/core/Banner';
 import {Divider} from '@astryxdesign/core/Divider';
 import {SideNav, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
 import {NavIcon} from '@astryxdesign/core/NavIcon';
@@ -19,6 +20,7 @@ import {
   ClipboardDocumentCheckIcon,
   ClockIcon,
   CloudIcon,
+  ComputerDesktopIcon,
   DocumentTextIcon,
   PencilSquareIcon,
   ShieldCheckIcon,
@@ -27,6 +29,7 @@ import {
 
 import {useAuth, useMe} from '../auth';
 import {chatTitle, useChat} from '../chat/ChatProvider';
+import {when} from '../components/kit';
 import {useRouter, type Route} from '../router';
 
 const PAGES: {page: Route['page']; label: string; icon: typeof ChatBubbleLeftRightIcon; route: Route}[] = [
@@ -49,6 +52,12 @@ export default function Shell({children}: {children: ReactNode}) {
   return (
     <AppShell
       contentPadding={0}
+      banner={
+        me.guest ? (
+          <Banner status="info" container="section" title="Temporary demo account"
+            description={`Made-up data, removed after ${when(me.expires_at)}. Don't enter personal information.`} />
+        ) : undefined
+      }
       sideNav={
         <SideNav
           collapsible
@@ -69,8 +78,8 @@ export default function Shell({children}: {children: ReactNode}) {
               />
               <SideNavItem label="Sign out" icon={ArrowRightStartOnRectangleIcon} onClick={() => void signOut()} />
               <SideNavItem
-                label="Groq · Cloud"
-                icon={CloudIcon}
+                label={me.local_model ? 'Ollama · Local' : 'Groq · Cloud'}
+                icon={me.local_model ? ComputerDesktopIcon : CloudIcon}
                 endContent={<StatusDot variant={busy ? 'accent' : 'success'} label={busy ? 'Answering' : 'Ready'}
                   isPulsing={busy} />}
               />

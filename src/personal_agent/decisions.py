@@ -128,6 +128,7 @@ CHECK_CODES = frozenset({
     "plan_replaced", "plan_notes_added",  # the planner's checks
     "links_unverified", "quotes_flagged",  # research.finalize_answer's markers
     "unsearched_sources_flagged", "unbacked_claim_flagged", "unbacked_action_flagged",  # action_claims, todo_commands
+    "reply_from_verified_data",  # verified_reply: a local model's data reply written from the stores
     "unsupported_terms_noted", "coverage_noted",  # research run by code
     # G0.3e: the answer against add_todo's and create_note's own results (action_claims.check_action_results)
     "action_claim_replaced", "action_result_noted", "action_rejection_noted",

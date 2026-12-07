@@ -1,6 +1,7 @@
 // Scaffolded from the Astryx `login-sso` page template: its centred card frame and spacing kept; the email and password
-// steps replaced by the one way in this app has, the backend's Google sign-in (/auth/login, W3). No credential is
-// typed here and nothing about the account is stored in the browser.
+// steps replaced by the ways in this app has: the backend's Google sign-in (/auth/login, W3) and, where the server
+// offers it (GET /auth/options), a temporary demo account (POST /auth/guest). No credential is typed here and nothing
+// about the account is stored in the browser.
 
 import {Center} from '@astryxdesign/core/Center';
 import {VStack} from '@astryxdesign/core/Layout';
@@ -12,7 +13,10 @@ import {Divider} from '@astryxdesign/core/Divider';
 import {Icon} from '@astryxdesign/core/Icon';
 import {NavIcon} from '@astryxdesign/core/NavIcon';
 import {ShieldCheckIcon} from '@heroicons/react/24/outline';
+import {useEffect, useState} from 'react';
 
+import {api} from '../api/client';
+import type {AuthOptions} from '../api/types';
 import {useAuth, type SignedOutReason} from '../auth';
 
 // /auth/callback's short codes (api/oidc.py, auth.identify): each with a sentence for the person
@@ -46,9 +50,40 @@ export function reasonText(reason: SignedOutReason | null): {status: 'info' | 'w
   }
 }
 
+const GOOGLE_ONLY: AuthOptions = {google: true, guest: false, guest_minutes: null};
+
+/** How long a demo account lasts, in words. */
+export function lifetime(minutes: number): string {
+  if (minutes % 60 === 0) return minutes === 60 ? 'an hour' : `${minutes / 60} hours`;
+  return `${minutes} minutes`;
+}
+
 export default function LoginPage({reason}: {reason: SignedOutReason | null}) {
-  const {signIn} = useAuth();
+  const {signIn, tryDemo} = useAuth();
   const message = reasonText(reason);
+  const [options, setOptions] = useState<AuthOptions | null>(null);
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<AuthOptions>('/auth/options')
+      .then(found => !cancelled && setOptions(found))
+      .catch(() => !cancelled && setOptions(GOOGLE_ONLY)); // the demo is off: the server has no such route
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const startDemo = async () => {
+    setStarting(true);
+    try {
+      await tryDemo();
+    } finally {
+      setStarting(false);
+    }
+  };
+
   return (
     <Center axis="both" padding={6} height="100%">
       <Card padding={8} width="100%" maxWidth={420}>
@@ -66,14 +101,27 @@ export default function LoginPage({reason}: {reason: SignedOutReason | null}) {
 
           {message && <Banner status={message.status} title={message.text} />}
 
-          <Button label="Continue with Google" variant="primary" size="lg" onClick={signIn} />
+          {options?.google && <Button label="Sign in with Google" variant="primary" size="lg" onClick={signIn} />}
+          {options?.guest && (
+            <Button label="Try Demo" variant={options.google ? 'secondary' : 'primary'} size="lg" isLoading={starting}
+              onClick={() => void startDemo()} />
+          )}
 
           <Divider />
 
-          <Text type="supporting" color="secondary">
-            You sign in with Google on Google's own page. This app never sees your password; it keeps only your name,
-            email and a private account id, in a secure cookie your browser can't read.
-          </Text>
+          {options?.google && (
+            <Text type="supporting" color="secondary">
+              You sign in with Google on Google's own page. This app never sees your password; it keeps only your name,
+              email and a private account id, in a secure cookie your browser can't read.
+            </Text>
+          )}
+          {options?.guest && (
+            <Text type="supporting" color="secondary">
+              Try Demo opens a temporary account with made-up data, removed after {lifetime(options.guest_minutes ?? 60)}.
+              Don't enter personal information: your messages are answered by{' '}
+              {options.local_model ? "a model on the demo's own computer" : 'Groq in the cloud'}.
+            </Text>
+          )}
         </VStack>
       </Card>
     </Center>

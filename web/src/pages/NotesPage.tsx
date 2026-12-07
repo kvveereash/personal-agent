@@ -34,8 +34,8 @@ export default function NotesPage({name}: {name: string | null}) {
   const list = notes.data?.notes ?? [];
 
   return (
-    <Page title="Notes" description={'Your notes. To write one, ask in the chat, for example "save a note called '
-      + 'trip with: passport, tickets".'}>
+    <Page title="Notes" description={'Your notes. To write one, ask in the chat, for example "make a note that the '
+      + 'tickets are in the blue folder".'}>
       {notes.loading && !notes.data ? (
         <Loading label="Loading your notes" />
       ) : notes.error ? (

@@ -9,6 +9,9 @@ nothing is contacted. Names and problems are printed, never a value: no key, sec
     python scripts/staging_check.py --connect                    # also open ONE connection to the database (read-only)
     python scripts/staging_check.py --local                      # a trial of the hosted app on this computer:
                                                                  # the sign-in callback is http://localhost:<port>
+    python scripts/staging_check.py --preview --secrets FILE     # the W9 preview run locally on port 8502 (see
+                                                                 # scripts/preview_streamlit.py): the preview database
+                                                                 # only, shared limits, usage limits on
 
 --connect contacts the configured database (only `SELECT` statements: server version and whether the connection is
 encrypted). Use it only once connecting to that database has been approved.
@@ -35,6 +38,8 @@ LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 SECURE_SSLMODES = {"require", "verify-ca", "verify-full"}
 MIN_COOKIE_SECRET = 32  # characters; Streamlit signs the identity cookie with it
 PLACEHOLDER = "REPLACE"  # the template's placeholders (docs/g3.6-staging-secrets.example.toml)
+PREVIEW_PORT = 8502  # the W9 preview's Streamlit app runs on this computer, beside the hosted API
+PREVIEW_REDIRECT = f"http://localhost:{PREVIEW_PORT}/oauth2callback"
 
 
 @dataclass(frozen=True)
@@ -55,10 +60,48 @@ def _providers(auth: Mapping) -> list[Mapping]:
     return [auth] + [v for v in auth.values() if isinstance(v, Mapping)]
 
 
+def preview_checks(secrets: Mapping, settings: Mapping[str, str]) -> list[Check]:
+    """The W9 preview's own rules, on top of the others: the preview database and no other (the API's own guard,
+    api/database_guard.py), the limits shared with the API through that database, usage limits on, and the exact
+    sign-in callback of the local app."""
+    from personal_agent.api import database_guard
+    from personal_agent.demo.config import (DemoConfigError, default_shared_state, load_shared_state, load_storage,
+                                            load_usage)
+
+    out: list[Check] = []
+    section = secrets.get("auth") if isinstance(secrets.get("auth"), Mapping) else {}
+    out.append(Check("ok", "preview", f"redirect_uri is {PREVIEW_REDIRECT}")
+               if section.get("redirect_uri") == PREVIEW_REDIRECT else
+               Check("fail", "preview", f"[auth] redirect_uri must be {PREVIEW_REDIRECT}"))
+    if str(settings.get(database_guard.ENVIRONMENT_ENV) or "").strip().lower() != "preview":
+        out.append(Check("fail", "preview", f"{database_guard.ENVIRONMENT_ENV} must be \"preview\""))
+        return out
+    try:
+        storage = load_storage(Path(tempfile.gettempdir()) / "pa-staging-check", settings)
+        database_guard.check(settings, storage)
+    except (DemoConfigError, database_guard.GuardError) as exc:
+        out.append(Check("fail", "preview", str(exc)))
+        return out
+    out.append(Check("ok", "preview", "database guard passed: the preview database, not a main one"))
+    try:
+        usage = load_usage(settings)
+        shared = load_shared_state(storage, usage is not None, default_shared_state(storage, usage is not None), settings)
+    except DemoConfigError as exc:
+        out.append(Check("fail", "preview", str(exc)))
+        return out
+    out.append(Check("ok", "preview", "limits are shared with the API through the database")
+               if shared == "database" else
+               Check("fail", "preview", "the limits must be shared (PA_USAGE_CONTROLS = \"on\" and PA_SHARED_STATE "
+                                        "unset or \"database\")"))
+    return out
+
+
 def check(secrets: Mapping, env: Mapping[str, str], *, has_module: Callable[[str], bool] | None = None,
-          root: Path | None = None, local: bool = False) -> list[Check]:
+          root: Path | None = None, local: bool = False, preview: bool = False) -> list[Check]:
     """local: a trial run on this computer (streamlit run demo/streamlit_app.py), where the sign-in callback is
-    http://localhost:<port>/oauth2callback. Everything else is checked as for staging."""
+    http://localhost:<port>/oauth2callback. preview: that, plus preview_checks. Everything else is checked as for
+    staging."""
+    local = local or preview
     from personal_agent.auth import AuthError, load_auth_settings
     from personal_agent.demo.config import (DEMO_KEY_ENV, DemoConfigError, demo_provider, load_limits, load_storage,
                                             load_usage)
@@ -204,6 +247,8 @@ def check(secrets: Mapping, env: Mapping[str, str], *, has_module: Callable[[str
         add("fail", "model", f"{DEMO_KEY_ENV} is missing")
     if settings.get("PA_DEMO_BACKUP_MODE", "off").strip().lower() != "off":
         add("fail", "model", "PA_DEMO_BACKUP_MODE must be off (no automatic fallback)")
+    if preview:
+        out.extend(preview_checks(secrets, settings))
     return out
 
 
@@ -241,6 +286,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, *,
     parser.add_argument("--secrets", type=Path, default=ROOT / ".streamlit" / "secrets.toml")
     parser.add_argument("--connect", action="store_true", help="also open one read-only database connection")
     parser.add_argument("--local", action="store_true", help="a trial on this computer: localhost callback")
+    parser.add_argument("--preview", action="store_true", help="the W9 preview run locally on port 8502")
     try:
         args = parser.parse_args(argv)
     except SystemExit:
@@ -255,14 +301,15 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, *,
             return 2
     else:
         out("WARN  secrets   no secrets file; using the environment only")
-    checks = check(secrets, env, has_module=has_module, local=args.local)
+    checks = check(secrets, env, has_module=has_module, local=args.local, preview=args.preview)
     if args.connect:
         url = _settings(secrets, env).get("PA_DATABASE_URL")
         checks += connect_check(url) if url else [Check("fail", "database", "PA_DATABASE_URL is not set")]
     for c in checks:
         out(f"{c.level.upper():5} {c.area:9} {c.text}")
     failed = [c for c in checks if c.level == "fail"]
-    ready = "Ready for a local trial" if args.local else "Ready for staging"
+    ready = ("Ready for the local preview" if args.preview else "Ready for a local trial" if args.local
+             else "Ready for staging")
     out(f"{len(failed)} problem(s)." if failed else f"{ready} ({'with' if args.connect else 'offline'} checks).")
     return 1 if failed else 0
 

@@ -5,11 +5,14 @@ Validation errors name the field and the problem, never the value that was sent.
 from __future__ import annotations
 
 import logging
+import math
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from personal_agent.api import error_log
 
 log = logging.getLogger("personal_agent.api")
 
@@ -19,13 +22,17 @@ STATUS_CODES = {400: "bad_request", 401: "not_signed_in", 403: "forbidden", 404:
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, retry_after_s: float | None = None):
         super().__init__(code)
         self.status, self.code, self.message = status, code, message
+        self.retry_after_s = retry_after_s
 
 
-def envelope(status: int, code: str, message: str, request: Request | None = None) -> JSONResponse:
+def envelope(status: int, code: str, message: str, request: Request | None = None,
+             retry_after_s: float | None = None) -> JSONResponse:
     headers = {}
+    if retry_after_s is not None:
+        headers["Retry-After"] = str(max(1, math.ceil(retry_after_s)))
     request_id = getattr(getattr(request, "state", None), "request_id", None)
     if request_id:
         headers["X-Request-ID"] = request_id
@@ -35,7 +42,7 @@ def envelope(status: int, code: str, message: str, request: Request | None = Non
 def install(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
-        return envelope(exc.status, exc.code, exc.message, request)
+        return envelope(exc.status, exc.code, exc.message, request, exc.retry_after_s)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
@@ -51,8 +58,7 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
-        # the type only: an exception's text can hold a query, a path or a provider message
-        log.error("unhandled %s on %s %s (request %s)", type(exc).__name__, request.method, request.url.path,
-                  getattr(request.state, "request_id", "?"))
+        # what and where, never the exception's text or the raw path (a note's name travels in it): api/error_log.py
+        error_log.unhandled(exc, request.scope, getattr(request.state, "request_id", None))
         return envelope(500, "internal", "Something went wrong on our side. Nothing was changed; please try again.",
                         request)

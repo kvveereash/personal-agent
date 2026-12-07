@@ -232,7 +232,80 @@ web/
 
 **Serving:** in development, Vite forwards `/api`, `/auth` and `/healthz` to FastAPI with the Host header kept. So
 the page and the API share one origin, `PA_API_PUBLIC_URL=http://localhost:5173`. In production FastAPI will serve
-the built `web/dist` from the same origin; that is W9, not done yet.
+the built `web/dist` from the same origin (**W9 stage 1, built**: `src/personal_agent/api/web.py`, below).
+
+**Serving the build (W9 stage 1).** Off unless `PA_WEB_DIR` names the build folder (it must hold `index.html` and
+`assets/`, or the API refuses to start). Then:
+- `/` and every client-side route (`/chat`, `/tasks`, `/chat/history/0`, a reload or a deep link) answer with the
+  index. This is a **404 handler**, not a catch-all route, so a wrong method on a real route is still 405 and nothing
+  under `/api`, `/auth`, `/healthz` or `/assets` changes: an unknown path there stays the JSON 404 envelope. A path
+  whose last segment has a file extension is a 404 too, never the page;
+- `/assets/...` through Starlette's `StaticFiles` (no listing, no symlinks, a path outside the folder is a 404, 304 on
+  conditional requests); Vite's hashed files are cached for a year (`immutable`), others revalidated;
+- the page is **public** (it is the login page too, and holds no personal data); every data route still needs the
+  session;
+- headers: the API keeps `default-src 'none'; frame-ancestors 'none'` and `no-store` on every reply, which would stop
+  the page running a single script, so the index carries its own policy and `no-cache` (`security.py` leaves a policy
+  a handler already set). The page policy: scripts from this origin only (no inline script, no `eval`, checked on the
+  real build), inline styles allowed (components set style attributes), `connect-src 'self'`, own images and fonts,
+  no `<base>`, no foreign form target, no plug-ins, never framed. No external host: the system font stack replaces
+  Google Fonts (see below). Assets keep the strict default policy: only the page document has the page policy.
+
+**Fonts (W9 stage 2).** The Astryx theme's `fonts.css` is one `@import` of Google Fonts (Figtree): another origin on
+every visit (Google would see each visitor's address), blocked by the page policy. `web/vite.config.ts` aliases that
+import to `web/src/system-fonts.css`, which sets `--font-family-body` and `--font-family-heading` to the system UI
+stack, so nothing generated (`astryx-themes.ts`) or installed is edited. The theme sets those variables on `<html>`
+inside its own `@layer`; a rule outside every layer beats a layered one whatever its specificity, so a plain
+`[data-astryx-theme]` selector is enough (a first attempt, `:root [data-astryx-theme]`, matched only descendants and
+did nothing: found in a real browser, not by the unit tests). Tests: the alias exists for every fonts import in the
+generated theme file, and the production build has no `@import`, no absolute `url()` and no host but XML-namespace and
+documentation strings.
+
+**Checked in a real browser (W9 stage 2, a throwaway local server with the real policy plus `report-uri`):** sign-in
+through the fake-Google redirect chain, then a fresh full load of `/tasks`, `/memory`, `/notes`, `/todos`, `/usage`,
+`/account` and `/chat/history/0`: **zero violation reports**; the reporter itself was proven by a deliberate violation
+(reported). A stricter policy without `'unsafe-inline'` in `style-src` is violated once per page load
+(`style-src-elem`, an inline `<style>` element injected at run time), so that allowance is required. It permits styles,
+never scripts. Hardening option for later: a hash of that element if its content is static.
+
+**Request log (W9 stage 2, `src/personal_agent/api/access_log.py`).** One JSON line per request:
+`{"t","pid","worker","method","path","status","ms","request_id"}`. `pid` and `worker` (the random part of
+`shared_state.WORKER_ID`) say which process answered, `request_id` is the `X-Request-ID` the client received, and `ms`
+runs to the last byte (a streamed reply is timed in full). **Never logged, by construction** (the module reads only the
+method, route, path, status, clock and the response's request id): the query string (an OAuth callback's code and
+state), any header (cookies, Authorization, Origin, Referer), any body (messages, notes), the client address, any
+identity (email, name, tenant id). `path` is the route template when a route matched (`/api/notes/{name}`, never the
+note's name), the constant `[page]` for a client-side route the page serves, the names of the build's own top-level
+files, and for a request nothing matched only one of the app's own prefixes (`/api/*`, `/auth/*`, `/assets/*`,
+`/healthz/*`), else `[unmatched-file]` for a file-like path such as `/name.txt`, else `[other]`: never a segment the
+caller made up. `method` is a standard method or `OTHER`. The error lines use the same rules. Off with `PA_ACCESS_LOG=off`. The lines go to stdout when nothing else configured logging
+in the process (a container), else to the host's setup. uvicorn's own access log (which prints the full request line,
+query included) must stay off: the production command (stage 3) passes `--no-access-log`.
+
+**The sweeper at startup, and recovery that is safe with several workers (W9 stage 2).** The app's lifespan starts the
+task sweep (`TaskHub.start()`), so a restart recovers what a stopped worker left (once at once, then every minute)
+without anyone opening a task page; it stops it and waits for the thread at shutdown (`close()`: idempotent, a closed hub
+starts nothing, a sweep in progress finishes the person it is on, a sweep that won't stop is reported). The lazy start
+on the first task request remains for an app built without a lifespan. Recovery decides a cut-off step from a
+reading, and a reading can be old when applied. Two workers deciding the same step at once was already safe (the
+second finds it no longer running). What was not safe: a worker's stale reading applied after another worker recovered
+the step, the person resumed it, and a new run held a live lease: the stale decision would have marked a live step cut
+off, or a later attempt of it, with a verdict computed for the earlier one (and a wrongly failed step with an unknown
+effect risks a duplicate write on retry). Every recovery decision is now applied only if the step is still on the attempt
+that was read and nobody holds a live lease on its task, checked inside the owner's transaction, the lock every task
+write takes (`TaskStore._stale_recovery`; `succeed_step` and `fail_step` take `recovering_attempt`, `pause` takes
+`only_if_abandoned`). A decision refused for that reason is skipped, never forced. There is deliberately no elected
+sweeper: a leader that stalls would stop everyone's recovery, and a repeated sweep of a few indexed rows costs less.
+
+**The container image (W9 stage 4; built and smoke-tested locally, 2026-11-25; rebuilt and re-tested 2026-11-26).** `Dockerfile` has three stages: Node 22 builds the web app
+(`npm ci --ignore-scripts` from the lockfile); Python 3.12 installs `.[api,postgres]` with `constraints.txt` into a
+virtual environment; the runtime copies that environment and the built page, and runs as user 10001, which owns only its
+home and `/var/lib/personal-agent`. `.dockerignore` is an allow-list. The settings that are the same everywhere are in
+the image (two workers, request log on, the preview database guard on, CrewAI telemetry and first-run trace collection
+off); every secret comes from the host. The entrypoint (`api/preflight.py`) checks the settings once and exits 3 on a
+refusal, then becomes `uvicorn … --workers 2 --no-access-log --timeout-worker-healthcheck 30 --loop asyncio`. The
+package declares `demo/seed.json` as package data: without it an installed (not editable) copy can't seed a person's
+engine. Checked without Docker by `tests/test_w9_docker.py`, and run locally with fakes (`tests/w9_container/`).
 
 ### 3.3 API routes
 
@@ -285,6 +358,128 @@ sequenceDiagram
   `Origin` checked against the app origin.
 - **Sign-out:** clears the cookie and drops that tenant's cached sessions (the equivalent of `bind_session`). As built in W6, it also ends the session in this process, so a copy of the cookie stops working (§3.12).
 - **Allowlist** (G3.7 S3) slots in after `identify`.
+
+#### Guest demo mode (`api/guests.py`, `api/guest_routes.py`, built 2026-11-27)
+
+One click on "Try Demo" gives a temporary account with the made-up to-dos and notes of `demo/seed.json`. **Off** unless
+`PA_GUEST_MODE=on`; off, the app's routes and behaviour are exactly as before.
+
+**The same session system, not a second one.** `POST /auth/guest` makes the identity on the server (issuer
+`urn:personal-agent:demo-guest`, a random subject), derives the tenant with `Tenant.from_claims`, and seals the claims
+into the same `pa_session` cookie (HttpOnly, SameSite=Lax, Secure over https, max age = the guest lifetime).
+`auth.identify` checks it on every request with the guest issuer and lifetime; revocation and sign-out are unchanged.
+The `pa_guests` row is the authority on expiry (the database's clock): no row, no session; an unreadable registry
+refuses (503). No request body or parameter is read.
+
+**CSRF and Origin** apply to every write whenever any session can exist (Google sign-in or the demo), signed in or
+not, starting a demo included.
+
+**What a guest can't do:** export, delete chats or delete an account (403); web search or fetching (off for their
+chat); more than their own day's messages, tasks, task runs, model calls and tokens.
+
+**Guests together never take what signed-in people keep.** `PA_GUEST_DAILY_SHARE_PERCENT` is the most all guests may
+use of each shared allowance: model requests, tokens and estimated cost per day (a "pool" row beside the person,
+provider and app totals, checked in the same locked transaction), answers being given at once (their own slots as well
+as the app's), open chats and task services per worker, and the daily message budget
+(`PA_GUEST_TOTAL_DAILY_MESSAGES`, which may not exceed that share; task model calls count in it too). In the
+per-minute token window, guests' own calls together may use at most `PA_GUEST_TOKENS_PER_MINUTE`; the window also
+counts everybody. Counted apart, somebody else's calls never cut a guest's agent turn short partway (seen on the
+local model before this was changed). The rest is the reserve for signed-in people: at least 1,000 with Groq (one chat
+reply), at least 7,500 with a local model (a whole agent turn). Counts are in the shared database, so every worker
+agrees. Removing a guest gives nothing back to the pool.
+
+**Creating accounts is limited per visitor and for everybody**, over rolling windows (no clock-hour reset), under one
+database lock, so any number of workers give the same answer. A visitor is the connection's own address; the last
+entry of `X-Forwarded-For` is believed only when the connection comes from an address in `PA_GUEST_TRUSTED_PROXIES`
+(IPv6 is grouped by /64). Only a keyed hash of it is stored (`pa_guest_creations`, kept at most a day); no address is
+logged. The server must run with `--no-proxy-headers` (the image does; the settings check refuses guest mode without
+it), or uvicorn rewrites the address from the header by itself. Nothing in a request chooses a tenant.
+
+**Sign-up attempts are limited too** (`PA_GUEST_ATTEMPTS_PER_MINUTE`, counted in `pa_guest_attempts`, which keeps only
+times). A refusal (429 with `Retry-After`) is remembered in the worker until it can change: for that visitor when it is
+their limit, for everybody when the demo is busy or full (a full demo is looked at again after 5 s). Further attempts
+are answered from memory, so however often somebody asks, a worker looks them up once per refusal.
+
+**A temporary refusal gives the message back** (2026-12-01). When a guest's chat message is refused because the model,
+the guest's own work or the limits are busy or unreadable, their daily count is given back; when the per-minute
+budget was full and nothing was sent or changed, the guests' and the app's counts too (`GuestLedger.refund`: one
+transaction, at most `PA_GUEST_DAILY_REFUNDS` per guest per UTC day, never below zero, nothing for an earlier day).
+So a guest sends at most their messages plus their refunds a day. Daily limits, over-long or personal messages and
+"help" still count. Instant commands (answered by code) don't depend on the model's daily requests or tokens, only on
+the message limits; a model call inside one is still refused.
+
+**Settings** (all required when on; a missing or unfair value refuses to start). `PA_API_PUBLIC_URL` and
+`PA_SESSION_SECRET` are the sign-in's own. Guest mode also needs `PA_USAGE_CONTROLS=on`, `PA_SHARED_STATE=database`,
+and on PostgreSQL `PA_ENVIRONMENT=preview` (the database guard). The examples assume `PA_DEMO_DAILY_BUDGET=100`, two
+answers at once and the default 5,800-token window.
+
+| Setting | Meaning | Example |
+|---|---|---|
+| `PA_GUEST_TTL_MINUTES` | lifetime of a guest account (10 to 1440) | 120 |
+| `PA_GUEST_MAX_ACTIVE` | guest accounts alive at once | 20 |
+| `PA_GUEST_CREATE_PER_HOUR` | new accounts in any 60 minutes, everybody together | 30 |
+| `PA_GUEST_CREATE_PER_VISITOR` / `PA_GUEST_VISITOR_WINDOW_MINUTES` | new accounts one visitor may start in that window | 3 / 60 |
+| `PA_GUEST_ATTEMPTS_PER_MINUTE` | sign-up attempts looked at in any minute, everybody together | 30 |
+| `PA_GUEST_TRUSTED_PROXIES` | `none`, or the proxy's addresses/networks (see below) | 172.30.0.1 |
+| `PA_GUEST_DAILY_SHARE_PERCENT` | all guests' share of the app's limits (1 to 90) | 60 |
+| `PA_GUEST_TOKENS_PER_MINUTE` | guests' own part of the per-minute window | 4800 (local model: 8000 of 16000) |
+| `PA_GUEST_DAILY_MESSAGES` | chat messages per guest per UTC day | 15 |
+| `PA_GUEST_DAILY_REFUNDS` | messages given back per guest per day after a temporary refusal (1 to 500) | 10 |
+| `PA_GUEST_TOTAL_DAILY_MESSAGES` | all guests together, per UTC day | 60 |
+| `PA_GUEST_DAILY_TASKS` / `PA_GUEST_DAILY_TASK_RUNS` | tasks created / started or resumed | 5 / 8 |
+| `PA_GUEST_DAILY_MODEL_REQUESTS` | model calls per guest (within the share rule) | 30 |
+| `PA_GUEST_DAILY_INPUT_TOKENS` / `PA_GUEST_DAILY_OUTPUT_TOKENS` | tokens per guest | 20000 / 4000 |
+
+**Trusted proxy behind Docker.** Through a port published on `127.0.0.1`, a container sees every connection coming
+from its network's gateway, and passes `X-Forwarded-For` unchanged (checked on this PC). In the local demo the
+published port is the gate's, which copies the bytes to the app, so the app trusts the gate's fixed address. Give the
+networks fixed subnets and publish the port on `127.0.0.1` only. A port published on all interfaces would let
+others arrive as the gateway and claim any address. Programs on the host itself can always claim one. Which Funnel
+mode keeps the header honest: [how a visitor's address reaches the app](w9-funnel-visitor-ip.md).
+
+#### The model: Groq, or a local model on Ollama (`PA_MODEL_PROVIDER`, built 2026-11-27)
+
+`groq` (default, as before) or `ollama` with `PA_OLLAMA_BASE_URL` (only `ollama`, `localhost` or `127.0.0.1`; in the
+local demo `ollama` is the gate, which passes one request to the Ollama on this PC) and
+`PA_OLLAMA_MODEL` (a name with its tag; Ollama's "-cloud" models are refused). No Groq key is needed. The model is
+reached through Ollama's OpenAI-compatible endpoint with LiteLLM and marked **remote**, so every usage, guest and
+per-minute limit applies exactly as for Groq; the hosted app refuses a model marked "local", which would skip them.
+Usage is recorded under provider `ollama` and priced from `PA_USAGE_PRICE_*` (0 for a local model, so the spending
+limit then never binds; request and token limits still do). Web pages, help and account say messages are processed on
+the demo's own computer. The window ceiling is 16,000 here (7,500 with Groq).
+
+**Reasoning markers** (`reasoning.py`). Thinking is off, but the model sometimes writes a draft closed by a bare
+`</think>`. The remote model path removes reasoning from every answer and from the model's tool arguments. With a local
+model a draft can't be told apart until the answer ends, and a claim can't be checked before then, so **nothing of its
+answer is shown until it is complete and checked**: it arrives in the final message, with progress shown meanwhile.
+Groq answers stream as they arrive, with markers held back.
+
+**Data replies from the stores** (`verified_reply.py`, local model). After an agent turn the to-dos, notes and memories
+are compared with what they were: a change is reported from that comparison; a change asked for and not made says
+"Nothing was changed" with the tools' own answers or the phrasing code carries out; a list asked for and never read is
+written from the store. The model's words are kept only for answers that touch no data. Task execution keeps its own
+verification. Groq replies are checked as before.
+
+**Guest accounts only** (2026-11-30; signed-in people are handled as before):
+
+- **Everyday commands** (`everyday_commands.py`): natural wording to add, list, complete or delete a to-do, save, read
+  or list notes, and remember or look up a fact is carried out by code inside the same route steps, after the same
+  limits. Success is said only once the store is read back.
+- **Short agent wording** (`agent.COMPACT_TASK`, local model): the same CrewAI agent and tools; the long task prompt
+  made `qwen3.5:2b` say it had no access to the data ([measurement](w9-zero-cost-demo.md)).
+- **In the page** (`web/src/chat/guest.tsx`): example messages, shortcuts, the time waited, and a button that puts a
+  refused message back in the box.
+- **No model slot for code-handled messages** (`ChatSession.instant_step`, `UsageLedger.acquire(model=False)`): they
+  take the person's own turn only. All daily limits still apply; a model call inside one is refused.
+
+With Google sign-in also configured, a preview still requires `PA_API_ALLOWED_EMAILS` for Google accounts; guests are
+admitted by the demo itself. A preview with the demo and no Google sign-in needs no list.
+
+**Removal.** After each task sweep (every minute, on every worker), guests expired for more than 2 minutes are claimed
+(one UPDATE each), checked for a live task lease, chat run or running message (left for later if so), re-derived from
+the guest issuer (a row that doesn't match is never deleted) and removed with the account-deletion code, their usage
+and chat run included. Signed-in people's data is never touched. **Removal runs whether or not the demo is on**, so
+turning it off leaves nothing behind; on a database that never had a guest it only looks (one query per sweep).
 
 ### 3.5 Tenant identity preservation
 
@@ -533,12 +728,12 @@ All versions pinned in `constraints.txt` / `package-lock.json`, as today.
 | New attack surface: a public API (CSRF, CORS, session fixation, rate abuse) | Medium | same-origin, SameSite cookie, CSRF header + Origin check, rate limits, security headers |
 | Session theft (cookie) | Medium | HttpOnly, Secure, short max age, rotation on sign-in |
 | The neutral theme loads its font (Figtree) from an external font service, so a visitor's browser contacts that service | Low | self-host the font files with the build before the preview deployment (W9) |
-| The API's Content-Security-Policy (`default-src 'none'`) is for JSON; the built pages need their own policy when FastAPI serves them | Medium | W9: a page CSP allowing only the app's own scripts and styles |
+| The API's Content-Security-Policy (`default-src 'none'`) is for JSON; the built pages need their own policy when FastAPI serves them | Medium | **Built in W9 stage 1** (`api/web.py`): the index has its own tight policy; the API's replies keep the strict one. Still to check in a browser (stage 5): zero violations, and `'unsafe-inline'` for styles only |
 | ~~Ended sessions remembered in memory only~~: fixed in W8b (the shared database; every worker; survives restarts) | — | see `docs/w8-shared-infrastructure-plan.md` §10 |
 | Long-running SSE + thread per reply could exhaust workers | Medium | bounded executor, per-tenant one-at-a-time, the existing concurrency slots |
 | Per-instance limits if scaled out | Medium | single worker until G3.7 I1 lands |
 | Task recovery assumes one process per tenant: opening a person's task service decides any step left `running` as interrupted, so a second process (another API worker, or the Streamlit app on the same database) running that person's task at the same moment would have its step judged early | Medium | single API worker, and don't run the Streamlit app and the API on the same database at once until W8 adds a lease or heartbeat on running steps |
 | Background task threads stop with the process | Low | by design: recovery decides the cut-off step on the next start, from the person's own stores; an unknown outcome waits for the person |
-| Preview environment pointed at the wrong database | Medium | separate Neon branch, `staging_check`-style startup check that refuses the main branch's host |
+| Preview environment pointed at the wrong database | Medium | **built (W9 stage 3):** `api/database_guard.py`. With `PA_ENVIRONMENT=preview` the API refuses to start unless `PA_DATABASE_URL` is a PostgreSQL URL naming exactly the host in `PA_PREVIEW_DATABASE_HOST` and not one in `PA_MAIN_DATABASE_HOSTS` (Neon hosts compared by endpoint id, so pooler/cluster variants of the main endpoint are caught; libpq `host`/`hostaddr`/`service` overrides refused). Missing or malformed settings fail closed; messages name settings only. Local test databases are untouched. Startup/shutdown are logged as JSON lifecycle lines. A multi-worker run also refuses `PA_SHARED_STATE=local`. Tested in-process and with real `uvicorn --workers 2` processes |
 | Groq "Preview" model | Medium (product) | G3.7 M1 |
 | Staging app privacy not verified | Low (Google sign-in still gates data) | G3.7 S1 |

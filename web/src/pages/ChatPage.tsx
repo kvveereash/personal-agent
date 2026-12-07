@@ -3,10 +3,13 @@
 // streams in as SSE deltas, the engine's status shows while it works, a question it asks gets Yes and No, and the
 // final "done" text replaces whatever was streamed. Earlier chats (from the sidebar) open read-only.
 
+import {useRef, useState} from 'react';
 import {HStack, VStack, Layout, LayoutContent} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {
   ChatComposer,
+  ChatComposerInput,
+  type ChatComposerInputHandle,
   ChatLayout,
   ChatMessage,
   ChatMessageBubble,
@@ -24,10 +27,12 @@ import {Markdown} from '@astryxdesign/core/Markdown';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Token} from '@astryxdesign/core/Token';
 import {Toolbar} from '@astryxdesign/core/Toolbar';
-import {ChatBubbleLeftRightIcon, CloudIcon, CodeBracketIcon} from '@heroicons/react/24/outline';
+import {ChatBubbleLeftRightIcon, CloudIcon, CodeBracketIcon, ComputerDesktopIcon} from '@heroicons/react/24/outline';
 
 import type {HistoryMessage, Reply} from '../api/types';
+import {useMe} from '../auth';
 import {chatTitle, useChat, type Turn} from '../chat/ChatProvider';
+import {Examples, Shortcuts, Waiting} from '../chat/guest';
 import {useRouter} from '../router';
 
 const root = {height: '100%', width: '100%'} as const;
@@ -36,23 +41,30 @@ const chatLayout = {flex: 1, minHeight: 0} as const;
 /** How a reply was made: a code route needs no model call; a model reply names the model. Never hidden. */
 function ReplyChips({reply}: {reply: Reply}) {
   const byCode = !reply.model;
+  const modelIcon = useMe().local_model ? ComputerDesktopIcon : CloudIcon;
   return (
     <HStack gap={1} wrap="wrap">
       <Token size="sm" color={byCode ? 'default' : 'blue'} label={byCode ? 'Handled by code' : reply.route}
-        icon={<Icon icon={byCode ? CodeBracketIcon : CloudIcon} size="xsm" />} />
+        icon={<Icon icon={byCode ? CodeBracketIcon : modelIcon} size="xsm" />} />
       {reply.model && <Token size="sm" color="gray" label={reply.model} />}
       <Token size="sm" color="gray" label={`${reply.seconds.toFixed(1)} s`} />
     </HStack>
   );
 }
 
-function AssistantTurn({turn, question, onAnswer}: {
+function AssistantTurn({turn, question, onAnswer, onAgain}: {
   turn: Extract<Turn, {role: 'assistant'}>;
   question: string | null;
   onAnswer: (yes: boolean) => void;
+  onAgain?: () => void; // a demo account: put the refused message back in the box, to send when the person likes
 }) {
   const working = turn.status === 'streaming' || turn.status === 'recovering';
   const reply = turn.reply;
+  const guest = useMe().guest === true;
+  const stage = turn.status === 'recovering'
+    ? 'The connection dropped. The reply is still being finished and saved; waiting for it…'
+    : turn.stage ?? 'Sending…';
+  const again = onAgain && <Button label="Edit and send again" variant="secondary" size="sm" onClick={onAgain} />;
   return (
     <ChatMessage sender="assistant" avatar={<Avatar name="Personal Agent" size="md" />}>
       {turn.text ? (
@@ -62,14 +74,14 @@ function AssistantTurn({turn, question, onAnswer}: {
       ) : null}
       {working && (
         <ChatMessageBubble variant="ghost">
-          <HStack gap={2} vAlign="center">
-            <Spinner size="sm" aria-label="Answering" />
-            <Text type="supporting" color="secondary">
-              {turn.status === 'recovering'
-                ? 'The connection dropped. The reply is still being finished and saved; waiting for it…'
-                : turn.stage ?? 'Sending…'}
-            </Text>
-          </HStack>
+          {guest && !question ? (
+            <Waiting stage={stage} since={turn.since} />
+          ) : (
+            <HStack gap={2} vAlign="center">
+              <Spinner size="sm" aria-label="Answering" />
+              <Text type="supporting" color="secondary">{stage}</Text>
+            </HStack>
+          )}
         </ChatMessageBubble>
       )}
       {working && question && (
@@ -89,13 +101,14 @@ function AssistantTurn({turn, question, onAnswer}: {
       )}
       {turn.status === 'error' && turn.error && (
         <ChatMessageBubble variant="ghost" width="100%">
-          <Banner status="error" title={turn.error} />
+          <Banner status="error" title={turn.error} endContent={again} />
         </ChatMessageBubble>
       )}
       {reply && reply.kind === 'error' && (
         <ChatMessageBubble variant="ghost" width="100%">
-          <Banner status="warning" title="This message wasn't answered by the model" description={
-            'The reply above explains why. Nothing was sent twice, and no other model was used.'} />
+          <Banner status="warning" title={guest ? "This message wasn't answered" :
+            "This message wasn't answered by the model"} description={guest ? 'The reply above explains why.' :
+            'The reply above explains why. Nothing was sent twice, and no other model was used.'} endContent={again} />
         </ChatMessageBubble>
       )}
       {reply && reply.sources.length > 0 && (
@@ -124,22 +137,28 @@ function AssistantTurn({turn, question, onAnswer}: {
   );
 }
 
-function Transcript({turns, question, onAnswer}: {
+function Transcript({turns, question, onAnswer, onAgain}: {
   turns: Turn[];
   question: string | null;
   onAnswer: (yes: boolean) => void;
+  onAgain?: (text: string) => void;
 }) {
   return (
     <ChatMessageList>
-      {turns.map(turn =>
-        turn.role === 'user' ? (
-          <ChatMessage key={turn.id} sender="user">
-            <ChatMessageBubble>{turn.text}</ChatMessageBubble>
-          </ChatMessage>
-        ) : (
-          <AssistantTurn key={turn.id} turn={turn} question={question} onAnswer={onAnswer} />
-        ),
-      )}
+      {turns.map((turn, i) => {
+        if (turn.role === 'user') {
+          return (
+            <ChatMessage key={turn.id} sender="user">
+              <ChatMessageBubble>{turn.text}</ChatMessageBubble>
+            </ChatMessage>
+          );
+        }
+        const asked = turns[i - 1];
+        return (
+          <AssistantTurn key={turn.id} turn={turn} question={question} onAnswer={onAnswer}
+            onAgain={onAgain && asked?.role === 'user' ? () => onAgain(asked.text) : undefined} />
+        );
+      })}
     </ChatMessageList>
   );
 }
@@ -167,7 +186,16 @@ function SavedChat({chat}: {chat: HistoryMessage[]}) {
 
 export default function ChatPage({historyIndex}: {historyIndex: number | null}) {
   const {turns, busy, question, messagesLeft, messagesLimit, history, notice, send, answer} = useChat();
+  const me = useMe();
+  const where = me.local_model ? "Ollama on the demo's own computer" : 'Groq in the cloud';
+  const guest = me.guest === true;
+  const [draft, setDraft] = useState('');
+  const input = useRef<ChatComposerInputHandle>(null);
   const {navigate} = useRouter();
+  const put = (text: string) => {
+    setDraft(text);
+    input.current?.focus();
+  };
   const saved = historyIndex != null ? history[historyIndex] : undefined;
   const viewingSaved = historyIndex != null;
   const title = viewingSaved ? (saved ? chatTitle(saved) : 'Saved chat') : 'Chat';
@@ -202,8 +230,14 @@ export default function ChatPage({historyIndex}: {historyIndex: number | null}) 
                       onSubmit={value => void send(value)}
                       isDisabled={busy}
                       placeholder="Message Personal Agent"
-                      headerContext={<Text type="supporting">Groq in the cloud · one model, no fallback</Text>}
+                      headerContext={<Text type="supporting">{where} · one model, no fallback</Text>}
                       status={notice ? {type: 'warning', message: notice} : undefined}
+                      {...(guest ? {value: draft, onChange: setDraft,
+                        input: <ChatComposerInput handleRef={input} />,
+                        // inside the composer's own frame, so they never lie over the messages
+                        footerActions: turns.length > 0
+                          ? <Shortcuts onSend={text => void send(text)} onDraft={put} isDisabled={busy} />
+                          : undefined} : {})}
                     />
                   )
                 }>
@@ -215,14 +249,24 @@ export default function ChatPage({historyIndex}: {historyIndex: number | null}) 
                       title="That chat isn't here" description="It may have been deleted. Pick another from the list." />
                   )
                 ) : turns.length === 0 ? (
-                  <EmptyState
-                    icon={<Icon icon={ChatBubbleLeftRightIcon} size="lg" color="secondary" />}
-                    title="A new chat"
-                    description={'Ask, plan or remember. Try "help", "add a to-do called water the plants" or '
-                      + '"remember that I like green tea". Your earlier chats are in the sidebar.'}
-                  />
+                  guest ? (
+                    <EmptyState
+                      icon={<Icon icon={ChatBubbleLeftRightIcon} size="lg" color="secondary" />}
+                      title="Try the demo"
+                      description="You have your own made-up to-dos and notes. Pick an example, or type your own message."
+                      actions={<Examples onSend={text => void send(text)} isDisabled={busy} />}
+                    />
+                  ) : (
+                    <EmptyState
+                      icon={<Icon icon={ChatBubbleLeftRightIcon} size="lg" color="secondary" />}
+                      title="A new chat"
+                      description={'Ask, plan or remember. Try "help", "add a to-do called water the plants" or '
+                        + '"remember that I like green tea". Your earlier chats are in the sidebar.'}
+                    />
+                  )
                 ) : (
-                  <Transcript turns={turns} question={question} onAnswer={yes => void answer(yes)} />
+                  <Transcript turns={turns} question={question} onAnswer={yes => void answer(yes)}
+                    onAgain={guest && !busy ? put : undefined} />
                 )}
               </ChatLayout>
             </VStack>

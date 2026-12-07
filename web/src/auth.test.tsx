@@ -13,7 +13,8 @@ describe('signing in and routing', () => {
   it('shows the sign-in page when nobody is signed in, whatever the address', async () => {
     fakeApi(({path}) => (path === '/api/me' ? signedOut() : undefined));
     renderApp('/account');
-    expect(await screen.findByRole('button', {name: 'Continue with Google'})).toBeInTheDocument();
+    expect(await screen.findByRole('button', {name: 'Sign in with Google'})).toBeInTheDocument();
+    expect(screen.queryByRole('button', {name: 'Try Demo'})).not.toBeInTheDocument(); // no /auth/options: demo off
     expect(screen.queryByText('Delete my account')).not.toBeInTheDocument();
   });
 
@@ -22,7 +23,7 @@ describe('signing in and routing', () => {
     const assign = vi.fn();
     vi.stubGlobal('location', {...window.location, assign, search: '', pathname: '/'});
     renderApp('/');
-    await userEvent.click(await screen.findByRole('button', {name: 'Continue with Google'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Sign in with Google'}));
     expect(assign).toHaveBeenCalledWith('/auth/login');
   });
 

@@ -40,7 +40,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from personal_agent import db
-from personal_agent.budget import DEFAULT_OUTPUT_ALLOWANCE, estimate_tokens
+from personal_agent.budget import DEFAULT_OUTPUT_ALLOWANCE, estimate_tokens, reset_ceiling, set_ceiling
 
 LOCK = "personal_agent:usage"  # every usage write runs under this one lock (short transactions)
 # W8e: the process answering a message renews its running-request slot every SLOT_RENEW_S; a slot not renewed for
@@ -60,6 +60,9 @@ QUOTA, SHARE_BUSY, CAPACITY, PROVIDER_BUSY, BUDGET, MODEL_UNAVAILABLE, OUTPUT_TO
     "quota", "busy", "provider_capacity", "provider_busy", "budget", "model_unavailable", "output_too_large",
     "unavailable")
 CODES = (QUOTA, SHARE_BUSY, CAPACITY, PROVIDER_BUSY, BUDGET, MODEL_UNAVAILABLE, OUTPUT_TOO_LARGE, UNVERIFIED)
+# Refusals that pass by themselves: something is running, or the limits couldn't be read just then. A daily limit is
+# not one of them.
+TEMPORARY = frozenset({SHARE_BUSY, PROVIDER_BUSY, UNVERIFIED})
 NOT_SENT, REST_NOT_SENT = "Nothing was sent", "The rest of this answer was not sent"
 NO_SWITCH = "No other model was used instead."
 MESSAGES = {
@@ -132,6 +135,31 @@ class ProviderLimits:
 
 
 @dataclass(frozen=True)
+class PoolLimits:
+    """What a group of people together may use of the shared allowances: per UTC day, requests being answered at once,
+    and how far they may fill the per-minute token window. The guest demo's guests are one pool, so what the pool
+    can't reach is always left for signed-in people."""
+    name: str
+    daily_requests: int
+    daily_tokens: int  # input plus output
+    daily_cost_usd: float
+    max_concurrent: int
+    tokens_per_minute: int | None = None
+
+    def __post_init__(self):
+        if not self.name or not self.name.isalpha():
+            raise UsageConfigError("a pool needs a plain name")
+        for name in ("daily_requests", "daily_tokens", "max_concurrent"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise UsageConfigError(f"pool {name} must be a whole number of at least 1")
+        if not _positive(self.daily_cost_usd):
+            raise UsageConfigError("pool daily_cost_usd must be a number above 0")
+        if self.tokens_per_minute is not None and self.tokens_per_minute < 1:
+            raise UsageConfigError("pool tokens_per_minute must be at least 1")
+
+
+@dataclass(frozen=True)
 class Price:
     """US dollars per million tokens. An estimate for limits, not a bill."""
     input_per_m: float
@@ -162,6 +190,7 @@ class UsagePolicy:
     prices: Mapping[tuple[str, str], Price]  # by (provider, model): a model without a price is refused
     daily_cost_usd: float  # the app's estimated spending per UTC day, everybody together
     user_share: float = 0.25  # the most of any shared daily allowance one person's own allowance may be
+    pool: PoolLimits | None = None  # also limited together with others (the guest demo's guests)
 
     def __post_init__(self):
         if isinstance(self.user_share, bool) or not isinstance(self.user_share, (int, float)) \
@@ -184,6 +213,11 @@ class UsagePolicy:
                 raise UsageConfigError(f"one person's requests at once must be fewer than {name}'s")
             if name == "cloudflare" and limits.daily_neurons is None:
                 raise UsageConfigError("Cloudflare needs a shared daily neuron ceiling")
+        pool = self.pool
+        if pool is not None and (user.daily_requests > pool.daily_requests
+                                 or user.daily_input_tokens + user.daily_output_tokens > pool.daily_tokens
+                                 or user.daily_cost_usd > pool.daily_cost_usd):
+            raise UsageConfigError("one person's own allowance is larger than their whole pool's")
 
 
 def _positive(value) -> bool:
@@ -197,6 +231,9 @@ def provider_of(model: str) -> tuple[str, str]:
     model = model if isinstance(model, str) else ""
     if model.startswith("openai/@cf/"):
         return "cloudflare", model[len("openai/"):]
+    rest = model[len("openai/"):]
+    if model.startswith("openai/") and ":" in rest and not rest.startswith("ft:"):  # Ollama's "name:tag" ids
+        return "ollama", rest  # reached through the OpenAI-compatible endpoint (demo/config.ollama_provider)
     provider, _, name = model.partition("/")
     return (provider, name) if name else ("unknown", model or "unknown")
 
@@ -245,6 +282,7 @@ SCHEMA = (
     "renewed_at DOUBLE PRECISION NOT NULL)",
 )
 COLUMNS = ("requests", "input_tokens", "output_tokens", "cost_usd", "neurons")
+SQLITE_WAIT_S = 30  # how long a ledger write waits for the SQLite file before refusing (UsageLedger._connect)
 
 
 @dataclass(frozen=True)
@@ -263,6 +301,20 @@ class Ticket:
     user_id: str
     provider: str
     reserved: Estimate
+    pool: str | None = None
+
+    def counted_under(self) -> list[tuple[str, str]]:
+        return _counted_under(self.user_id, self.provider, self.pool)
+
+
+def _counted_under(user_id: str, provider: str, pool: str | None) -> list[tuple[str, str]]:
+    """The pa_usage_totals rows one call counts in: the person, the provider, the app and their pool."""
+    rows = [("user", user_id), ("provider", provider), ("app", "app")]
+    return rows + ([("pool", pool)] if pool else [])
+
+
+POOLED = "pool:"  # a pool's own running slot rows carry this in place of the provider
+CODE_ONLY = "code:"  # before the provider on a code-only message's row: the person's own turn, no one else's slot
 
 
 PRECISE_TOTALS = (("cost_usd_dp", "cost_usd"), ("neurons_dp", "neurons"))
@@ -302,11 +354,20 @@ class UsageLedger:
 
     # plumbing
 
+    def _connect(self) -> db.Connection:
+        conn = self.database.connect()
+        if conn.dialect == "sqlite":
+            # One file, one writer at a time: wait for a turn as long as the people's store does (sql_store.py). With
+            # the default 5 s, writers queued behind each other under load gave up, so a limit was answered as
+            # "unavailable", and a slot that couldn't be released then read as "busy" (2026-11-30).
+            conn.raw.execute(f"PRAGMA busy_timeout = {SQLITE_WAIT_S * 1000}")
+        return conn
+
     @contextmanager
     def _tx(self) -> Iterator[db.Connection]:
         self._ensure_schema()
         try:
-            with closing(self.database.connect()) as conn:
+            with closing(self._connect()) as conn:
                 conn.begin_write(LOCK)
                 try:
                     yield conn
@@ -325,7 +386,7 @@ class UsageLedger:
                 return
             for attempt in range(db.SCHEMA_RETRIES):
                 try:
-                    with closing(self.database.connect()) as conn:
+                    with closing(self._connect()) as conn:
                         # a transaction-scoped lock as the transaction's first statement: COMMIT or ROLLBACK releases
                         # it, so a transaction-mode pooler can't leave it held (G3.6); "already exists" means another
                         # process created the tables a moment earlier: roll back and try again
@@ -393,8 +454,10 @@ class UsageLedger:
 
     # running requests (per message)
 
-    def acquire(self, user_id: str, provider: str, policy: UsagePolicy) -> str:
-        """A slot for one message, or UsageRefused: SHARE_BUSY (this person's limit), PROVIDER_BUSY (everybody's)."""
+    def acquire(self, user_id: str, provider: str, policy: UsagePolicy, model: bool = True) -> str:
+        """A slot for one message, or UsageRefused: SHARE_BUSY (this person's limit), PROVIDER_BUSY (everybody's).
+        model=False (a message code answers, with no model call): the person's own slot only, so it still never runs
+        beside another of their messages or a task's model call, and takes none of the provider's or the pool's."""
         limits = policy.providers.get(provider)
         if limits is None:
             raise UsageRefused(MODEL_UNAVAILABLE, f"no shared limits are set for {provider}")
@@ -402,17 +465,28 @@ class UsageLedger:
         with self._tx() as conn:
             now = self._now(conn)
             conn.execute("DELETE FROM pa_usage_running WHERE renewed_at < ?", (now - self.stale_s,))
-            mine = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE user_id = ?", (user_id,)).fetchone()[0]
+            mine = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE user_id = ? AND provider NOT LIKE ?",
+                                (user_id, POOLED + "%")).fetchone()[0]
             if mine >= policy.user.max_concurrent:
                 raise UsageRefused(SHARE_BUSY, "a request" if policy.user.max_concurrent == 1
                                    else f"{policy.user.max_concurrent} requests")
-            theirs = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE provider = ?", (provider,)).fetchone()[0]
-            if theirs >= limits.max_concurrent:
-                raise UsageRefused(PROVIDER_BUSY)
-            conn.execute("INSERT INTO pa_usage_running (id, user_id, provider, renewed_at) VALUES (?, ?, ?, ?)",
-                         (slot, user_id, provider, now))
+            if model:
+                theirs = conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE provider = ?",
+                                      (provider,)).fetchone()[0]
+                if theirs >= limits.max_concurrent:
+                    raise UsageRefused(PROVIDER_BUSY)
+            ids = [(slot, provider if model else CODE_ONLY + provider)]
+            if model and policy.pool is not None:  # one of the pool's slots too, so its people never occupy them all
+                pooled = POOLED + policy.pool.name
+                if conn.execute("SELECT COUNT(*) FROM pa_usage_running WHERE provider = ?",
+                                (pooled,)).fetchone()[0] >= policy.pool.max_concurrent:
+                    raise UsageRefused(PROVIDER_BUSY)
+                ids.append((slot + ":pool", pooled))
+            for row_id, name in ids:
+                conn.execute("INSERT INTO pa_usage_running (id, user_id, provider, renewed_at) VALUES (?, ?, ?, ?)",
+                             (row_id, user_id, name, now))
         with self._held_lock:
-            self._held.add(slot)
+            self._held.update(row_id for row_id, _name in ids)
             if self._beat is None:
                 self._beat = threading.Thread(target=self._heartbeat, name="pa-usage-slots", daemon=True)
                 self._beat.start()
@@ -421,8 +495,9 @@ class UsageLedger:
     def release_slot(self, slot: str) -> None:
         with self._held_lock:
             self._held.discard(slot)  # no longer renewed, even if the delete below fails (it then lapses)
+            self._held.discard(slot + ":pool")
         with self._tx() as conn:
-            conn.execute("DELETE FROM pa_usage_running WHERE id = ?", (slot,))
+            conn.execute("DELETE FROM pa_usage_running WHERE id IN (?, ?)", (slot, slot + ":pool"))
 
     def _heartbeat(self) -> None:
         """While this process holds slots: renew them every renew_s. Ends when none are held. A renewal that fails
@@ -455,9 +530,10 @@ class UsageLedger:
         with self._tx() as conn:
             day = self._day(conn)
             self._check(conn, day, user_id, provider, policy, est, requests=1)
-            for scope, key in (("user", user_id), ("provider", provider), ("app", "app")):
+            pool = policy.pool.name if policy.pool is not None else None
+            for scope, key in _counted_under(user_id, provider, pool):
                 self._add(conn, day, scope, key, 1, est)
-        return Ticket(day, user_id, provider, est)
+        return Ticket(day, user_id, provider, est, pool)
 
     def _check(self, conn, day: str, user_id: str, provider: str, policy: UsagePolicy, est: Estimate,
                requests: int) -> None:
@@ -483,6 +559,16 @@ class UsageLedger:
         app = self._totals(conn, day, "app", "app")
         if app.cost_usd + est.cost_usd > policy.daily_cost_usd or app.cost_usd >= policy.daily_cost_usd:
             raise UsageRefused(BUDGET)
+        pool = policy.pool
+        if pool is not None:  # everybody in the pool together, in the same locked transaction
+            used = self._totals(conn, day, "pool", pool.name)
+            if used.requests + requests > pool.daily_requests:
+                raise UsageRefused(CAPACITY, "the demo's requests")
+            pooled = used.input_tokens + used.output_tokens
+            if pooled + tokens > pool.daily_tokens or (tokens == 0 and pooled >= pool.daily_tokens):
+                raise UsageRefused(CAPACITY, "the demo's tokens")
+            if used.cost_usd + est.cost_usd > pool.daily_cost_usd or used.cost_usd >= pool.daily_cost_usd:
+                raise UsageRefused(CAPACITY, "the demo's spending")
 
     def settle(self, ticket: Ticket, actual: Estimate | None) -> Estimate:
         """After a call that was sent: replace the reservation by what the provider reported. None (nothing
@@ -493,14 +579,14 @@ class UsageLedger:
         delta = Estimate(actual.input_tokens - r.input_tokens, actual.output_tokens - r.output_tokens,
                          actual.cost_usd - r.cost_usd, actual.neurons - r.neurons)
         with self._tx() as conn:
-            for scope, key in (("user", ticket.user_id), ("provider", ticket.provider), ("app", "app")):
+            for scope, key in ticket.counted_under():
                 self._add(conn, ticket.day, scope, key, 0, delta)
         return actual
 
     def release(self, ticket: Ticket) -> None:
         """A call that was never processed (refused before sending, or by the provider): its reservation goes."""
         with self._tx() as conn:
-            for scope, key in (("user", ticket.user_id), ("provider", ticket.provider), ("app", "app")):
+            for scope, key in ticket.counted_under():
                 self._add(conn, ticket.day, scope, key, 1, ticket.reserved, sign=-1)
 
     # reading and forgetting
@@ -551,6 +637,9 @@ class UsageScope:
 class _Message:
     scope: UsageScope
     calls: int = 0
+    model: bool = True  # False: a code-only message, which holds no model slot, so no model call may be sent in it
+    sent: int = 0  # calls that reached the model, or may have
+    held_back: bool = False  # a call was refused for a reason that passes by itself (TEMPORARY, the minute's budget)
 
 
 @dataclass
@@ -568,18 +657,25 @@ def current() -> UsageScope | None:
     return state.scope if state is not None else None
 
 
-def enter(scope: UsageScope) -> Callable[[], None]:
+def enter(scope: UsageScope, model: bool = True) -> Callable[[], None]:
     """Open a message's scope (see active()); returns the function that closes it, which must run in the same
-    thread. Raises UsageRefused when the message can't start: nothing is held then."""
-    slot = scope.ledger.acquire(scope.user_id, scope.provider, scope.policy)
+    thread. Raises UsageRefused when the message can't start: nothing is held then. model=False: a message code
+    answers (UsageLedger.acquire). It takes the person's own turn, and the model's daily allowances (requests, tokens,
+    cost) don't apply to it, because guarded() refuses any model call inside it; message limits are the caller's."""
+    slot = scope.ledger.acquire(scope.user_id, scope.provider, scope.policy, model=model)
     try:
-        scope.ledger.check_open(scope.user_id, scope.provider, scope.policy)
+        if model:
+            scope.ledger.check_open(scope.user_id, scope.provider, scope.policy)
     except BaseException:
         _quietly(lambda: scope.ledger.release_slot(slot))
         raise
-    token = _message.set(_Message(scope))
+    token = _message.set(_Message(scope, model=model))
+    pool = scope.policy.pool
+    ceiling = set_ceiling(pool.tokens_per_minute) if pool is not None and pool.tokens_per_minute else None
 
     def close() -> None:
+        if ceiling is not None:
+            reset_ceiling(ceiling)
         _message.reset(token)
         _quietly(lambda: scope.ledger.release_slot(slot))  # not released: it lapses after STALE_SLOT_S unrenewed
     return close
@@ -613,6 +709,20 @@ def _record(scope: UsageScope, provider: str, model: str, counted: Estimate, out
         return
     _quietly(lambda: scope.record(provider, model[:100] or "unknown", max(0, int(counted.input_tokens)),
                                   max(0, int(counted.output_tokens)), round(max(0.0, counted.cost_usd), 8), outcome))
+
+
+def held_back() -> bool:
+    """True when the current message's model call was refused for a reason that passes by itself (something else was
+    running, the shared per-minute budget was full) and no call of the message reached the model."""
+    state = _message.get()
+    return state is not None and state.held_back and state.sent == 0
+
+
+def _passing(exc: BaseException) -> bool:
+    """Our own refusal of a call that will work later: the per-minute budget is full or couldn't be read
+    (budget.BudgetExhausted). Not one that is too large for it, which would be refused again."""
+    return (type(exc).__name__ == "BudgetExhausted" and not getattr(exc, "partial", False)
+            and (getattr(exc, "wait_s", None) is not None or getattr(exc, "reason", "") == "unavailable"))
 
 
 def _generated(cur: BaseException) -> bool:
@@ -670,6 +780,8 @@ def guarded(params: Mapping) -> Iterator[None]:
     provider, model = provider_of(params.get("model"))
     partial = state.calls > 0
     try:
+        if not state.model:  # a code-only message holds no model slot: nothing is sent
+            raise UsageRefused(PROVIDER_BUSY, partial=partial)
         if provider not in scope.policy.providers:
             raise UsageRefused(MODEL_UNAVAILABLE, f"no shared limits are set for {provider}", partial)
         price = scope.policy.prices.get((provider, model))
@@ -684,7 +796,9 @@ def guarded(params: Mapping) -> Iterator[None]:
             ticket = scope.ledger.admit(scope.user_id, provider, scope.policy, est)
         except UsageRefused as exc:
             raise UsageRefused(exc.code, exc.what, partial) from None
-    except UsageRefused:
+    except UsageRefused as exc:
+        if state.model and exc.code in TEMPORARY:
+            state.held_back = True
         _record(scope, provider, model, Estimate(0, 0, 0.0, 0.0), "budget")
         raise
     state.calls += 1
@@ -694,12 +808,16 @@ def guarded(params: Mapping) -> Iterator[None]:
         yield
     except BaseException as exc:
         if _not_processed(exc):
+            if _passing(exc):
+                state.held_back = True
             _quietly(lambda: scope.ledger.release(ticket))
             _record(scope, provider, model, Estimate(0, 0, 0.0, 0.0), _outcome(exc))
         else:  # sent and failed or timed out: it may have been processed, so its estimate stays counted
+            state.sent += 1
             _record(scope, provider, model, est, _outcome(exc))
         raise
     else:
+        state.sent += 1
         actual = None
         if call.input_tokens is not None and call.output_tokens is not None:
             actual = Estimate(call.input_tokens, call.output_tokens, price.cost(call.input_tokens, call.output_tokens),
@@ -726,6 +844,6 @@ def note_usage(usage) -> None:
         call.input_tokens, call.output_tokens = prompt, completion
 
 
-__all__ = ["CODES", "Estimate", "Price", "ProviderLimits", "Totals", "UsageConfigError", "UsageLedger",
+__all__ = ["CODES", "Estimate", "PoolLimits", "Price", "ProviderLimits", "Totals", "UsageConfigError", "UsageLedger",
            "UsagePolicy", "UsageRefused", "UsageScope", "UserLimits", "active", "cloudflare_prices", "current",
            "enter", "estimate", "guarded", "note_usage", "provider_of"]

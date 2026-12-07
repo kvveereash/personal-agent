@@ -568,10 +568,12 @@ test expects the new `at`. The W2–W6, web-contract, W8a and existing PostgreSQ
   - G2's verdicts (applied, not applied, unknown) and its idempotency keys are unchanged.
 - **API (`api/tasks.TaskHub`):**
   - **`sweep()`:** finds running tasks with no live lease in anybody's store and recovers them. It runs once when an
-    instance starts serving, then every `SWEEP_S` (60 s), on every worker; concurrent sweeps are safe.
+    instance starts serving, then every `SWEEP_S` (60 s), on every worker; concurrent sweeps are safe (W9: by an
+    explicit guard against stale readings, see the architecture doc, "The sweeper at startup"; and started by the
+    app's lifespan, not by the first request).
   - **`execute` on a task marked running:** 409 while its lease is live; if it was abandoned, it is recovered there
     and resumed at once.
-  - The app's lifespan stops the sweep.
+  - The app's lifespan stops the sweep (W9: and starts it, and waits for the thread).
 - **Found and fixed while building:**
   - **A W8a bug:** `shared_state.ensure_schema` cached by `id()` of the database object. A freed object's id can be
     reused by a new one, which would skip setting up a different database (a test caught it). It now caches by the
@@ -829,7 +831,12 @@ database) rather than at opening the store, with the same result: the page stops
 
 ### 14.4 Staging verification plan (W9)
 
-The exact commands, settings, expected results and rollbacks: **`docs/w9-staging-runbook.md`**.
+The exact commands, settings, expected results and rollbacks: **`docs/w9-staging-runbook.md`** (it is the current
+version; where it differs from this summary, follow it). Changed 2026-11-26: checks 7, 7b and 8 stop the app only when
+`scripts/preview_interrupt.py` sees work in progress, check 9 runs last, and the daily budget is 100 for the
+sequence. Also changed 2026-11-26: the preview database is new and empty (a
+schema-only copy doesn't work); the Streamlit app runs on the owner's computer at port 8502, not on the host; check 3
+ends at the sign-in screen; check 6 sets the budget to what is used plus 3; check 8 kills the machine.
 
 Run on a **separate Neon branch** created for the preview, never the main branch; synthetic test accounts only;
 nothing deployed publicly; no credential changes beyond the preview's own. Each step needs the owner's approval
@@ -838,7 +845,7 @@ first, as it reaches Neon, Groq or Cloudflare.
 **Setup:**
 1. A Neon branch for the preview; the API with `PA_SHARED_STATE=database`, 2 workers on 1 host (D3), pool 5, the
    real Google client for the preview URL, usage controls on with the hosted limits, Groq's demo key.
-2. A Streamlit **preview** app on the host, on the **same branch**, with W8 code (its default is then `database`). The existing Streamlit staging app is not changed (it holds the workspace's one private Community Cloud app).
+2. The current Streamlit app run **locally** at `http://localhost:8502` on the **same preview database** (`scripts/preview_streamlit.py`). The existing Streamlit staging app is not changed.
 3. Record: the tables created on first use (`pa_slots`, `pa_token_state`, `pa_task_leases`, `pa_chat_runs`,
    `pa_session_revoked`, `pa_session_floor`, `pa_usage_running`), and that no existing table changed.
 

@@ -149,7 +149,7 @@ class TokenBudget:
     def _parse(self, text: str | None, now: float) -> dict:
         """The stored window (W8a: a file's or a database row's JSON) as of `now`: calls older than the window
         dropped; anything damaged is an empty window that refuses calls for one window."""
-        empty = {"entries": [], "blocked_until": 0.0, "groq": None}
+        empty = {"entries": [], "blocked_until": 0.0, "groq": None, "pool": []}
         if text is None:
             return empty
         try:
@@ -167,7 +167,9 @@ class TokenBudget:
                         "included": [str(i) for i in groq["included"]]}
                 if groq["reset_at"] <= now:
                     groq = None
-            return {"entries": entries, "blocked_until": blocked, "groq": groq}
+            kept = {e[0] for e in entries}  # the guest pool's own calls still in the window
+            pool = [str(i) for i in data.get("pool") or [] if str(i) in kept]
+            return {"entries": entries, "blocked_until": blocked, "groq": groq, "pool": pool}
         except (ValueError, TypeError, KeyError, AttributeError):
             return {**empty, "blocked_until": now + self.window_s}
 
@@ -192,26 +194,37 @@ class TokenBudget:
             raise BudgetExhausted(None, "unavailable") from exc
 
     def _wait(self, data: dict, now: float, tokens: int) -> float | None:
-        """Seconds until `tokens` fit (0: now), or None when they never can."""
-        if tokens > self.limit:
+        """Seconds until `tokens` fit (0: now), or None when they never can. Everybody's calls fill the window. A caller
+        under a ceiling (set_ceiling: the guests) must also keep their pool's own calls within it, so the rest of the
+        window is always left for everybody else. Counted apart, another person's calls made between a guest's two
+        agent calls can't cut the turn short."""
+        ceiling = _ceiling.get()
+        if tokens > self.limit or (ceiling is not None and tokens > ceiling):
             return None
         wait = max(0.0, data["blocked_until"] - now)
-        used = sum(e[2] for e in data["entries"])
-        need = used + tokens - self.limit
-        # A call still running is counted from when it finishes (settle), so it leaves the window no sooner than
-        # window_s from now: waiting for it from when it started would promise room too early.
-        leaves = [((t if finished else max(t, now)) + self.window_s, n) for _i, t, n, finished in data["entries"]]
-        for at, n in sorted(leaves):
-            if need <= 0:
-                break
-            need -= n
-            wait = max(wait, at - now)
+        wait = max(wait, self._room_in(data["entries"], now, tokens, self.limit))
+        if ceiling is not None:
+            own = set(data.get("pool") or ())
+            wait = max(wait, self._room_in([e for e in data["entries"] if e[0] in own], now, tokens, ceiling))
         groq = data["groq"]
         if groq is not None:  # Groq said how many tokens it had left; calls it had not seen yet come off that
             included = set(groq["included"])
             since = sum(e[2] for e in data["entries"] if e[0] not in included)
             if tokens > groq["remaining"] - since:
                 wait = max(wait, groq["reset_at"] - now)
+        return wait
+
+    def _room_in(self, entries: list, now: float, tokens: int, limit: int) -> float:
+        """Seconds until `tokens` more would fit `limit` among these entries."""
+        wait, need = 0.0, sum(e[2] for e in entries) + tokens - limit
+        # A call still running is counted from when it finishes (settle), so it leaves the window no sooner than
+        # window_s from now: waiting for it from when it started would promise room too early.
+        leaves = [((t if finished else max(t, now)) + self.window_s, n) for _i, t, n, finished in entries]
+        for at, n in sorted(leaves):
+            if need <= 0:
+                break
+            need -= n
+            wait = max(wait, at - now)
         return wait
 
     def wait_s(self, tokens: int) -> float | None:
@@ -241,6 +254,8 @@ class TokenBudget:
             held = Reservation(uuid.uuid4().hex, hold) if hold > 0 else None
             if held is not None:
                 data["entries"].append([held.id, now, hold, False])
+            if _ceiling.get() is not None:  # one of the guests' own, counted against their ceiling too
+                data.setdefault("pool", []).extend([r.id for r in (reservation, held) if r is not None])
             return reservation, held
 
     def settle(self, reservation: Reservation, tokens: int | None) -> None:
@@ -325,6 +340,19 @@ def _after_call(step: Callable[[], None]) -> None:
         step()
     except BudgetExhausted:
         pass
+
+
+# The most of the window the caller's pool may use (None: no pool). The guest demo's guests together get less than the
+# window, so the rest is always left for signed-in people (usage_controls.enter sets it from the guests' pool).
+_ceiling: ContextVar[int | None] = ContextVar("pa_budget_ceiling", default=None)
+
+
+def set_ceiling(tokens: int):
+    return _ceiling.set(int(tokens))
+
+
+def reset_ceiling(token) -> None:
+    _ceiling.reset(token)
 
 
 def run_hold(tokens: int) -> int:

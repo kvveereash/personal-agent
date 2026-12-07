@@ -82,7 +82,7 @@ export default function AccountPage() {
         <Text type="supporting" color="secondary">
           Signed in {when(a.signed_in_at)}; this sign-in lasts until {when(a.expires_at)}.
         </Text>
-        {sessions.data && (
+        {sessions.data && !a.guest && (
           <Text type="supporting" color="secondary">
             Signed in with {sessions.data.current.provider}. {sessions.data.note}
           </Text>
@@ -106,6 +106,15 @@ export default function AccountPage() {
 
       <Divider />
 
+      {a.guest ? (
+        <Section title="Temporary demo account" description="Made-up data, removed when the demo ends.">
+          <Text type="supporting">
+            Everything under this account is removed after {when(a.expires_at)}. Downloading or deleting an account is
+            for signed-in people only.
+          </Text>
+        </Section>
+      ) : (
+      <>
       <Section title="Your data" description="What is kept under your account, and a copy to download.">
         <Text type="supporting">
           {count(s.memory_facts, 'saved fact', 'saved facts')} · {count(s.history_messages, 'chat message',
@@ -152,6 +161,8 @@ export default function AccountPage() {
           }} />
         </HStack>
       </Section>
+      </>
+      )}
 
       <AlertDialog
         isOpen={clearOpen}

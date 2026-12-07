@@ -7,6 +7,16 @@ export interface Me {
   email: string;
   signed_in_at: string;
   expires_at: string;
+  guest?: boolean; // a temporary demo account (api/guests.py); only sent for one
+  local_model?: boolean; // answers come from a model on the demo's own computer; only sent then
+}
+
+/** GET /auth/options: which ways in this server offers (the route exists only when the demo is on). */
+export interface AuthOptions {
+  google: boolean;
+  guest: boolean;
+  guest_minutes: number | null;
+  local_model?: boolean;
 }
 
 export interface Todo {

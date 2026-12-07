@@ -86,12 +86,14 @@ class ChatRuns:
 
     def publish(self, tenant_id: str, run_id: str, *, stage: str | None, partial: str | None,
                 question: str | None) -> bool:
-        """The run's progress (and its lease renewed); False when this run no longer holds the row."""
+        """The run's progress (and its lease renewed); False when this run no longer holds the row, or has finished. A
+        write decided before the run finished (the publisher and the stream run side by side) can arrive after it: it
+        must change nothing, or the person's next message would be refused as busy and a deleted reply written back."""
         with self._tx() as conn:
             now = self._now(conn)
             cur = conn.execute(
                 "UPDATE pa_chat_runs SET stage = ?, partial = ?, question = ?, status = ?, lease_expires_at = ?, "
-                "updated_at = ? WHERE tenant_id = ? AND run_id = ? AND holder = ?",
+                "updated_at = ? WHERE tenant_id = ? AND run_id = ? AND holder = ? AND status IN ('running', 'asking')",
                 (stage, partial, question, "asking" if question else "running", now + self.LEASE_S, now, tenant_id,
                  run_id, self.holder))
             return cur.rowcount == 1

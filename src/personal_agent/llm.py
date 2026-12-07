@@ -2,6 +2,7 @@
 
 This is the only module that builds model clients (CrewAI's, LiteLLM's, and the OpenAI client
 that streams the fast chat route from local Ollama), so a provider change never touches agent logic.
+Answers from the remote path (the hosted app's models) come out without reasoning markers (reasoning.py).
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ from dataclasses import dataclass
 from functools import cache
 
 from personal_agent import budget, decisions, diagnostics, usage_controls
-from personal_agent.config import ConfigError, ProviderConfig, cloudflare_base_url, get_api_key
+from personal_agent.config import (OLLAMA_API_KIND, ConfigError, ProviderConfig, cloudflare_base_url,
+                                   get_api_key)
 from personal_agent.failures import classify
 from personal_agent.failures import message as failure_message
+from personal_agent.reasoning import strip_reasoning, visible_so_far
 
 
 class ProviderUnavailable(Exception):
@@ -117,6 +120,23 @@ def _register_cloudflare_model(provider: ProviderConfig) -> None:
     litellm.register_model({provider.model: info, provider.litellm_model: info})
 
 
+# At the model's own sampling (temperature 1) qwen3.5:2b often skipped the tool and claimed success anyway; at 0.2
+# far less often (2026-11-27). Tool use is still unreliable (docs/w9-zero-cost-demo.md, "Calibration"): what the
+# reply says about the person's data comes from the stores (verified_reply.py).
+OLLAMA_TEMPERATURE = 0.2
+
+
+def _register_ollama_model(provider: ProviderConfig) -> None:
+    """The demo's Ollama model for LiteLLM's model map, so the agent gets native tool calls. It costs nothing; the
+    usage limits price it from the app's own settings (PA_USAGE_PRICE_*)."""
+    import litellm
+
+    info = {"litellm_provider": "openai", "mode": "chat", "supports_function_calling": True,
+            "supports_tool_choice": True, "max_input_tokens": 8192, "max_output_tokens": 2000,
+            "input_cost_per_token": 0.0, "output_cost_per_token": 0.0}
+    litellm.register_model({provider.model: info, provider.litellm_model: info})
+
+
 def agent_route_allows(provider: ProviderConfig) -> bool:
     """True only inside benchmark_agent_route for exactly this provider (same name, kind, model and settings), with
     the benchmark probe still on."""
@@ -185,6 +205,11 @@ def connection_kwargs(provider: ProviderConfig, env: Mapping[str, str] | None = 
         if not key:
             raise ConfigError(f"{provider.api_key_env} is not set. Add it to .env (see .env.example).")
         kwargs["api_key"] = key
+    if provider.kind == OLLAMA_API_KIND:
+        kwargs["api_key"] = "ollama"  # Ollama checks no key; the OpenAI client wants some text
+        kwargs["temperature"] = OLLAMA_TEMPERATURE
+        if "reasoning_effort" in kwargs:  # LiteLLM drops or refuses it for a model it doesn't know: sent as it is
+            kwargs["extra_body"] = {"reasoning_effort": kwargs.pop("reasoning_effort")}
     return kwargs
 
 
@@ -232,10 +257,11 @@ def _litellm_client_class():
             _probe_request(params.get("model"), False, params.get("messages"), params.get("tools"), "agent")
             try:
                 with usage_controls.guarded(params), budget.guarded(params), diagnostics.observe("agent", params):
-                    return super()._handle_non_streaming_response(params, *args, **kwargs)
+                    result = super()._handle_non_streaming_response(params, *args, **kwargs)
             except BaseException as exc:
                 _probe_failure(params.get("model"), exc)
                 raise
+            return strip_reasoning(result) if isinstance(result, str) else result  # reasoning is never shown
 
         def _track_token_usage_internal(self, usage_data):
             diagnostics.note_usage(usage_data)
@@ -261,6 +287,9 @@ def build_crewai_llm(provider: ProviderConfig, env: Mapping[str, str] | None = N
         _register_cloudflare_model(provider)  # native tool calls, as Groq's models get
         if "reasoning_effort" in kwargs:  # a registered non-OpenAI model loses it in LiteLLM's filter: send it as is
             kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "reasoning_effort": kwargs.pop("reasoning_effort")}
+    elif provider.kind == OLLAMA_API_KIND:
+        kwargs["is_litellm"] = True  # the same: LiteLLM, so the hooks (limits, budget, usage) are never skipped
+        _register_ollama_model(provider)
     llm = LLM(**kwargs)
     if type(llm) is LLM:  # CrewAI fell back to LiteLLM (e.g. Groq); native clients need no fix
         # LiteLLM 1.106.1 imports its MCP-gateway module on every completion that has tools, and that module needs
@@ -429,6 +458,11 @@ def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, ma
     import litellm
 
     messages = params["messages"]
+    # A local model can write a draft and close it with a bare "</think>" (reasoning.py): until the answer ends, no
+    # part of it can be told from a draft, so none of it is shown before then. Groq (reasoning never in its text)
+    # streams as before.
+    held = provider.kind == OLLAMA_API_KIND
+    showing = False  # something of this answer has been shown
     with usage_controls.guarded(params), budget.guarded(params), diagnostics.observe("stream", params) as seen:
         counting = (seen is not None or budget.active() is not None or _probe is not None
                     or usage_controls.current() is not None)
@@ -447,9 +481,15 @@ def _stream_remote_call(provider: ProviderConfig, params: dict, kwargs: dict, ma
             usage_controls.note_usage(getattr(chunk, "usage", None))
             decisions.note_usage(getattr(chunk, "usage", None))  # decision record: numbers only; never raises
             _probe_usage(kwargs["model"], getattr(chunk, "usage", None))
-            delta = chunk.choices[0].delta.content if chunk.choices else None
+            delta = chunk.choices[0].delta.content if chunk.choices else None  # never "reasoning" fields
             if delta:
                 parts.append(delta)
-                if on_text is not None:
-                    on_text("".join(parts))
-    return "".join(parts)
+                if on_text is not None and not held:
+                    shown = visible_so_far("".join(parts))
+                    if shown or showing:  # "…": a draft already shown is taken back before the answer arrives
+                        on_text(shown or "…")
+                        showing = True
+    answer = strip_reasoning("".join(parts))
+    if held and on_text is not None and answer:
+        on_text(answer)  # whole and checked, once
+    return answer

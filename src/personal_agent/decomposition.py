@@ -77,7 +77,7 @@ def plan_and_add(request: str, context: ValidationContext, existing_todos: Itera
         return None
     steps = [(ProposedStep("plan", "plan.day", {"text": request}, (), None, "Plan the tasks"),
               "Put the tasks in order with their times (by code when every task has a duration, otherwise by the "
-              "local model, checked by code). Changes nothing.",
+              "model, checked by code). Changes nothing.",
               "an ordered plan naming every task"),
              (ProposedStep("check_list", "todos.list", {"action": "list"}, (), None, "Read the to-do list"),
               "Read the to-do list so nothing already on it is added twice. Changes nothing.",

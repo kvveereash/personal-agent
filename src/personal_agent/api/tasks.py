@@ -47,8 +47,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.api import chat as api_chat
 from personal_agent.api.config import ApiConfig
-from personal_agent.api.deps import _connector, current_user
+from personal_agent.api.deps import _connector, current_user, give_back_allowance, take_allowance
 from personal_agent.api.errors import ApiError
+from personal_agent.api.guests import is_guest
 from personal_agent.auth import AuthUser
 from personal_agent.task_store import (MAX_OBJECTIVE_CHARS, TERMINAL_TASK, BudgetExhausted, TaskNotFound,
                                        TaskStoreError, TransitionError)
@@ -62,6 +63,8 @@ FINGERPRINT_PATTERN = r"^[0-9a-f]{64}$"
 
 NOT_A_TASK = ("That isn't a multi-step task I can plan yet, so ask it in the chat. Tasks today: \"plan my day: ...\" "
               "with your tasks, or \"research ... and save it in my notes\".")
+NOT_A_TASK_GUEST = ("That isn't a multi-step task I can plan yet, so ask it in the chat. A task in this demo: \"plan my "
+                    "day: ...\" with your tasks.")  # a demo account has no web research to offer
 NOT_FOUND = "No such task."
 NO_STEP = "No such step in this task."
 UNAVAILABLE = "Your tasks can't be opened right now. Nothing was changed."
@@ -157,6 +160,12 @@ def refusal(exc: Exception) -> ApiError:
     return ApiError(422, "refused", str(exc))
 
 
+def _no_tasks_table(exc: Exception) -> bool:
+    """The task tables don't exist yet (a database no one has opened a task page on): SQLite says "no such table",
+    PostgreSQL's UndefinedTable. Checked by the type's name and the message, so no driver is imported here."""
+    return type(exc).__name__ == "UndefinedTable" or "no such table" in str(exc).lower()
+
+
 # --- one person's task service ---
 
 @dataclass
@@ -167,6 +176,7 @@ class Entry:
     running: str | None = None  # the task this service's thread was started for
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     storage: object = None  # tenant_storage.TenantStorage: the person's stores, for recovery
+    guest: bool = False  # a temporary demo account's: only so many of these are open at once
 
     @property
     def busy(self) -> bool:
@@ -181,7 +191,15 @@ class TaskHub:
     worker stopped renewing its lease, never a step another worker is running. The sweep runs on its own thread, every
     SWEEP_S, on every worker: it finds running tasks nobody holds a live lease on, in anybody's store, and recovers
     them (G2's verdicts from the person's own stores), so an abandoned task waits for its person instead of looking
-    "running" for ever. Two workers sweeping at once is safe: recovery runs under each owner's lock."""
+    "running" for ever.
+
+    W9: the sweep starts with the app (api/app.py lifespan), not with the first task request, so a restart recovers what
+    the stopped worker left with no one needing to open a task page. Several workers sweeping at once is safe, by
+    construction and not by luck: each decision is applied only if the step is still on the attempt that was read and
+    nobody holds a live lease on its task, checked inside the owner's transaction (TaskStore._stale_recovery, the lock
+    every task write takes), so one of them decides and the others skip, and a task resumed meanwhile is never touched.
+    There is deliberately no elected sweeper: a leader that stalls would stop everyone's recovery, and a repeated
+    sweep of a few indexed rows costs less than that risk. close() stops the thread and waits for it."""
 
     SWEEP_S = 60.0
 
@@ -193,12 +211,14 @@ class TaskHub:
         self._sweeper: threading.Thread | None = None
         self._stop = threading.Event()
         chats.in_use = self.busy  # a person's chat session is kept while their task runs on it
+        self.housekeeping = None  # run after each sweep on the same thread (the guest demo's removal of expired guests)
 
     # --- W8c: recovering tasks whose worker stopped ---
 
-    def sweep(self) -> int:
+    def sweep(self, *, interruptible: bool = False) -> int:
         """Recover every running task nobody holds a live lease on, whoever it belongs to. Returns how many people's
-        tasks were looked at. Errors are logged by type and the next sweep tries again."""
+        tasks were looked at. Errors are logged by type and the next sweep tries again. interruptible: the background
+        thread only: stop between people when the hub is closing (a manual sweep always runs to the end)."""
         from contextlib import closing
 
         from personal_agent.api.deps import shared_database
@@ -218,10 +238,13 @@ class TaskHub:
                     "(SELECT 1 FROM pa_task_leases l WHERE l.task_id = t.id AND l.lease_expires_at >= ?)",
                     (now,)).fetchall()]
         except Exception as exc:  # no tasks yet, or the database unreachable: the next sweep tries again
-            log.warning("task sweep could not read: %s", type(exc).__name__)
+            if not _no_tasks_table(exc):  # a database nobody has used yet has nothing to recover: not a warning
+                log.warning("task sweep could not read: %s", type(exc).__name__)
             return 0
         done = 0
         for owner in owners:
+            if interruptible and self._stop.is_set():
+                break  # shutting down: the next worker's sweep finds the rest
             try:
                 storage = storage_for(SqlStore(_connector(self.cfg), Tenant(owner)))
                 Recovery(storage.tasks, storage.todos, storage.notes).reconcile()
@@ -234,17 +257,48 @@ class TaskHub:
 
     def _sweep_forever(self) -> None:
         while not self._stop.is_set():  # once at once (a restart finds what the stopped worker left), then each period
-            self.sweep()
+            try:
+                self.sweep(interruptible=True)
+            except Exception as exc:  # whatever went wrong, the sweeper outlives it: the next period tries again
+                log.warning("task sweep failed: %s", type(exc).__name__)
+            if self.housekeeping is not None and not self._stop.is_set():
+                try:
+                    self.housekeeping()
+                except Exception as exc:
+                    log.warning("housekeeping failed: %s", type(exc).__name__)
             if self._stop.wait(self.SWEEP_S):
                 return
 
     def _start_sweeper(self) -> None:
+        """Caller holds self._lock. Never after close(): a stopped hub starts nothing."""
+        if self._stop.is_set():
+            return
         if self._sweeper is None or not self._sweeper.is_alive():
             self._sweeper = threading.Thread(target=self._sweep_forever, daemon=True, name="pa-task-sweep")
             self._sweeper.start()
 
-    def close(self) -> None:
+    @property
+    def sweeping(self) -> bool:
+        """The sweep thread is running."""
+        return self._sweeper is not None and self._sweeper.is_alive()
+
+    def start(self) -> None:
+        """Start the sweep (once; calling again is harmless). The app calls this when it starts. entry() still calls the
+        same thing, for an app built without a lifespan (tests)."""
+        with self._lock:
+            self._start_sweeper()
+
+    def close(self, timeout: float = 10.0) -> None:
+        """Stop the sweep and wait for its thread, so no recovery runs after the app has shut down. A sweep in
+        progress finishes the person it is on (never a step half decided) and stops before the next. Safe to call
+        twice, or when the sweep never started."""
         self._stop.set()
+        with self._lock:
+            thread = self._sweeper
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout)
+            if thread.is_alive():
+                log.warning("the task sweep did not stop within %.0f s", timeout)
 
     def _recover(self, entry: Entry) -> None:
         from personal_agent.task_recovery import Recovery
@@ -299,9 +353,12 @@ class TaskHub:
                 for tenant_id, old in list(self._entries.items()):
                     if now - old.used >= self.idle_s and not old.busy:
                         del self._entries[tenant_id]
-                if len(self._entries) >= self.max_services:
-                    raise ApiError(503, "busy", api_chat.FULL)
+                guest = is_guest(user)
+                if len(self._entries) >= self.max_services or (
+                        guest and sum(e.guest for e in self._entries.values()) >= self.cfg.guest.shared(self.max_services)):
+                    raise ApiError(503, "busy", api_chat.FULL)  # guests never fill the places signed-in people need
                 entry = self._entries[user.tenant.id] = self._open(user)
+                entry.guest = guest
             entry.used = self._clock()
             return entry
 
@@ -332,7 +389,7 @@ class TaskHub:
             except TaskStoreError as exc:
                 raise refusal(exc) from None
         if task is None:
-            raise ApiError(422, "not_a_task", NOT_A_TASK)
+            raise ApiError(422, "not_a_task", NOT_A_TASK_GUEST if is_guest(user) else NOT_A_TASK)
         return entry, task
 
     def execute(self, user: AuthUser, chat, task_id: str):
@@ -465,10 +522,17 @@ def list_tasks(user: AuthUser = Depends(current_user), hub: TaskHub = Depends(ta
 
 
 @router.post("", status_code=201)
-async def create_task(body: CreateIn, user: AuthUser = Depends(current_user), hub: TaskHub = Depends(task_hub)):
-    chat = hub.chats.get(user)  # the plan is checked against what this person's session can do
-    await hub.chats.ready(chat)
-    entry, task = await run_in_threadpool(hub.create, user, chat, body)
+async def create_task(body: CreateIn, request: Request, user: AuthUser = Depends(current_user),
+                      hub: TaskHub = Depends(task_hub)):
+    taken = await run_in_threadpool(take_allowance, request, user, "task")  # a demo account's tasks per day
+    try:
+        chat = hub.chats.get(user)  # the plan is checked against what this person's session can do
+        await hub.chats.ready(chat)
+        entry, task = await run_in_threadpool(hub.create, user, chat, body)
+    except ApiError:  # refused before a task was made: it doesn't count
+        if taken:
+            await run_in_threadpool(give_back_allowance, request, user, "task")
+        raise
     return await run_in_threadpool(detail, entry, task.id)
 
 
@@ -502,10 +566,17 @@ def reject(task_id: str, user: AuthUser = Depends(current_user), hub: TaskHub = 
 
 
 @router.post("/{task_id}/execute", status_code=202)
-async def execute(task_id: str, user: AuthUser = Depends(current_user), hub: TaskHub = Depends(task_hub)):
-    chat = hub.chats.get(user)  # the run uses this person's session: its quota, limits and model
-    await hub.chats.ready(chat)
-    entry, _task = await run_in_threadpool(hub.execute, user, chat, task_id)
+async def execute(task_id: str, request: Request, user: AuthUser = Depends(current_user),
+                  hub: TaskHub = Depends(task_hub)):
+    taken = await run_in_threadpool(take_allowance, request, user, "task_run")  # a demo account's runs per day
+    try:
+        chat = hub.chats.get(user)  # the run uses this person's session: its quota, limits and model
+        await hub.chats.ready(chat)
+        entry, _task = await run_in_threadpool(hub.execute, user, chat, task_id)
+    except ApiError:  # refused before anything ran: it doesn't count
+        if taken:
+            await run_in_threadpool(give_back_allowance, request, user, "task_run")
+        raise
     return await run_in_threadpool(status, entry, task_id)
 
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from personal_agent.decomposition import decompose
+from personal_agent.decomposition import RESEARCH_AND_SAVE, decompose
 from personal_agent.task_executor import Executor, RunReport
 from personal_agent.task_permissions import PermissionGate, Preview, Response, build_preview, render
 from personal_agent.task_recovery import Recovery, ResumeItem
@@ -114,9 +114,10 @@ class TaskService:
             return existing  # the same submission, drawn again: never a second task
         if self.store.count_active() >= self.max_active:
             raise TaskStoreError(f"You already have {self.max_active} open tasks; finish or cancel one first.")
-        if not draft.ok:
-            raise TaskStoreError("This task cannot run here: " + ", ".join(sorted({i.code for i in
-                                                                                    draft.validation.errors})))
+        if not draft.ok:  # in the person's words: never the checker's own codes
+            if draft.template == RESEARCH_AND_SAVE and "condition_unmet" in {i.code for i in draft.validation.errors}:
+                raise TaskStoreError("Web research isn't available here, so this task can't be planned. Nothing was changed.")
+            raise TaskStoreError("This task can't run here, so no plan was made. Nothing was changed.")
         meta = {d.step.id: d for d in draft.steps}
         specs = [StepSpec(s.description, s.capability, s.arguments, s.depends_on, s.confirm, s.idempotent, None,
                           v.id, meta[v.id].purpose, meta[v.id].expected, meta[v.id].privacy)

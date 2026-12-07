@@ -1,0 +1,39 @@
+# What may enter the image build: an ALLOW-LIST. Everything is excluded, then only what the Dockerfile copies is let
+# back in. A new file or folder (a secret, a database, a private note) stays out until someone names it here.
+# Checked by tests/test_w9_docker.py.
+**
+
+# the Python package
+!pyproject.toml
+!constraints.txt
+!LICENSE
+!src/**
+
+# the React build
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/vite.config.ts
+!web/tsconfig.json
+!web/tsconfig.app.json
+!web/tsconfig.node.json
+!web/public/**
+!web/src/**
+
+# never, even inside an allowed folder
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/node_modules
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite3
+**/*.jsonl
+**/*.log
+**/secrets.toml
+**/.DS_Store

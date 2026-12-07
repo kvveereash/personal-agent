@@ -1,7 +1,8 @@
 // Who is signed in, as the backend says: GET /api/me on load. The session is an HttpOnly cookie this code can't read
 // and never tries to; nothing about identity (no tenant id, no user id) is kept here beyond the name and email the
-// backend shows. Signing in is a full-page visit to the backend's Google flow (/auth/login); signing out is the
-// backend's POST /api/account/logout, which ends the session server-side and clears the cookie.
+// backend shows. Signing in is a full-page visit to the backend's Google flow (/auth/login) or, where the demo is on,
+// POST /auth/guest (the backend makes the temporary account; nothing is sent about who it should be). Signing out is
+// the backend's POST /api/account/logout, which ends the session server-side and clears the cookie.
 
 import {createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode} from 'react';
 
@@ -25,6 +26,8 @@ export type SignedOutReason =
 interface AuthValue {
   state: AuthState;
   signIn: () => void;
+  /** Start a temporary demo account and show the app; a refusal is shown on the sign-in screen. */
+  tryDemo: () => Promise<void>;
   signOut: () => Promise<void>;
   /** After the account was deleted: the backend already ended the session. */
   forget: (reason: SignedOutReason) => void;
@@ -83,6 +86,17 @@ export function AuthProvider({children}: {children: ReactNode}) {
     window.location.assign(LOGIN_PATH); // the backend's Google flow; it comes back to "/"
   }, []);
 
+  const tryDemo = useCallback(async () => {
+    try {
+      await api.post('/auth/guest');
+      const me = await api.get<Me>('/api/me');
+      window.history.replaceState(null, '', '/');
+      setState({status: 'signed_in', me});
+    } catch (error) {
+      setState({status: 'signed_out', reason: {kind: 'unavailable', message: messageOf(error)}});
+    }
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await api.post('/api/account/logout');
@@ -93,7 +107,7 @@ export function AuthProvider({children}: {children: ReactNode}) {
 
   const forget = useCallback((reason: SignedOutReason) => setState({status: 'signed_out', reason}), []);
 
-  const value = useMemo(() => ({state, signIn, signOut, forget}), [state, signIn, signOut, forget]);
+  const value = useMemo(() => ({state, signIn, tryDemo, signOut, forget}), [state, signIn, tryDemo, signOut, forget]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

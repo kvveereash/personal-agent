@@ -840,9 +840,10 @@ class TaskStore:
             return self._to_step(conn, self._step_row(conn, step_id))
 
     def succeed_step(self, step_id: str, result: dict, effect: str = "applied",
-                     applied_ref: str | None = None) -> Step:
+                     applied_ref: str | None = None, *, recovering_attempt: int | None = None) -> Step:
         """running -> succeeded with the tool's own result; steps waiting only on it become ready. applied_ref: what
-        the tool created or changed ("todo:5", "note:trip-ideas"), for verification and recovery."""
+        the tool created or changed ("todo:5", "note:trip-ideas"), for verification and recovery.
+        recovering_attempt: recovery only (task_recovery), see _stale_recovery."""
         if effect not in ("none", "applied"):
             raise TaskStoreError("A succeeded step changed nothing or something: effect 'none' or 'applied'.")
         payload = _json(result, "result", MAX_RESULT_CHARS)
@@ -852,15 +853,17 @@ class TaskStore:
             step = self._step_row(conn, step_id)
             if step["status"] != "running":
                 raise TransitionError(f"Only a running step can succeed (it is {step['status']}).")
+            self._stale_recovery(conn, step, recovering_attempt)
             self._set_step(conn, step, "succeeded", effect, result=payload, effect=effect, finished_at=self._now(),
                            applied_ref=applied_ref)
             self._promote(conn, step["task_id"])
             return self._to_step(conn, self._step_row(conn, step_id))
 
     def fail_step(self, step_id: str, error_class: str, effect: str, error_code: str | None = None,
-                  result: dict | None = None) -> Step:
+                  result: dict | None = None, *, recovering_attempt: int | None = None) -> Step:
         """running -> failed, with what the attempt changed: none, applied (partly) or unknown. result: what the
-        code itself returned (a tool's refusal), kept for the person to inspect."""
+        code itself returned (a tool's refusal), kept for the person to inspect.
+        recovering_attempt: recovery only (task_recovery), see _stale_recovery."""
         if error_class not in ERROR_CLASSES:
             raise TaskStoreError(f"Unknown error class {error_class!r}.")
         if effect not in EFFECTS:
@@ -871,6 +874,7 @@ class TaskStore:
             step = self._step_row(conn, step_id)
             if step["status"] != "running":
                 raise TransitionError(f"Only a running step can fail (it is {step['status']}).")
+            self._stale_recovery(conn, step, recovering_attempt)
             self._set_step(conn, step, "failed", error_class, error_class=error_class, error_code=error_code,
                            effect=effect, finished_at=self._now(),
                            result=_json(result, "result", MAX_RESULT_CHARS) if result else step["result"])
@@ -1037,6 +1041,28 @@ class TaskStore:
         self._event(conn, task_id, "lease", code=f"lease_taken:{fence}")
         self._fences[task_id] = fence
 
+    def _nobody_runs(self, conn, task_id: str) -> bool:
+        """No worker holds a live lease on the task. Without a runner (the private app: one process, no leases)
+        always."""
+        if self.runner is None:
+            return True
+        row = conn.execute("SELECT 1 FROM pa_task_leases WHERE task_id = ? AND lease_expires_at >= ?",
+                           (task_id, self._lease_now(conn))).fetchone()
+        return row is None
+
+    def _stale_recovery(self, conn, step, recovering_attempt: int | None) -> None:
+        """W9: recovery decides a cut-off step from a reading taken earlier, possibly by another worker at the same
+        moment. Applied inside this owner's transaction (the lock every task write takes), the decision is refused
+        unless the step is still on the attempt that was read and nobody holds a live lease on its task: a step
+        another worker resumed since (a new attempt, a new lease) is never marked cut off, and a stale verdict is
+        never applied to a later attempt. Always allowed when recovering_attempt is None (the running worker's own
+        transitions)."""
+        if recovering_attempt is None:
+            return
+        if int(step["attempts"]) != int(recovering_attempt) or not self._nobody_runs(conn, step["task_id"]):
+            raise TransitionError("The step was started again, or a worker is running it: not decided from an old "
+                                  "reading.")
+
     def _holds_lease(self, conn, task_id: str) -> bool:
         fence = self._fences.get(task_id)
         if fence is None:
@@ -1135,11 +1161,13 @@ class TaskStore:
                                 (self.owner,)).fetchall()
             return [self._to_step(conn, r) for r in rows]
 
-    def pause(self, task_id: str, code: str = "interrupted") -> Task:
-        """running -> waiting: the task stops until the person or a resume starts it again."""
+    def pause(self, task_id: str, code: str = "interrupted", *, only_if_abandoned: bool = False) -> Task:
+        """running -> waiting: the task stops until the person or a resume starts it again.
+        only_if_abandoned: recovery only: leave a task alone that some worker holds a live lease on now (it was
+        resumed since recovery read it as abandoned)."""
         with self._tx() as conn:
             row = self._task_row(conn, task_id)
-            if row["status"] == "running":
+            if row["status"] == "running" and not (only_if_abandoned and not self._nobody_runs(conn, task_id)):
                 self._set_task(conn, row, "waiting", code)
         return self.get_task(task_id)
 

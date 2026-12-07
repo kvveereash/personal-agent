@@ -15,7 +15,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import secrets
 import sys
 import time
 from urllib.parse import urlencode
@@ -161,8 +160,8 @@ def main() -> None:
                                 status_code=303)
 
     port = int(os.environ["W8E_PORT"])
-    print(f"W8E READY {port} {secrets.token_hex(2)}", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    print(f"W8E READY {port} {os.getpid()}", flush=True)  # the real interpreter's pid (on Windows a venv's python.exe is a launcher)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=False)  # as the image runs
 
 
 if __name__ == "__main__":

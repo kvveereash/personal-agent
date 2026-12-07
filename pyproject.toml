@@ -24,6 +24,10 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Data files the code reads at run time: without this an installed package (the container image) would lack them.
+[tool.setuptools.package-data]
+"personal_agent.demo" = ["seed.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["live: calls a real model (local Ollama); skipped unless RUN_LIVE=1",

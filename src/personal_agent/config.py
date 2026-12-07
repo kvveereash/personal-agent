@@ -34,6 +34,10 @@ CLOUDFLARE_MODEL_ENV = "CLOUDFLARE_MODEL"  # chooses one of CLOUDFLARE_MODELS in
 CLOUD_PROVIDER_ENV = "AGENT_CLOUD_PROVIDER"  # chooses the cloud-mode provider instead of [settings] cloud
 _ACCOUNT_ID = re.compile(r"[A-Za-z0-9]{1,64}")  # Cloudflare account IDs are 32 hex characters
 MAX_TIMEOUT_S = 300
+# The public demo's own model on Ollama (demo/config.py, PA_MODEL_PROVIDER = ollama): its OpenAI-compatible endpoint,
+# marked "remote" so every per-person, shared, guest and per-minute limit applies to it (a "local" provider is
+# outside them). Built in code only, never read from providers.toml.
+OLLAMA_API_KIND = "ollama-openai"
 REASONING_EFFORTS = {None, "none", "low", "medium", "high"}
 
 
@@ -91,7 +95,7 @@ class ProviderConfig:
 
     @property
     def litellm_model(self) -> str:
-        if self.kind == CLOUDFLARE_KIND:  # LiteLLM's OpenAI-compatible route; the "@cf/..." id is sent as it is
+        if self.kind in (CLOUDFLARE_KIND, OLLAMA_API_KIND):  # LiteLLM's OpenAI-compatible route; the id as it is
             return f"openai/{self.model}"
         return f"{self.kind}/{self.model}"
 

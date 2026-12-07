@@ -20,6 +20,7 @@ from personal_agent.action_claims import ActionResult
 from personal_agent.memory import MAX_FACT_CHARS, MemoryStoreError, validate_fact
 from personal_agent.memory_service import MemoryService
 from personal_agent.notes import MAX_NAME_CHARS, MAX_NOTE_CHARS, NoteError, NoteStore
+from personal_agent.reasoning import strip_reasoning
 from personal_agent.todos import MAX_TITLE_CHARS, TodoError, TodoStore
 
 Confirm = Callable[[str], bool]
@@ -44,6 +45,9 @@ class _Tool(BaseTool):
     # G0.3e: where a tool that writes reports what it actually stored or refused (action_claims.ActionResult), so
     # the answer can be checked against the tool's own result instead of the model's account of it. None: unused.
     actions: Any = Field(default=None, exclude=True)  # Any, not list: pydantic would copy a list field
+    # a writing tool's own answer when it changed nothing: "Already on the list, not added again", a cancelled
+    # deletion, an error (verified_reply.py says what the tool said, not what the model said). None: unused.
+    unchanged: Any = Field(default=None, exclude=True)
 
     def _report(self, result: ActionResult) -> None:
         try:
@@ -51,6 +55,15 @@ class _Tool(BaseTool):
                 self.actions.append(result)
         except Exception:
             pass
+
+    def _unchanged(self, message: str) -> str:
+        """A writing tool that changed nothing: its answer, also kept (verified_reply.py)."""
+        try:
+            if self.unchanged is not None:
+                self.unchanged.append(message)
+        except Exception:
+            pass
+        return message
 
 
 def _counted(run):
@@ -60,6 +73,8 @@ def _counted(run):
     ignored."""
     @wraps(run)
     def counted(self, *args, **kwargs):
+        if getattr(self, "on_run", None) is not None:  # the model's call: no reasoning marker is ever stored
+            kwargs = {k: strip_reasoning(v) if isinstance(v, str) else v for k, v in kwargs.items()}
         watch = _enter_watch(self)
         try:
             return run(self, *args, **kwargs)
@@ -149,7 +164,7 @@ class AddTodoTool(_Tool):
         wanted = _same_text(title)
         existing = next((t for t in self.store.list() if _same_text(t.title) == wanted), None)
         if existing is not None:
-            return f"Already on the list, not added again: {existing.line()}"
+            return self._unchanged(f"Already on the list, not added again: {existing.line()}")
         try:
             todo = self.store.add(title)
         except TodoError as exc:
@@ -185,7 +200,7 @@ class CompleteTodoTool(_Tool):
         try:
             todo = self.store.complete(todo_id)
         except TodoError as exc:
-            return f"Error: {exc}"
+            return self._unchanged(f"Error: {exc}")
         self._report(ActionResult("todo", title=todo.title, changed=f"Completed {todo.line()}"))
         return f"Completed {todo.line()}"
 
@@ -208,9 +223,10 @@ class DeleteTodoTool(_Tool):
         try:
             todo = self.store.get(todo_id)
         except TodoError as exc:
-            return f"Error: {exc}"
+            return self._unchanged(f"Error: {exc}")
         if not self.confirm(f"Delete to-do {todo.line()}?"):
-            return f"Deletion cancelled. To-do {todo.line()} was not deleted and remains unchanged."
+            return self._unchanged(f"Deletion cancelled. To-do {todo.line()} was not deleted and remains "
+                                           "unchanged.")
         self.store.delete(todo.id)
         self._report(ActionResult("todo", title=todo.title, changed=f"Deleted {todo.line()}"))
         return f"Deleted {todo.line()}"
@@ -237,7 +253,8 @@ class CreateNoteTool(_Tool):
         for existing in self.store.list() if wanted else ():
             try:
                 if _same_text(self.store.read(existing)) == wanted:
-                    return f"A note with the same text already exists, not saved again: '{existing}'."
+                    return self._unchanged(f"A note with the same text already exists, not saved again: "
+                                                   f"'{existing}'.")
             except NoteError:
                 continue
         try:
@@ -344,7 +361,8 @@ class RememberFactTool(_Tool):
     @_counted
     def _run(self, content: str, category: str = "general") -> str:
         if not asked_to_remember(self.request):
-            return "Not saved: the user did not ask to remember anything. Say 'remember that ...' to save a fact."
+            return self._unchanged("Not saved: the user did not ask to remember anything. Say 'remember "
+                                             "that ...' to save a fact.")
         # The message states exactly which copies were written (backup, semantic index).
         message = self.store.remember(content, category, source="user asked to remember").message
         self._report(ActionResult("memory", changed=message))
@@ -395,9 +413,9 @@ class UpdateMemoryTool(_Tool):
             fact = self.store.get(memory_id)
             new = validate_fact(content)  # refuse bad input before asking the user anything
         except MemoryStoreError as exc:
-            return f"Error: {exc}"
+            return self._unchanged(f"Error: {exc}")
         if not self.confirm(f"Change memory #{fact.id} from '{fact.content[:120]}' to '{new[:120]}'?"):
-            return f"Update cancelled. Memory #{fact.id} was not changed."
+            return self._unchanged(f"Update cancelled. Memory #{fact.id} was not changed.")
         message = self.store.update(fact.id, new).message
         self._report(ActionResult("memory", changed=message))
         return message
@@ -416,9 +434,9 @@ class ForgetMemoryTool(_Tool):
         try:
             fact = self.store.get(memory_id)
         except MemoryStoreError as exc:
-            return f"Error: {exc}"
+            return self._unchanged(f"Error: {exc}")
         if not self.confirm(f"Forget memory {fact.line()}?"):
-            return f"Forget cancelled. Memory #{fact.id} remains saved unchanged."
+            return self._unchanged(f"Forget cancelled. Memory #{fact.id} remains saved unchanged.")
         message = self.store.forget(fact.id).message
         self._report(ActionResult("memory", changed=message))
         return message
@@ -502,6 +520,7 @@ def build_tools(
     on_tool: Callable[[str], Any] | None = None,
     full_fallback: bool = True,
     actions: list | None = None,
+    unchanged: list | None = None,
 ) -> list[BaseTool]:
     """Fresh tool instances for one request (CrewAI keeps per-instance usage counters).
 
@@ -516,6 +535,7 @@ def build_tools(
     groups that leave no tool never fall back to every tool.
     `actions` (G0.3e, G1c.3b.2): a list that the writing tools append their action_claims.ActionResult to, so the
     answer can be checked against what they stored or refused. Not part of any tool's definition.
+    `unchanged`: a list the writing tools append their own answer to when they changed nothing.
     """
     def wanted(group: str) -> bool:
         return groups is None or group in groups
@@ -523,24 +543,24 @@ def build_tools(
     tools: list[BaseTool] = []
     if wanted("todos"):
         tools += [
-            AddTodoTool(store=todos, actions=actions),
+            AddTodoTool(store=todos, actions=actions, unchanged=unchanged),
             ListTodosTool(store=todos),
-            CompleteTodoTool(store=todos, actions=actions),
-            DeleteTodoTool(store=todos, confirm=confirm, actions=actions),
+            CompleteTodoTool(store=todos, actions=actions, unchanged=unchanged),
+            DeleteTodoTool(store=todos, confirm=confirm, actions=actions, unchanged=unchanged),
         ]
     if wanted("notes"):
         tools += [
-            CreateNoteTool(store=notes, actions=actions),
+            CreateNoteTool(store=notes, actions=actions, unchanged=unchanged),
             ReadNoteTool(store=notes, log=research_log),
             ListNotesTool(store=notes),
         ]
     if facts is not None and wanted("memory"):
         tools += [
-            RememberFactTool(store=facts, request=request, actions=actions),
+            RememberFactTool(store=facts, request=request, actions=actions, unchanged=unchanged),
             SearchMemoryTool(store=facts, log=research_log),
             ListMemoriesTool(store=facts, log=research_log),
-            UpdateMemoryTool(store=facts, confirm=confirm, actions=actions),
-            ForgetMemoryTool(store=facts, confirm=confirm, actions=actions),
+            UpdateMemoryTool(store=facts, confirm=confirm, actions=actions, unchanged=unchanged),
+            ForgetMemoryTool(store=facts, confirm=confirm, actions=actions, unchanged=unchanged),
         ]
     if groups is not None and "lookup" in groups:  # read-only: list what there is, change nothing
         have = {t.name for t in tools}
@@ -552,5 +572,5 @@ def build_tools(
         tools += build_research_tools(research, research_log)
     if not tools and groups is not None and full_fallback:  # e.g. memory alone, with no memory service: the full set
         return build_tools(todos, notes, confirm, facts, request, research, research_log, on_tool=on_tool,
-                           actions=actions)
+                           actions=actions, unchanged=unchanged)
     return _watched(tools, on_tool)

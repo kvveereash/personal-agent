@@ -360,19 +360,21 @@ def test_every_state_changing_method_gets_the_csrf_check(world):
     _cfg, _provider, client = world
     sign_in(world, "alice")
     for method in ("POST", "PUT", "PATCH", "DELETE"):
-        r = client.request(method, "/api/todos")
+        r = client.request(method, "/api/notes")
         assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"
-        r = client.request(method, "/api/todos", headers={"X-PA-CSRF": "1", "Origin": APP})
-        assert r.status_code == 405  # past the check: still no write routes before W4-W6
+        r = client.request(method, "/api/notes", headers={"X-PA-CSRF": "1", "Origin": APP})
+        assert r.status_code == 405  # past the check: notes have no write route
+    for method, path in (("POST", "/api/todos"), ("POST", "/api/todos/1/complete"), ("DELETE", "/api/todos/1")):
+        assert client.request(method, path).status_code == 403, path  # the to-do actions need the header too
     assert client.get("/api/todos").status_code == 200  # reads need no header
 
 
 def test_the_write_routes_are_sign_out_chat_tasks_and_account(world):
-    from test_api_w2 import ACCOUNT_WRITES, CHAT_WRITES, TASK_WRITES
+    from test_api_w2 import ACCOUNT_WRITES, CHAT_WRITES, TASK_WRITES, TODO_WRITES
 
     app = world[2].app
     assert {"/auth/login", "/auth/callback", "/api/me"} <= {path for path, _ in all_routes(app.routes)}
-    expected = CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES + [("/auth/logout", ["POST"])]
+    expected = CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES + TODO_WRITES + [("/auth/logout", ["POST"])]
     assert write_routes(app) == sorted(expected)
 
 

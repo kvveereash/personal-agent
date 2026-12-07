@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from test_api_w2 import FAKE_KEY  # noqa: F401
 from test_api_w4 import as_, groq_stream, model, send, world  # noqa: F401
 from test_api_w2 import all_routes
@@ -36,8 +37,27 @@ def interfaces() -> dict[str, set[str]]:
     return out
 
 
-def has(payload: dict, interface: str, types: dict[str, set[str]]) -> None:
-    missing = types[interface] - set(payload)
+# fields sent only for a temporary demo account (api/guests.py), checked for one in the demo test below
+DEMO_ONLY = {"Me": {"guest"}, "Account": {"guest"}}
+# sent only when a local model on Ollama answers (PA_MODEL_PROVIDER = ollama), checked in the Ollama test below
+LOCAL_ONLY = {"Me": {"local_model"}, "Account": {"local_model"}, "AuthOptions": {"local_model"}}
+OLLAMA = {"PA_MODEL_PROVIDER": "ollama", "PA_OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+          "PA_OLLAMA_MODEL": "qwen3.5:2b", "PA_DEMO_TOKENS_PER_MINUTE": "16000", "PA_GUEST_TOKENS_PER_MINUTE": "8000"}
+DEMO = {"PA_GUEST_MODE": "on", "PA_SHARED_STATE": "database", "PA_DEMO_DAILY_BUDGET": "100",
+        "PA_GUEST_TTL_MINUTES": "60", "PA_GUEST_MAX_ACTIVE": "5", "PA_GUEST_CREATE_PER_HOUR": "10",
+        "PA_GUEST_DAILY_MESSAGES": "5", "PA_GUEST_DAILY_REFUNDS": "3",
+        "PA_GUEST_TOTAL_DAILY_MESSAGES": "20", "PA_GUEST_DAILY_TASKS": "2",
+        "PA_GUEST_DAILY_TASK_RUNS": "2", "PA_GUEST_DAILY_MODEL_REQUESTS": "10",
+        "PA_GUEST_DAILY_INPUT_TOKENS": "20000", "PA_GUEST_DAILY_OUTPUT_TOKENS": "3000",
+        "PA_GUEST_CREATE_PER_VISITOR": "5", "PA_GUEST_VISITOR_WINDOW_MINUTES": "60",
+        "PA_GUEST_TRUSTED_PROXIES": "none", "PA_GUEST_DAILY_SHARE_PERCENT": "50",
+        "PA_GUEST_ATTEMPTS_PER_MINUTE": "30",
+        "PA_GUEST_TOKENS_PER_MINUTE": "4800"}
+
+
+def has(payload: dict, interface: str, types: dict[str, set[str]], demo: bool = False, local: bool = False) -> None:
+    missing = types[interface] - set(payload) - (set() if demo else DEMO_ONLY.get(interface, set()))
+    missing -= set() if local else LOCAL_ONLY.get(interface, set())
     assert not missing, f"{interface}: the API's response has no {sorted(missing)}"
 
 
@@ -95,12 +115,51 @@ def test_every_field_the_client_reads_is_in_the_real_responses(world):
     has(client.get("/api/account/sessions").json(), "Sessions", types)
 
 
+def test_a_demo_accounts_responses_carry_what_the_client_reads(tmp_path):
+    from test_api_w3 import APP, build as build_signed_in
+
+    app = build_signed_in(tmp_path, **DEMO)[2].app
+    types = interfaces()
+    try:
+        client = TestClient(app, base_url=APP, raise_server_exceptions=False)
+        has(client.get("/auth/options").json(), "AuthOptions", types)
+        assert client.post("/auth/guest", headers={"Origin": APP, "X-PA-CSRF": "1"}).status_code == 201
+        me, account = client.get("/api/me").json(), client.get("/api/account").json()
+        has(me, "Me", types, demo=True)
+        has(account, "Account", types, demo=True)
+        assert me["guest"] is True and account["guest"] is True
+        has(client.get("/api/account/sessions").json(), "Sessions", types)
+    finally:
+        app.state.chat_hub.close()
+        app.state.task_hub.close()
+
+
+def test_with_a_local_model_the_responses_say_so(tmp_path):
+    from test_api_w3 import APP, build as build_signed_in
+
+    app = build_signed_in(tmp_path, **{**DEMO, **OLLAMA})[2].app
+    types = interfaces()
+    try:
+        client = TestClient(app, base_url=APP, raise_server_exceptions=False)
+        options = client.get("/auth/options").json()
+        has(options, "AuthOptions", types, local=True)
+        assert client.post("/auth/guest", headers={"Origin": APP, "X-PA-CSRF": "1"}).status_code == 201
+        me, account = client.get("/api/me").json(), client.get("/api/account").json()
+        has(me, "Me", types, demo=True, local=True)
+        has(account, "Account", types, demo=True, local=True)
+        assert options["local_model"] is True and me["local_model"] is True and account["provider"] == "Ollama"
+        assert "own computer" in account["where"] and "Groq" not in str(account) + str(client.get("/api/usage").json())
+    finally:
+        app.state.chat_hub.close()
+        app.state.task_hub.close()
+
+
 def test_the_client_only_calls_routes_that_exist_and_never_sends_a_tenant_id(tmp_path):
-    """Every API path written in the client's source is served by the app (with sign-in on, as deployed), and no
-    source file sends an identity or keeps one in the browser."""
+    """Every API path written in the client's source is served by the app (with sign-in and the demo on; the client
+    copes without the demo's two routes), and no source file sends an identity or keeps one in the browser."""
     from test_api_w3 import build as build_signed_in
 
-    served = {path for path, _ in all_routes(build_signed_in(tmp_path)[2].app.routes)}
+    served = {path for path, _ in all_routes(build_signed_in(tmp_path, **DEMO)[2].app.routes)}
     source = "\n".join(p.read_text(encoding="utf-8") for p in WEB.rglob("*.ts*") if ".test." not in p.name
                        and "test" not in p.parts)
     called = set(re.findall(r"['`](/(?:api|auth)/[^'`?$]*)", source))

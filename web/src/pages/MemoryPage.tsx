@@ -5,18 +5,15 @@
 import {useState} from 'react';
 import {Text} from '@astryxdesign/core/Text';
 import {Banner} from '@astryxdesign/core/Banner';
-import {Button} from '@astryxdesign/core/Button';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Icon} from '@astryxdesign/core/Icon';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {BookmarkIcon, LockClosedIcon, TrashIcon} from '@heroicons/react/24/outline';
+import {BookmarkIcon, LockClosedIcon} from '@heroicons/react/24/outline';
 
 import {api} from '../api/client';
 import type {Fact} from '../api/types';
 import {ErrorState, Loading, Page, useResource, when} from '../components/kit';
-
-export const FORGET_PENDING = "Deleting a memory from this page isn't available yet. It's planned for a later update.";
 
 export default function MemoryPage() {
   const [query, setQuery] = useState('');
@@ -59,10 +56,6 @@ export default function MemoryPage() {
               startContent={<Icon icon={BookmarkIcon} size="sm" color="secondary" />}
               label={fact.content}
               description={<Text type="supporting">#{fact.id} · {fact.category} · saved {when(fact.created_at)}</Text>}
-              endContent={
-                <Button label={`Forget #${fact.id} (not available yet)`} tooltip={FORGET_PENDING} variant="ghost"
-                  size="sm" isIconOnly isDisabled icon={<Icon icon={TrashIcon} size="sm" />} />
-              }
             />
           ))}
         </List>

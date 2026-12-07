@@ -471,6 +471,42 @@ def test_many_people_at_once_never_pass_the_shared_limit(ledger, shared):
     assert sum(len([r for r in records(shared, p) if r.outcome == "ok"]) for p in PEOPLE[:8]) == 60
 
 
+def test_a_database_file_held_by_another_writer_delays_but_never_changes_the_answer(ledger, shared):
+    """The same limit while another writer holds the SQLite file for longer than the 5 s a connection waits by default:
+    the ledger waits its turn, so everybody still gets the model or the capacity refusal, never "unavailable", and no
+    slot is left behind to read as "busy"."""
+    pol = policy(user=UserLimits(daily_requests=2), provider=ProviderLimits(8, 1_000_000, 16))
+    scopes = [scope_for(p, ledger, pol, shared) for p in PEOPLE[:5]]
+    ledger.provider_today("groq")  # the ledger's tables exist before the file is taken
+    sent, refused, lock = [], [], threading.Lock()
+
+    def person(scope):
+        for _ in range(2):
+            try:
+                call(scope, sent)
+            except UsageRefused as exc:
+                with lock:
+                    refused.append(exc.code)
+
+    writer = sqlite3.connect(shared, isolation_level=None, check_same_thread=False)
+    writer.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(6.5, lambda: writer.execute("COMMIT"))
+    release.start()
+    try:
+        threads = [threading.Thread(target=person, args=(s,)) for s in scopes]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(90)
+    finally:
+        release.join()
+        writer.close()
+    assert len(sent) == 8 and refused == [CAPACITY, CAPACITY]
+    assert totals(shared, "provider", "groq")[0] == 8
+    with sqlite3.connect(shared) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM pa_usage_running").fetchone()[0] == 0
+
+
 # --- failed requests ---
 
 class Status(Exception):

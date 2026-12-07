@@ -30,7 +30,7 @@ from personal_agent.action_claims import (
 from personal_agent.answer_checks import _forms, avoid_facts, check_answer
 from personal_agent.calculator import calculation_reply
 from personal_agent.capabilities import PRIVATE, gateway_matchers, help_body, resolve, route_steps
-from personal_agent import allergy_guard, bounded_context, decisions
+from personal_agent import allergy_guard, bounded_context, decisions, everyday_commands
 from personal_agent.decisions import DECISIONS_FILE, NOTE_ACTIONS, DecisionLog, Recorder
 from personal_agent.cloud_gateway import (
     BACKUP_OFF_REPLY,
@@ -121,6 +121,7 @@ from personal_agent.routing import (
 from personal_agent.style import sentence_count
 from personal_agent.semantic import SemanticUnavailable
 from personal_agent.todo_commands import TodoRequest, flag_unbacked_claim, parse_todo_request, run_todo_request
+from personal_agent import verified_reply
 from personal_agent.todos import TodoStore
 
 HELP = "Type a question or a request and press Enter.\n" + help_body(PRIVATE)  # capabilities.py
@@ -499,6 +500,17 @@ class ChatSession:
         # G0.3c: the hosted app (demo/session.py) turns this on: its agent gets the smallest tool set a request can
         # need (routing.minimal_tool_groups), never every tool. The private app keeps routing.tool_groups.
         self.minimal_tools = False
+        # The hosted app turns this on for a local model: replies about the person's data come from what actually
+        # changed (verified_reply.py), not from the model's account of it
+        self.verify_changes = False
+        # The hosted app turns this on for a guest account: requests in everyday words are carried out by code
+        # (everyday_commands.py). Off for everyone else, whose messages are taken exactly as before.
+        self.everyday_commands = False
+        # True only while a message that holds no model slot is answered (demo/session.py): _ask then runs the code
+        # steps alone
+        self.code_only = False
+        self._tools_run: list[str] = []
+        self._tool_unchanged: list[str] = []  # writing tools' answers when they changed nothing
         # G0.3d: the hosted app sets a bounded_context.Allowance: its agent's history and saved facts are sized to
         # what the turn can afford under the shared token budget. None (the private app): fit_context as before.
         self.context_allowance: bounded_context.Allowance | None = None
@@ -546,6 +558,8 @@ class ChatSession:
             after = self._snapshot()
             done = completed_actions(before, after) if before is not None and after is not None else []
             self._decide("partial", bool(done) or bool(shown[0]))
+            # known, not assumed: both looks at the stores worked, nothing changed and nothing of a reply was shown
+            self.nothing_done = before is not None and after is not None and not done and not shown[0]
             text = failure_report(result.text, redact(shown[0], self.secrets), [redact(d, self.secrets) for d in done])
             result = Reply("error", text)
         return result
@@ -631,8 +645,9 @@ class ChatSession:
         groups = minimal_tool_groups(request) if self.minimal_tools else tool_groups(request)
         tools = self._build_tools(self.todos, self.notes, self.confirm, facts=self._shared_facts, request=request,
                                   research=self.research, research_log=self.active_log, groups=groups,
-                                  on_tool=self._tool_watch, full_fallback=not self.minimal_tools,
-                                  actions=self._actions)
+                                  on_tool=self._watch_tool, full_fallback=not self.minimal_tools,
+                                  actions=self._actions,
+                                  **({"unchanged": self._tool_unchanged} if self.verify_changes else {}))
         self._decide("offered", [t.name for t in tools])
         return tools
 
@@ -648,6 +663,11 @@ class ChatSession:
             return tuple(models)
         except Exception:
             return ()
+
+    def _watch_tool(self, name: str):
+        """A tool the model runs: noted by name (verified_reply), then recorded as before (_tool_watch)."""
+        self._tools_run.append(name)
+        return self._tool_watch(name)
 
     def _tool_watch(self, name: str):
         """For a tool the model runs (tools._Tool.on_run): a context manager, or None with no record open."""
@@ -828,9 +848,13 @@ class ChatSession:
         self._timings, self._route, self._corrections = {}, "code", []
         self._sources, self._context_facts = [], []
         self._actions = []  # G0.3e: what add_todo and create_note actually stored or refused in this request
+        self._tools_run = []
+        self._tool_unchanged = []
         self._request_text = request  # G1c.3a: an allergy stated in this message counts for the allergy guard
-        if on_text is not None and self._allergy_applies(request):
-            on_text = None  # shown only after the allergy guard: never streamed unchecked
+        if on_text is not None and (self.verify_changes or self._allergy_applies(request)):
+            # shown only after the allergy guard and, for a local model, after the checks on what it claims: never
+            # streamed unchecked (its answer only arrives whole anyway)
+            on_text = None
         started, ok = time.monotonic(), False
         try:
             answer = self._ask(request, on_text)
@@ -908,6 +932,8 @@ class ChatSession:
         self._asked = True
         offer, self._plan_offer = self._plan_offer, None  # any message withdraws a pending plan offer
         for step in route_steps():
+            if self.code_only and step not in CODE_STEPS:
+                continue  # this message holds no model slot: nothing that may ask a model is run for it
             try:
                 answer = getattr(self, _ROUTE_METHODS[step])(request, on_text, offer)
             except BaseException:  # the step that raised was handling the message: named in its record, then on
@@ -916,7 +942,62 @@ class ChatSession:
             if answer is not NOT_MINE:
                 self._decide("step", step)
                 return answer
+        if self.code_only:  # instant_step() said code would answer, and it didn't: nothing was done
+            return INSTANT_MISSED
         raise AssertionError("the agent step takes every request")  # route_steps() always ends with it
+
+    def instant_step(self, request: str) -> str | None:
+        """The route step that would answer this message by code alone, with no model call; None when a model may be
+        needed. It reads, never writes, and asks the same matchers in the same order as _ask. A message then run with
+        code_only is held to CODE_STEPS, so even a wrong answer here could not send a model call."""
+        command = " ".join((request or "").lower().split())
+        if command == "help" or _match_command(command, request, self.commands) is not None:
+            return None  # reply() answers these before any route step, as it always has
+        for step in route_steps():
+            if step in CODE_STEPS:
+                if self._takes(step, request):
+                    return step
+            elif self._may_ask_the_model(step, request):
+                return None
+        return None
+
+    def _takes(self, step: str, request: str) -> bool:
+        """Whether this code step would answer the message (its own matcher, reading only)."""
+        if step == "plan_offer":
+            return bool(self._plan_offer) and confirmation(request) is not None
+        if step == "remember":
+            return parse_remember_that(request) is not None or self._everyday_takes("memory_save", request)
+        if step == "about":
+            return about_kind(request) is not None
+        if step == "calculator":
+            return calculation_reply(request) is not None
+        if step == "todos":
+            return parse_todo_request(request, self.todos) is not None or self._everyday_takes("todos", request)
+        if step == "notes":
+            return parse_note_request(request) is not None or self._everyday_takes("notes", request)
+        if step == "food_choice":
+            return self._food_restriction(request) is not None
+        if step == "memory_answer" and self.service is not None:
+            return self._everyday_takes("memory", request) or answer_from_memory(request, self.service) is not None
+        return False
+
+    def _everyday_takes(self, area: str, request: str) -> bool:
+        if not self.everyday_commands:
+            return False
+        command = everyday_commands.parse(request)
+        return command is not None and command.area == area and everyday_commands.takes(
+            command, todos=self.todos, memory=self.service)
+
+    def _may_ask_the_model(self, step: str, request: str) -> bool:
+        if step == "verify":
+            return verification_request(request) is not None
+        if step == "research_task":
+            return self._research_task(request) is not None
+        if step == "research":
+            return self.research is not None and is_research_request(request)
+        if step == "planner":
+            return self._planner(request) is not None
+        return True  # the chat and the agent take whatever reaches them
 
     # --- the top-level route steps (capabilities.TOP_LEVEL_ROUTES), in their order ---
 
@@ -929,10 +1010,26 @@ class ChatSession:
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
 
+    def _everyday(self, area: str, request: str):
+        """A guest's request in everyday words, carried out by code when it belongs to this route step."""
+        if not self.everyday_commands:
+            return NOT_MINE
+        command = everyday_commands.parse(request)
+        if command is None or command.area != area:
+            return NOT_MINE
+        answer = everyday_commands.run(command, todos=self.todos, notes=self.notes, memory=self.service,
+                                       confirm=self.confirm)
+        if answer is None:  # it turned out not to be about stored data: the usual routes go on
+            return NOT_MINE
+        if command.capability:
+            self._decide("capability", command.capability)
+        _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
+        return answer
+
     def _route_remember(self, request, on_text, offer):
         fact = parse_remember_that(request)
         if fact is None:
-            return NOT_MINE
+            return self._everyday("memory_save", request)
         # explicit save: handled by code, no model call
         if self.service is None:
             return "Not saved: memory is unavailable (see the warning when the chat started)."
@@ -961,6 +1058,10 @@ class ChatSession:
 
     def _route_todos(self, request, on_text, offer):
         todo = parse_todo_request(request, self.todos)
+        if todo is None or (todo.action == "complete" and todo.todo_id is None):  # a guest: part of a title counts
+            answer = self._everyday("todos", request)
+            if answer is not NOT_MINE:
+                return answer
         if todo is None:
             return NOT_MINE
         # a plain add, list, complete or "delete #N" (confirmed): the to-do tools, no model
@@ -971,6 +1072,10 @@ class ChatSession:
 
     def _route_notes(self, request, on_text, offer):
         note = parse_note_request(request)
+        if note is None or note.action == "missing_name":  # a guest: a note without a name gets one
+            answer = self._everyday("notes", request)
+            if answer is not NOT_MINE:
+                return answer
         if note is None:
             return NOT_MINE
         # a plain save, read or list of notes: the note tools and store, no model call
@@ -982,16 +1087,19 @@ class ChatSession:
     def _route_food_choice(self, request, on_text, offer):
         """G1c.3b.8: with an allergy known (saved, or stated in this message), a request to suggest, choose, rank or
         approve food gets code's fixed statement here, before any model is asked or anything is streamed."""
-        allergies = allergy_guard.stated_allergies((text for _id, text in self._saved_facts()), request)
-        if not allergies:
-            return NOT_MINE
-        answer = allergy_guard.restricted_answer(request, allergies, self._recent_exchange, self.food_suggestions)
+        answer = self._food_restriction(request)
         if answer is None:
             return NOT_MINE
         self._decide("capability", "food.choice_restricted")
         self._decide("checks", ("allergy_recommendation_restricted",))
         _save_exchange(self.service, self.session_id, request, answer, self.secrets, self.write)
         return answer
+
+    def _food_restriction(self, request: str) -> str | None:
+        allergies = allergy_guard.stated_allergies((text for _id, text in self._saved_facts()), request)
+        if not allergies:
+            return None
+        return allergy_guard.restricted_answer(request, allergies, self._recent_exchange, self.food_suggestions)
 
     def _recent_exchange(self) -> str:
         """The last exchange of this conversation, read locally (for "which should I choose?"); "" if none."""
@@ -1009,8 +1117,18 @@ class ChatSession:
         # "verify ...", "... cite sources": checked on the web, or a fixed reply
         return self._verify_answer(request, verify)
 
+    def _research_task(self, request):
+        return parse_research_task(request) if self.provider.is_local or self.remote_routes else None
+
+    def _planner(self, request):
+        """The planner's model call when this is a planning request it can take, else None."""
+        plan = getattr(self.assistant, "plan", None)
+        if plan is None or not (self.provider.is_local or self.remote_routes) or not is_planning_request(request):
+            return None
+        return plan
+
     def _route_research_task(self, request, on_text, offer):
-        task = parse_research_task(request) if self.provider.is_local or self.remote_routes else None
+        task = self._research_task(request)
         if task is None:
             return NOT_MINE
         # articles, sources, reviews...: code searches and reads first, then saves (if asked)
@@ -1029,8 +1147,8 @@ class ChatSession:
             return self._research_answer(request)
 
     def _route_planner(self, request, on_text, offer):
-        plan = getattr(self.assistant, "plan", None)
-        if plan is None or not (self.provider.is_local or self.remote_routes) or not is_planning_request(request):
+        plan = self._planner(request)
+        if plan is None:
             return NOT_MINE
         return self._plan_answer(request, plan, on_text)
 
@@ -1038,6 +1156,9 @@ class ChatSession:
         service = self.service
         if service is None:
             return NOT_MINE
+        answer = self._everyday("memory", request)
+        if answer is not NOT_MINE:
+            return answer
         # simple question about saved facts: answered from them, no model call
         try:
             direct = answer_from_memory(request, service)
@@ -1066,6 +1187,7 @@ class ChatSession:
         if self.active_log is not None and context.memory_context != MemoryContext().memory_context:
             self.active_log.user_texts.append(context.memory_context)  # the user's saved facts, not web text
         changes, before = self.todos.changes, self._data_state()
+        stored = self._snapshot() if self.verify_changes else None
         try:
             with self._model_call("agent"), self._stage("model"):
                 answer = self.assistant.ask(
@@ -1076,6 +1198,11 @@ class ChatSession:
             self._sources = list(log.pages) if log is not None else []
             if log is not None:
                 self._decide("web_counts", log)
+        if self.verify_changes:
+            verified = verified_reply.compose(request, answer, stored, self._snapshot(), self._actions,
+                                              self._tool_unchanged, self._tools_run, self._listing)
+            if verified is not None:
+                return self._verified_save(request, verified)
         # links the tools never returned are marked unverified, and with web research off every link is
         answer = self._finalized(answer, log if log is not None else RequestLog(request=request))
         answer = self._noted("unsearched_sources_flagged", answer,
@@ -1097,6 +1224,26 @@ class ChatSession:
         # answer misstates) is checked inside _checked, after the allergy guard and so that the claim checks above read
         # only the model's words.
         return self._checked_save(request, answer, self._actions)
+
+    def _verified_save(self, request: str, reply: str) -> str:
+        """A reply written by verified_reply, through the same safety checks (allergies included) and saved as shown.
+        Refused titles are already in it, so the checks are not given them again."""
+        self._decide("check_code", "reply_from_verified_data")
+        self._corrections.append("written from what was actually saved")
+        return self._checked_save(request, reply, [r for r in self._actions if not r.rejected])
+
+    def _listing(self, kind: str) -> str:
+        """The current to-dos, notes or memories, written by code (verified_reply)."""
+        if kind == "todo":
+            items, title, none = [t.line() for t in self.todos.list()], "Your open to-dos:", "You have no open to-dos."
+        elif kind == "note":
+            items, title, none = self.notes.list(), "Your notes:", "You have no notes."
+        elif self.service is None:
+            return "Memory isn't available here."
+        else:
+            items = [f.line() for f in self.service.list()]
+            title, none = "Your saved memories:", "You have no saved memories."
+        return f"{title}\n" + "\n".join(f"- {item}" for item in items) if items else none
 
     def _data_state(self) -> DataState:
         """The notes (name, size, change time) and saved facts as they are now, to see what a request changed."""
@@ -1160,6 +1307,10 @@ class ChatSession:
             self._corrections.append("dropped headings or lists after the requested sentences")
             self._decide("check_code", "extra_structure_dropped")
         answer = trim_to_requested_sentences(request, shaped)  # "in one sentence": the first one only
+        if self.verify_changes and verified_reply.asks_to_change(request):  # this route has no tools: nothing can
+            same = self._snapshot()  # have changed, whatever the model says
+            return self._verified_save(request, verified_reply.compose(request, answer, same, same, [], [], [],
+                                                                       self._listing))
         if answer != shaped:
             self._corrections.append(f"kept the first {requested_sentences(request)} of {sentence_count(shaped)} "
                                      "sentences")
@@ -1552,6 +1703,10 @@ def _memory_commands(service: MemoryService, confirm) -> dict[str, Command]:
 
 
 NOT_MINE = object()  # a route step's answer when the request is not for it: the next step is tried
+# The route steps that answer by code alone and never ask a model. The rest may: they take a model slot.
+CODE_STEPS = frozenset({"plan_offer", "remember", "about", "calculator", "todos", "notes", "food_choice",
+                        "memory_answer"})
+INSTANT_MISSED = "That couldn't be done straight away, so nothing was changed. Please send it again."
 # Each top-level route step of the registry (capabilities.TOP_LEVEL_ROUTES) and the ChatSession method that runs it.
 _ROUTE_METHODS = {
     "plan_offer": "_route_plan_offer", "remember": "_route_remember", "about": "_route_about",

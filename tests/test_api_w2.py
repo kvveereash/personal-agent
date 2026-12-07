@@ -271,7 +271,7 @@ def test_an_unreachable_database_fails_closed(world, monkeypatch):
 def test_unknown_routes_and_methods_use_the_envelope(world):
     client = as_(world, "alice")
     assert client.get("/api/nothing-here").json() == {"error": {"code": "not_found", "message": "Not found."}}
-    r = client.post("/api/todos")
+    r = client.post("/api/notes")
     assert r.status_code == 405 and r.json()["error"]["code"] == "method_not_allowed"
 
 
@@ -298,15 +298,17 @@ TASK_WRITES = [("/api/tasks", ["POST"]), ("/api/tasks/{task_id}", ["DELETE"]),
                ("/api/tasks/{task_id}/steps/{step_id}/retry", ["POST"])]
 ACCOUNT_WRITES = [("/api/account", ["DELETE"]), ("/api/account/chats", ["DELETE"]),
                   ("/api/account/logout", ["POST"])]
+# the To-dos page's own three actions: the only writes among the data routes (tests/test_demo_product.py)
+TODO_WRITES = [("/api/todos", ["POST"]), ("/api/todos/{todo_id}", ["DELETE"]), ("/api/todos/{todo_id}/complete", ["POST"])]
 
 
 def test_the_w2_data_routes_only_read(world):
     """W2 added reads only. The only routes that write are W4's chat, W5's task and W6's account routes (and W3's
-    sign-out when sign-in is on)."""
+    sign-out when sign-in is on), and the To-dos page's add, done and delete."""
     app = create_app(world[0])
     served = dict(all_routes(app.routes))
     assert {"/healthz", "/api/me", "/api/todos", "/api/notes/{name}", "/api/account"} <= set(served)  # not vacuous
-    assert write_routes(app) == sorted(CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES)
+    assert write_routes(app) == sorted(CHAT_WRITES + TASK_WRITES + ACCOUNT_WRITES + TODO_WRITES)
 
 
 # --- configuration ---

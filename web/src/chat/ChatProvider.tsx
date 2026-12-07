@@ -24,6 +24,7 @@ export type Turn =
       stage: string | null;
       reply: Reply | null;
       error: string | null;
+      since: number; // when this page began waiting for it, for the time shown while it is written
     };
 
 export interface ChatValue {
@@ -138,7 +139,7 @@ export function ChatProvider({children}: {children: ReactNode}) {
         if (!state.busy) return;
         setBusy(true);
         setTurns([{id: id(), role: 'assistant', status: 'recovering', text: state.progress?.text ?? '',
-          stage: state.progress?.stage ?? null, reply: null, error: null}]);
+          stage: state.progress?.stage ?? null, reply: null, error: null, since: Date.now()}]);
         const reply = await recover(signal);
         finish(reply);
         setBusy(false);
@@ -201,7 +202,8 @@ export function ChatProvider({children}: {children: ReactNode}) {
       setTurns(current => [
         ...current,
         {id: id(), role: 'user', text: message},
-        {id: id(), role: 'assistant', status: 'streaming', text: '', stage: null, reply: null, error: null},
+        {id: id(), role: 'assistant', status: 'streaming', text: '', stage: null, reply: null, error: null,
+          since: Date.now()},
       ]);
       const signal = alive.current.signal;
       try {

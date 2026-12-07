@@ -9,7 +9,9 @@ Checked: one message at a time per person across workers; another worker shows t
 finished reply (also after the client disconnected, and after a restart); a question asked on one worker is answered
 on another; a worker that stops mid-reply leaves the run interrupted (never resent), after which a new message works;
 D1: no per-session count, the person's own daily limits still apply; deleting the chat history or the account clears
-the shared row; another person never sees the run; a run store that can't be read refuses (503)."""
+the shared row; another person never sees the run; a run store that can't be read refuses (503); a finished run is
+never made live again by a progress write that was decided before it finished (the person's next message is not
+refused as busy, and a deleted reply does not come back)."""
 
 from __future__ import annotations
 
@@ -172,6 +174,97 @@ def test_a_worker_that_stops_mid_reply_leaves_the_run_interrupted(pair, monkeypa
     finally:
         model.gate.set()
         thread.join(30)
+
+
+# --- a progress write that lands after the run finished ---
+# The answering worker's publisher (a thread) reads "not finished yet" and then writes; the stream can finish the run and
+# send "done" in between. The tests hold that write back and release it afterwards: no timing is involved.
+
+def test_a_publisher_write_that_lands_after_the_reply_is_done_does_not_block_the_next_message(pair, monkeypatch):
+    cfg, identity, a, b, model, _ = pair
+    runs = a.app.state.chat_hub.runs
+    real_publish = runs.publish
+    decided, release, landed, proceed = (threading.Event() for _ in range(4))
+    results = []
+
+    def late_publish(*args, **kwargs):
+        decided.set()
+        assert release.wait(30)
+        results.append(real_publish(*args, **kwargs))
+        landed.set()
+        proceed.wait(30)  # hold the publisher here, so nothing it does next can tidy up after the late write
+        return results[-1]
+
+    monkeypatch.setattr(runs, "publish", late_publish)
+    model.gate = threading.Event()
+    model.script.append(groq_stream(["First answer."]))
+    as_(identity, a, "alice")
+    thread, box = run_in_thread(a, "tell me a short joke")
+    try:
+        assert decided.wait(15)  # the publisher has decided to write: the reply was still being made
+        model.gate.set()
+        thread.join(30)
+        assert done(parse(box["r"].text))["kind"] == "answer"  # "done" reached the client
+        release.set()
+        assert landed.wait(15)  # ... and only now does that write reach the database
+        assert results == [False], "a finished run takes no more progress"
+        assert b.get("/api/chat").json()["busy"] is False
+        model.script.append(groq_stream(["Second answer."]))
+        assert done(send(b, "tell me another"))["kind"] == "answer"  # the next message, on another worker
+    finally:
+        model.gate.set()
+        release.set()
+        proceed.set()
+        thread.join(30)
+
+
+@pytest.mark.parametrize("ended", ["done", "interrupted"])
+def test_a_finished_run_is_never_made_live_again(pair, ended):
+    cfg, identity, a, b, model, _ = pair
+    runs = a.app.state.chat_hub.runs
+    other = ChatRuns(runs.database, holder="another-worker")
+    person = tenant("alice").id
+    assert runs.claim(person, "run-1", "chat-1")
+    assert runs.publish(person, "run-1", stage="Answering", partial="Tea", question=None) is True  # live: it publishes
+    assert runs.publish(person, "run-1", stage=None, partial=None, question="Delete it?") is True  # ... asks ...
+    assert runs.read(person).question == "Delete it?"
+    assert runs.publish(person, "run-1", stage="Answering", partial="Tea", question=None) is True  # ... and goes on
+    runs.finish(person, "run-1", {"kind": "answer", "text": "Tea."} if ended == "done" else None, status=ended)
+
+    assert runs.publish(person, "run-1", stage="Answering", partial="Tea", question=None) is False
+    assert runs.publish(person, "run-1", stage=None, partial=None, question="Delete it?") is False
+    view = runs.read(person)
+    assert view.live is False and view.question is None and view.partial is None
+    assert view.interrupted is (ended == "interrupted")
+    assert other.claim(person, "run-2", "chat-1"), "the person's next message is taken at once"
+    assert runs.publish(person, "run-1", stage="Answering", partial="old", question=None) is False
+    assert runs.read(person).run_id == "run-2"
+
+
+def test_a_late_write_cannot_bring_back_a_reply_the_person_deleted(pair):
+    cfg, identity, a, b, model, _ = pair
+    runs = a.app.state.chat_hub.runs
+    person, reply = tenant("alice").id, {"kind": "answer", "text": "Something personal."}
+    assert runs.claim(person, "run-1", "chat-1")
+    runs.finish(person, "run-1", reply)
+    runs.forget(person)  # the person deleted their chat history
+    assert runs.publish(person, "run-1", stage="Answering", partial="Something personal.", question=None) is False
+    runs.finish(person, "run-1", reply)  # what the publisher does next with the reply it still holds
+    view = runs.read(person)
+    assert view.reply is None and view.partial is None and view.live is False
+
+
+def test_a_run_whose_lease_lapsed_but_was_not_taken_still_publishes(pair, monkeypatch):
+    """Unchanged behaviour: a slow worker that still holds the row renews its lease; only a finished run, or one another
+    run replaced, is refused."""
+    cfg, identity, a, b, model, _ = pair
+    runs = a.app.state.chat_hub.runs
+    person = tenant("alice").id
+    monkeypatch.setattr(ChatRuns, "LEASE_S", -1.0)  # lapsed as soon as it is written
+    assert runs.claim(person, "run-1", "chat-1") and runs.read(person).live is False
+    monkeypatch.setattr(ChatRuns, "LEASE_S", 60.0)
+    assert runs.publish(person, "run-1", stage="Answering", partial="Tea", question=None) is True
+    assert runs.read(person).live is True
 
 
 # --- D1: no per-session count ---

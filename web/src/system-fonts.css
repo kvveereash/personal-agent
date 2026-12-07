@@ -1,0 +1,17 @@
+/* W9: the system font stack, in place of @astryxdesign/theme-neutral/fonts.css.
+ *
+ * That file is a single @import of Google Fonts (Figtree). It made every visit fetch a stylesheet from another origin
+ * (Google would see each visitor's IP address), and the page's Content-Security-Policy (api/web.py: style-src and
+ * font-src 'self') blocks it. vite.config.ts points the import in the generated astryx-themes.ts at this file instead, so
+ * nothing generated or installed is edited, and the build contains no external font or stylesheet.
+ *
+ * The theme sets --font-family-body and --font-family-heading on the element that carries data-astryx-theme (the <html>
+ * element, in this app), inside its own @layer. A rule outside every layer beats a layered one whatever its
+ * specificity, so this plain selector is enough. It matches that element itself (not only descendants). The stack is the
+ * usual system UI one: each device uses its own interface font. Checked in a real browser (W9 stage 2): the computed
+ * variable and the rendered text use this stack.
+ */
+[data-astryx-theme] {
+  --font-family-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-family-heading: var(--font-family-body);
+}

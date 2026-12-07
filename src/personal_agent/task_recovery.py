@@ -134,23 +134,31 @@ class Recovery:
         running right now is never judged cut off (TaskStore.abandoned)."""
         items = []
         tasks = set()
-        steps, running = self.store.abandoned() if hasattr(self.store, "abandoned") else (
+        leased = hasattr(self.store, "abandoned")
+        steps, running = self.store.abandoned() if leased else (
             self.store.running_steps(), [t.id for t in self.store.list_tasks(("running",))])
         for step in steps:
             result, ref, evidence = verdict(step.intent, step, self.todos, self.notes)
+            # W9: the reading above may be old by now (another worker recovering at the same moment, a person
+            # resuming): each decision is applied only if the step is still on this attempt and nobody holds a live
+            # lease on its task (TaskStore._stale_recovery, inside the owner's lock); otherwise it is skipped
+            guard = {"recovering_attempt": step.attempts} if leased else {}
             try:
                 if result == "applied":
-                    self.store.succeed_step(step.id, {**evidence, "reconciled": True}, "applied", ref)
+                    self.store.succeed_step(step.id, {**evidence, "reconciled": True}, "applied", ref, **guard)
                 elif result == "not_applied":
-                    self.store.fail_step(step.id, "interrupted", "none", "reconciled_not_applied", evidence)
+                    self.store.fail_step(step.id, "interrupted", "none", "reconciled_not_applied", evidence, **guard)
                 else:
-                    self.store.fail_step(step.id, "interrupted", "unknown", "needs_person", evidence)
+                    self.store.fail_step(step.id, "interrupted", "unknown", "needs_person", evidence, **guard)
             except TransitionError:
-                continue  # another recovery decided it first
+                continue  # another recovery decided it first, or the step was resumed since
             tasks.add(step.task_id)
             items.append(RecoveryItem(step.task_id, step.id, step.ref_id, result, evidence))
         for task_id in running:
-            self.store.pause(task_id)
+            if leased:
+                self.store.pause(task_id, only_if_abandoned=True)
+            else:
+                self.store.pause(task_id)
         for task_id in tasks:
             if self.store.get_task(task_id).cancel_requested:
                 self.store.settle(task_id)

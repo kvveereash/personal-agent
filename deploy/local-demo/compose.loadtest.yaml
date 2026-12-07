@@ -1,0 +1,65 @@
+# TEST ONLY: the 10-guest ramp and 15-minute soak (deploy/local-demo/loadtest/ramp.py). Never part of the demo.
+# It is laid over compose.yaml, which stays exactly as it is:
+#
+#   docker compose --env-file .env.e2e -f compose.yaml -f compose.loadtest.yaml -p pa-ramp-<stamp> up -d --no-build --pull never
+#
+# Three things differ from the demo, and nothing else (tests/test_w9_loadtest.py checks that list):
+#
+# 1. A stand-in for Ollama (loadtest/standin/standin.py) runs as a container on a NEW internal network, 172.30.2.0/24.
+#    The gate's code and firewall are the demo's, byte for byte. The gate takes its one model address from its hosts file
+#    (host.docker.internal), so only that line changes: it names the stand-in instead of this computer. The firewall
+#    then lets the gate reach that one address on port 11434 and the app on 8080, exactly as before. The stand-in is on an
+#    internal network, publishes no port and can reach nothing. This computer's Ollama is never contacted, and so is
+#    never stopped or loaded.
+#
+# 2. The app trusts the gate (172.30.1.2) as a proxy, so each test guest can send its own X-Forwarded-For address and count
+#    as a different visitor. That is the setting the Funnel design (docs/w9-funnel-visitor-ip.md) would use, but here it
+#    only lets the test make ten guests without weakening any limit: the per-visitor, per-hour and alive limits and every
+#    daily quota stay as they are in compose.yaml. The addresses are simulated (198.51.100.0/24, reserved for
+#    documentation). They exercise the app's rate-limit logic. They do NOT test how Tailscale Funnel identifies a real
+#    visitor. compose.yaml keeps PA_GUEST_TRUSTED_PROXIES: none, and must.
+#
+# 3. The stand-in's network joins the gate (172.30.2.2). The app, the database and their networks are untouched.
+
+services:
+  app:
+    environment:
+      PA_GUEST_TRUSTED_PROXIES: 172.30.1.2   # test only: see 2 above
+
+  gate:
+    depends_on:
+      standin:
+        condition: service_started
+    extra_hosts: !override                   # replaces the list: host.docker.internal is the stand-in here
+      - "host.docker.internal:172.30.2.10"
+      - "app:172.30.1.3"
+    networks:
+      standin:
+        ipv4_address: 172.30.2.2
+
+  standin:
+    # the image the gate runs, by the same digest: nothing to download
+    image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    restart: "no"
+    user: "10003:10003"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 64
+    command: ["python", "-E", "-s", "-B", "-u", "/standin/standin.py"]
+    volumes:
+      - ./loadtest/standin:/standin:ro
+    environment:
+      PA_STANDIN_BIND: 172.30.2.10
+    networks:
+      standin:
+        ipv4_address: 172.30.2.10
+
+networks:
+  standin:
+    internal: true                           # no way out for the stand-in
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
