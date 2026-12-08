@@ -28,22 +28,6 @@ from personal_agent.config import DEFAULT_CONFIG_PATH, PROJECT_ROOT, WORKSPACE_D
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 
 
-def _mark_package_current() -> None:
-    """The hosted app's entry point (demo/streamlit_app.py) drops personal_agent modules loaded from other code
-    before it runs the page. This test process imported the current code itself, so stamp it as current: otherwise
-    the first in-process page test (Streamlit's AppTest) would drop the very modules the tests hold."""
-    import importlib.util
-
-    import personal_agent
-
-    spec = importlib.util.spec_from_file_location("pa_demo_entry", PROJECT_ROOT / "demo" / "streamlit_app.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    personal_agent._source_stamp = module.source_stamp()
-
-
-_mark_package_current()
-
 _inside_socketpair = threading.local()
 
 
@@ -72,37 +56,16 @@ def real_data_untouched():
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-PAGE_ENV_PREFIXES = ("PA_", "GROQ_")  # what the hosted page copies from its secrets into the process environment
-
-
-@pytest.fixture(autouse=True, scope="session")
-def no_real_streamlit_secrets(tmp_path_factory):
-    """G3.6 finding: Streamlit's AppTest reads the project's real .streamlit/secrets.toml when a test gives it no
-    secrets, and the hosted page then copies them (sign-in, the staging database URL, keys) into this process. Every
-    test sees an empty secrets file instead."""
-    try:
-        import streamlit as st
-        from streamlit import config
-    except ImportError:
-        yield
-        return
-    empty = tmp_path_factory.mktemp("no-secrets") / "secrets.toml"
-    empty.write_text("", encoding="utf-8")
-    previous = config.get_option("secrets.files")
-    config.set_option("secrets.files", [str(empty)])
-    st.secrets._reset()
-    yield
-    config.set_option("secrets.files", previous)
-    st.secrets._reset()
+APP_ENV_PREFIXES = ("PA_", "GROQ_")  # the app's own settings
 
 
 @pytest.fixture(autouse=True)
-def page_env_restored():
-    """The hosted page writes its settings into os.environ directly (not through monkeypatch): after each test, every
+def app_env_restored():
+    """Some code under test writes settings into os.environ directly (not through monkeypatch): after each test, every
     PA_* and GROQ_* variable is put back exactly as it was."""
-    before = {k: v for k, v in os.environ.items() if k.startswith(PAGE_ENV_PREFIXES)}
+    before = {k: v for k, v in os.environ.items() if k.startswith(APP_ENV_PREFIXES)}
     yield
-    for key in [k for k in os.environ if k.startswith(PAGE_ENV_PREFIXES) and k not in before]:
+    for key in [k for k in os.environ if k.startswith(APP_ENV_PREFIXES) and k not in before]:
         del os.environ[key]
     os.environ.update(before)
 
@@ -131,15 +94,14 @@ def no_remote_database(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_dotenv(monkeypatch):
-    # main() and the web UI load PROJECT_ROOT/.env, which would put the user's real API keys into the
-    # test process. The UI page imports load_dotenv itself, so the dotenv module is patched too.
+    # main() loads PROJECT_ROOT/.env, which would put the user's real API keys into the test process.
     monkeypatch.setattr(entry, "load_dotenv", lambda *args, **kwargs: False)
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
 
 
 @pytest.fixture(autouse=True)
 def diagnostics_off():
-    # The hosted page turns call recording and the shared token budget on for its process; a page test must not
+    # The demo engine turns call recording and the shared token budget on for its process; one test must not
     # leave them on for the tests after it.
     from personal_agent import budget, diagnostics
 

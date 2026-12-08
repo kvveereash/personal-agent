@@ -1,6 +1,5 @@
 """G0.3: the hosted app's per-minute token budget, shared by every visitor (budget.py). Offline: a fake clock, fake
 Groq replies and 429s, and the budget file in pytest's tmp. Nothing is retried and no other model is used."""
-import inspect
 import time
 import threading
 
@@ -270,14 +269,6 @@ def test_the_visitor_is_told_nothing_was_sent_and_how_long_to_wait():
                     "Try again in about 13 s.")
 
 
-def test_the_hosted_page_turns_the_budget_on_and_the_private_app_does_not():
-    from personal_agent.demo import app as hosted
-    from personal_agent.ui import page
-
-    assert "_token_budget(" in inspect.getsource(hosted.DemoProfile.setup)
-    assert "budget" not in inspect.getsource(page).replace("daily_budget", "")
-
-
 def test_a_visitor_is_refused_without_a_model_call_when_another_used_the_minute(env, tmp_path, clock):
     shared = budget.enable(TokenBudget(tmp_path / "tokens.json", tokens_per_minute=5_800, now=clock))
     other_visitor = make(env)
@@ -446,13 +437,6 @@ def test_enable_replaces_so_a_reloaded_module_keeps_the_budget_on(tmp_path, cloc
     first.reserve(5_000)
     second = budget.enable(TokenBudget(tmp_path / "tokens.json", now=clock))  # the page's next run
     assert budget.active() is second and second.used() == 5_000
-
-
-def test_the_hosted_page_turns_the_budget_on_every_run_not_from_a_cache():
-    from personal_agent.demo import app as hosted
-
-    source = inspect.getsource(hosted)
-    assert "def _token_budget(" in source and "@st.cache_resource\ndef _token_budget" not in source
 
 
 def test_a_budget_refusal_is_not_mistaken_for_a_rate_limit_by_crewai():

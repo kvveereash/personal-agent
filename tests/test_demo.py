@@ -369,90 +369,11 @@ def test_api_failures_are_reported_without_the_key(env, error, says):
 
 # --- the page ---
 
-APP = Path(__file__).resolve().parents[1] / "demo" / "streamlit_app.py"
-
-
-@pytest.fixture
-def page(env):
-    pytest.importorskip("streamlit", reason="the demo needs streamlit")
-    from streamlit import config
-    from streamlit.testing.v1 import AppTest
-
-    config.set_option("server.address", "127.0.0.1")
-    opened = []
-
-    def open_page():
-        at = AppTest.from_file(str(APP), default_timeout=60)
-        at.run()
-        opened.append(at)
-        return at
-
-    yield open_page
-    for at in opened:
-        worker = at.session_state["worker"] if "worker" in at.session_state else None
-        if worker is not None:
-            worker.stop()
-
-
-def _wait_idle(at):
-    worker = at.session_state["worker"]
-    assert worker.ready.wait(30)
-    done = threading.Event()
-    while worker.busy and not done.wait(0.05):
-        pass
-    at.run()
-    assert not at.exception, at.exception
-
-
-def test_the_page_shows_the_notice_and_answers_from_its_own_copy(page, env):
-    at = page()
-    _wait_idle(at)
-    [notice] = [i.value for i in at.info if i.value.startswith("Hosted demo:")]
-    assert "sent to Groq" in notice and "Wikipedia" in notice and "sensitive personal information" in notice
-    assert len(notice) <= 160  # one quiet line under the greeting, not a block of text
-    at.chat_input[0].set_value("show my to-dos").run()
-    _wait_idle(at)
-    assert any("Water the office plants" in m.value for m in at.markdown)
-    box = at.session_state["sandbox"]
-    assert Path(box).parent == env["root"]
-    page_text = " ".join(str(e.value) for kind in ("markdown", "caption", "info", "error") for e in getattr(at, kind))
-    assert DEMO_KEY not in page_text and DEV_KEY not in page_text
-
-
-def test_reset_gives_a_fresh_copy_and_keeps_the_count(page, env):
-    at = page()
-    _wait_idle(at)
-    at.chat_input[0].set_value("add a to-do called test the reset").run()
-    _wait_idle(at)
-    old_box = Path(at.session_state["sandbox"])
-    [reset] = [b for b in at.sidebar.button if "Reset demo data" in b.label]
-    reset.click().run()
-    _wait_idle(at)
-    new_box = Path(at.session_state["sandbox"])
-    assert new_box != old_box and not old_box.exists()
-    at.chat_input[0].set_value("show my to-dos").run()
-    _wait_idle(at)
-    assert not any("test the reset" in m.value for m in at.markdown)
-    assert at.session_state["quota"].used == 2
-
-
-def test_the_page_stops_without_the_demo_key(page, env, monkeypatch):
-    monkeypatch.delenv(DEMO_KEY_ENV)
-    at = page()
-    assert any("GROQ_DEMO_API_KEY secret is missing" in e.value for e in at.error)
-    assert "worker" not in at.session_state
-
-
-def test_the_page_stops_when_the_demo_folder_is_unsafe(page, monkeypatch):
-    monkeypatch.setenv("PA_DEMO_ROOT", str(WORKSPACE_DIR))
-    at = page()
-    assert any("not configured safely" in e.value for e in at.error)
-    assert "worker" not in at.session_state
-
 
 def test_the_private_app_does_not_load_the_demo():
-    text = (PROJECT_ROOT / "src" / "personal_agent" / "ui" / "app.py").read_text(encoding="utf-8")
-    assert "personal_agent.demo" not in text
+    for name in ("__main__.py", "chat.py", "agent.py", "ui/worker.py"):  # the command line and what it runs on
+        text = (PROJECT_ROOT / "src" / "personal_agent" / name).read_text(encoding="utf-8")
+        assert "personal_agent.demo" not in text and "from .demo" not in text and "from ..demo" not in text
     assert sandbox_module.ROOT_NAME == "personal-agent-demo"
 
 
@@ -474,156 +395,19 @@ def test_crewai_still_retries_rate_limits_outside_the_demo():
 
 # --- the demo page is the private app's page (ui/page.py) with the demo's profile ---------------------------
 
-def _all_text(at) -> str:
-    return " ".join(str(e.value) for kind in ("markdown", "caption", "info", "error", "warning", "success", "title",
-                                              "header") for e in getattr(at, kind))
 
+def test_the_hosted_model_name_comes_only_from_demo_config():
+    """The help, the chat prompt and "who are you?" all take the name from demo/config.py."""
+    import ast
 
-def _send(at, text):
-    at.chat_input[0].set_value(text).run()
-    _wait_idle(at)
+    from personal_agent.demo import config, session
 
-
-def test_the_demo_has_the_private_apps_layout_and_only_its_own_features(page, env):
-    at = page()
-    _wait_idle(at)
-    text = _all_text(at)
-    assert at.title[0].value == "Welcome to Personal Agent" and "Personal Agent" in at.sidebar.header[0].value
-    assert "Qwen 3.8 27B \u00b7 Cloud" in text and "Cloud model ready" in text
-    assert "Hosted demo: your messages" in text and "sent to Groq" in text
-    keys = {b.key for b in at.button} | {b.key for b in at.sidebar.button}
-    assert {"nav_new", "nav_help", "nav_status", "nav_backups", "chats_toggle", "chats_search", "help",
-            "demo_reset", "card_todo", "card_research", "card_note", "card_remember"} <= keys
-    # nothing that does not work here: no local model health check, no pre-H1 cards
-    assert not keys & {"health_refresh", "card_list", "card_ask"}
-    assert len(at.segmented_control) == 0  # no Local/Cloud switch: everything runs in the cloud
-    assert "Local model ready" not in text and "on this computer" not in text
-
-
-def test_a_card_fills_the_message_box_and_help_lists_only_what_works(page, env):
-    at = page()
-    _wait_idle(at)
-    at.button(key="card_todo").click().run()
-    assert at.chat_input[0].value == "Add to my to-dos: "
-    at.button(key="help").click().run()
-    _wait_idle(at)
-    help_text = _all_text(at).replace("\\", "")  # the page escapes Markdown characters such as "_"
-    assert "show my to-dos" in help_text and "read note trip ideas" in help_text
-    assert "memory status" in help_text and "forget memory" in help_text  # memory works here since H1
-    # no contact secret in this test: help says research is off, naming the hosted setting
-    assert "PA_DEMO_WEB_CONTACT" in help_text and "PERSONAL_AGENT_WEB_CONTACT" not in help_text
-    assert "/cloud" not in help_text and "providers.toml" not in help_text  # nothing from the private app
-    assert at.session_state["quota"].used == 0  # help is free
-
-
-def test_new_chat_keeps_the_visitors_data_and_lists_the_old_chat(page, env):
-    at = page()
-    _wait_idle(at)
-    _send(at, "add a to-do called bring the snacks")
-    box = at.session_state["sandbox"]
-    at.sidebar.button(key="nav_new").click().run()
-    _wait_idle(at)
-    assert at.session_state["sandbox"] == box and at.session_state["chat_id"] == 2
-    assert any("bring the snacks" in b.label for b in at.sidebar.button if (b.key or "").startswith("chatrow_btn"))
-    _send(at, "show my to-dos")
-    assert any("bring the snacks" in m.value for m in at.markdown)
-
-
-def test_plain_questions_stream_from_groq_with_the_demo_prompt_and_no_tools(page, env, monkeypatch):
-    from types import SimpleNamespace
-
-    from personal_agent.demo.session import HOSTED_CHAT_PROMPT
-
-    gate = threading.Event()
-    streamed = []
-
-    def chunk(text):
-        return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])
-
-    def fake_stream(**kwargs):
-        streamed.append(kwargs)
-        yield chunk("Octopuses have ")
-        gate.wait(10)  # the page draws the partial reply while it waits
-        yield chunk("three hearts.")
-
-    monkeypatch.setattr(litellm, "completion", fake_stream)
-    at = page()
-    _wait_idle(at)
-    at.chat_input[0].set_value("Tell me a fun fact about octopuses").run()
-    worker = at.session_state["worker"]
-    try:
-        deadline = threading.Event()
-        while (worker.progress() is None or not worker.progress().text) and not deadline.wait(0.05):
-            pass
-        at.run()
-        [stream] = [m.value for m in at.markdown if 'class="pa-stream"' in m.value]
-        assert "Octopuses" in stream and 'class="pa-caret"' in stream
-    finally:
-        gate.set()
-    _wait_idle(at)
-    assert any("Octopuses have three hearts." in m.value for m in at.markdown)
-    assert any("Cloud model" in m.value for m in at.markdown)  # the reply's chip
-    [request] = streamed
-    assert request["stream"] is True and "tools" not in request and request["api_key"] == DEMO_KEY
-    assert request["messages"][0] == {"role": "system", "content": HOSTED_CHAT_PROMPT}
-    assert request["model"] == "groq/qwen/qwen3.8-27b"
-
-
-def test_delete_shows_the_approval_card_and_no_keeps_the_todo(page, env):
-    at = page()
-    _wait_idle(at)
-    worker = at.session_state["worker"]
-    at.chat_input[0].set_value("delete #2").run()
-    done = threading.Event()
-    while worker.pending_confirmation() is None and not done.wait(0.05):
-        pass
-    at.run()
-    [card] = [m.value for m in at.markdown if "Needs your OK" in m.value]
-    assert "Delete to-do #2 [ ] Book a meeting room for the Friday demo?" in card
-    at.button(key="confirm_no").click().run()
-    _wait_idle(at)
-    assert any("was not deleted" in m.value for m in at.markdown)
-    from personal_agent.todos import TodoStore
-
-    assert "Book a meeting room for the Friday demo" in [t.title for t in TodoStore(
-        Path(at.session_state["sandbox"]) / "todos.db").list()]
-
-
-def test_two_visitors_on_the_page_have_separate_copies(page, env):
-    first, second = page(), page()
-    _wait_idle(first), _wait_idle(second)
-    _send(first, "add a to-do called only for the first visitor")
-    _send(second, "show my to-dos")
-    assert first.session_state["sandbox"] != second.session_state["sandbox"]
-    assert not any("only for the first visitor" in m.value for m in second.markdown)
-
-
-def test_the_hosted_theme_file_matches_the_private_theme():
-    import tomllib
-
-    from personal_agent.ui.theme import OPTIONS
-
-    data = tomllib.loads((PROJECT_ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
-    flat = {}
-    for table, values in data.items():
-        for key, value in values.items():
-            if isinstance(value, dict):
-                for sub, v in value.items():
-                    flat[f"{table}.{key}.{sub}"] = v
-            else:
-                flat[f"{table}.{key}"] = value
-    assert {k: str(v).lower() if isinstance(v, bool) else v for k, v in flat.items()} == OPTIONS
-
-
-def test_g28_each_visitor_has_their_own_tasks(page, env):
-    first, second = page(), page()
-    services = []
-    for at in (first, second):
-        _wait_idle(at)
-        next(b for b in at.sidebar.button if b.label == "Tasks").click().run()
-        assert not at.exception, at.exception
-        services.append(at.session_state["task_service"])
-    a, b = services
-    assert (a.app, b.app) == ("hosted", "hosted") and a.store.owner != b.store.owner
-    assert a.store.db_path.parent == Path(first.session_state["sandbox"])  # inside the visitor's own sandbox
-    assert a.store.db_path != b.store.db_path
+    assert config.DEMO_MODEL_NAME == "Qwen 3.8 27B" and config.DEMO_MODEL == "qwen/qwen3.8-27b"
+    assert session.MODEL_LABEL == f"{config.DEMO_MODEL_NAME} on Groq"
+    assert session.HOSTED_HELP.startswith(f"This is the hosted Personal Agent: {config.DEMO_MODEL_NAME} in the cloud")
+    assert f"({session.MODEL_LABEL})" in session.HOSTED_CHAT_PROMPT
+    code = ast.parse(Path(session.__file__).read_text(encoding="utf-8"))
+    strings = [n.value for n in ast.walk(code) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    first = code.body[0]
+    docstring = first.value.value if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else None
+    assert not [s for s in strings if "Qwen 3.8" in s and s != docstring]  # no second hard-coded copy of the name

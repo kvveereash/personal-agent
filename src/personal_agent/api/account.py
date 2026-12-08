@@ -1,5 +1,5 @@
-"""W6: the signed-in person's account through the API, with the hosted app's own account logic (demo/app.py's Account
-view): the counts it shows, `export_tenant` for "Download my data", `clear_history` for "Delete my chat history", and
+"""W6: the signed-in person's account through the API, on the demo engine's own account logic:
+the counts shown, `export_tenant` for "Download my data", `clear_history` for "Delete my chat history", and
 `SqlStore.delete_account` (one transaction) for "Delete my account".
 
     GET    /api/account            the profile and a summary of what is stored under the account

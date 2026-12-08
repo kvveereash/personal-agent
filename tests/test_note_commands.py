@@ -217,49 +217,6 @@ def test_routes(tmp_path, request_text, route):
     s.close()
 
 
-def test_the_web_page_gives_the_same_answers_with_no_model(tmp_path, monkeypatch):
-    pytest.importorskip("streamlit", reason="the web UI needs the ui extra")
-    import time
-
-    from streamlit import config as st_config
-    from streamlit.testing.v1 import AppTest
-
-    from personal_agent.ui import launch
-    from personal_agent.ui import worker as backend
-
-    st_config.set_option("server.address", "127.0.0.1")
-    monkeypatch.setattr(backend, "start_worker",
-                        lambda settings: backend.ChatWorker(lambda confirm, write: session(tmp_path)))
-    monkeypatch.setattr(backend, "check_health", lambda settings: backend.Health(True, (), ()))
-    at = AppTest.from_file(str(launch.APP), default_timeout=30)
-    requests = [f"Save a note called pa-smoke-test: {SMOKE}", "Read note pa-smoke-test", "List my notes",
-                "save a note called pa-smoke-test: something else"]
-    try:
-        at.run()
-        w = at.session_state["worker"]
-        assert w.ready.wait(10)
-        at.run()
-        for request in requests:
-            at.chat_input[0].set_value(request).run()
-            end = time.monotonic() + 10
-            while w.busy and time.monotonic() < end:
-                time.sleep(0.02)
-            at.run()
-        replies = [m["text"] for m in at.session_state["messages"] if m["role"] == "assistant"]
-        assert replies == [
-            "Saved note 'pa-smoke-test'.",
-            f"Note 'pa-smoke-test':\n\n{SMOKE}",
-            "- pa-smoke-test",
-            "Error: A note named 'pa-smoke-test' already exists. Choose another name. "
-            "Notes are never overwritten, so the existing note is unchanged.",
-        ]
-        assert files(tmp_path) == {"pa-smoke-test.md": SMOKE}
-        assert [m.markdown[0].value for m in at.chat_message if m.name == "assistant"][2] == "- pa-smoke-test"
-    finally:
-        at.session_state["worker"].stop()
-        st_config.set_option("server.address", None)
-
-
 def test_the_real_notes_folder_is_never_used(tmp_path):
     s = session(tmp_path)
     assert s.notes.notes_dir == (tmp_path / "notes").resolve() != (WORKSPACE_DIR / "notes").resolve()

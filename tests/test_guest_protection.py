@@ -14,10 +14,9 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 from test_api_w2 import tenant
-from test_api_w3 import APP, SESSION_SECRET, no_outgoing_http, oidc_env  # noqa: F401
+from test_api_w3 import APP, no_outgoing_http, oidc_env  # noqa: F401
 from test_api_w4 import model  # noqa: F401
 from test_guest_mode import (  # noqa: F401
-    GUEST,
     OWN,
     PLAN,
     environment,
@@ -35,7 +34,7 @@ from test_guest_mode import (  # noqa: F401
 )
 
 from personal_agent import budget
-from personal_agent.api import create_app, preflight
+from personal_agent.api import create_app
 from personal_agent.api.app import remove_expired_guests
 from personal_agent.api.config import ApiConfigError, load_config
 from personal_agent.api.deps import _connector, shared_database, usage_ledger
@@ -98,14 +97,6 @@ def test_which_proxies_may_be_listed():
     for bad in ("", "0.0.0.0/0", "10.0.0.0/7", "::/0", "2000::/3", "localhost", "127.0.0.1;::1", "*"):
         with pytest.raises(Exception, match="PA_GUEST_"):
             parse_proxies(bad)
-
-
-def test_the_server_must_not_rewrite_addresses_itself(tmp_path):
-    env = environment(tmp_path)
-    command = ["uvicorn", "personal_agent.api:create_app", "--factory", "--workers", "2"]
-    assert "--no-proxy-headers" in preflight.check(command, env)
-    assert preflight.check([*command, "--no-proxy-headers"], env) is None
-    assert preflight.check(command, oidc_env(tmp_path, PA_SHARED_STATE="database")) is None  # no demo: as before
 
 
 # --- per-visitor and everybody's creation limits -----------------------------------------------------------------------

@@ -171,13 +171,6 @@ def test_a_finished_call_leaves_60_s_after_it_finished(window, clock):
 
 # --- the hosted app ---
 
-def test_the_hosted_app_turns_admission_on():
-    import inspect
-
-    from personal_agent.demo import app as hosted
-
-    assert "admission=True" in inspect.getsource(hosted._token_budget)
-
 
 def test_a_hosted_turn_too_large_for_the_budget_sends_and_does_nothing(env, tmp_path, clock):
     window = budget.enable(TokenBudget(tmp_path / "tokens.json", tokens_per_minute=LIMIT, now=clock,

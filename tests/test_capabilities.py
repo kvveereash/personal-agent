@@ -23,7 +23,6 @@ from personal_agent.notes import NoteStore
 from personal_agent.research import RequestLog
 from personal_agent.todos import TodoStore
 from personal_agent.tools import MEMORY_TOOL_NAMES, TOOL_NAMES, WEB_TOOL_NAMES, build_tools
-from personal_agent.ui.page import ROUTE_CHIPS
 
 KNOWN_CONDITIONS = {"web", "memory", "model_routes", "cloud", "backup_manual", "cli"}
 TOOLS = [c for c in REGISTRY if c.execution == Execution.TOOL]
@@ -55,7 +54,7 @@ def test_every_capability_is_complete(cap):
     assert isinstance(cap.confirmation, Confirmation) and isinstance(cap.gateway, Gateway)
     assert cap.apps and cap.apps <= caps.BOTH
     assert set(cap.conditions) <= KNOWN_CONDITIONS
-    assert cap.route in set(ROUTE_CHIPS) and cap.route in set(evals.ROUTES) | {"cloud"}
+    assert cap.route in set(evals.ROUTES) | {"cloud"}
     assert (cap.gateway == Gateway.MATCHER) == (cap.gateway_matcher is not None)
     if cap.execution == Execution.TOOL:
         assert cap.tool_args and not cap.examples and cap.request_types == ("tool-call",)

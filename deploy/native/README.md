@@ -15,10 +15,12 @@ Install these with their usual installers, then open a new PowerShell:
 - [PostgreSQL 16](https://www.postgresql.org/download/windows/): version 16, in the default folder. Its installer asks
   for a password for its own service; the demo never uses that service or password.
 
-Get the code (use your repository's address; for a private one, sign in as its owner when Git asks) and enter it:
+Get the code (use your repository's address; for a private one, sign in as its owner when Git asks) and enter it. Name
+the branch: this version is on `hosted-parity`, and until `main` is updated a plain clone gets an older one without
+these steps.
 
 ```powershell
-git clone https://github.com/<owner>/personal-agent.git
+git clone --branch hosted-parity https://github.com/<owner>/personal-agent.git
 ```
 
 ```powershell
@@ -95,8 +97,32 @@ coming from another site). The script starts the private PostgreSQL if it is not
 then that PostgreSQL; the data stays. If a terminal was closed abruptly and PostgreSQL is still running,
 `run.py db-stop` stops it.
 
-To use this computer's Ollama instead of Groq for one run, add `--provider ollama`. `deploy\native\start.ps1` is a
-shorthand for the start command, if your PowerShell is allowed to run scripts.
+To use this computer's Ollama instead of Groq, see [below](#using-ollama-instead-of-groq). `deploy\native\start.ps1`
+is a shorthand for the start command, if your PowerShell is allowed to run scripts.
+
+## Using Ollama instead of Groq
+
+Nothing leaves the computer and no key is needed, but answers are much slower without a graphics card. Install
+[Ollama](https://ollama.com/download), start it, then (once) download the model and make the copy the demo uses, with
+an 8,192-token context ([Modelfile](Modelfile)):
+
+```powershell
+ollama pull qwen3.5:2b
+```
+
+```powershell
+ollama create qwen3.5:2b-8k -f deploy\native\Modelfile
+```
+
+Then start with it:
+
+```powershell
+.\.venv\Scripts\python.exe deploy\native\run.py start --provider ollama
+```
+
+The two settings changes are for that run only. To make Ollama the default, set `PA_MODEL_PROVIDER=ollama` in the
+settings file, with `PA_OLLAMA_BASE_URL=http://127.0.0.1:11434` and `PA_OLLAMA_MODEL=qwen3.5:2b-8k`.
+
 
 ## Step 5. Smoke test in the browser (about 10 minutes, real model)
 
@@ -127,6 +153,57 @@ the row number.
 Run it under [a separate, restricted Windows account](restricted-account.md). This computer's folders under `C:\` are
 open to every account until you close them there. Then follow
 [public access through Tailscale Funnel](public-access.md).
+
+## Back up and restore the database
+
+The database holds everything the visitors made. The backup is a single file; keep it out of the repository, because it
+holds what people typed. Demo accounts still expire on time after a restore.
+
+**Back up** while the app is running (so its PostgreSQL is up). Each command in turn:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\PersonalAgent\backups" | Out-Null
+```
+
+```powershell
+$env:PGPASSWORD = Get-Content "$env:USERPROFILE\PersonalAgent\postgres-admin.secret"
+```
+
+```powershell
+& "$env:ProgramFiles\PostgreSQL\16\bin\pg_dump.exe" -h 127.0.0.1 -p 5433 -U postgres -F c -f "$env:USERPROFILE\PersonalAgent\backups\pa_demo-$(Get-Date -Format yyyyMMdd-HHmm).dump" pa_demo
+```
+
+```powershell
+Remove-Item Env:PGPASSWORD
+```
+
+**Restore** replaces what is in the database with the backup. Stop the app first (Ctrl+C), then start only its
+PostgreSQL:
+
+```powershell
+& "$env:ProgramFiles\PostgreSQL\16\bin\pg_ctl.exe" -D "$env:USERPROFILE\PersonalAgent\pgdata" -l "$env:USERPROFILE\PersonalAgent\postgres.log" -w start
+```
+
+```powershell
+$env:PGPASSWORD = Get-Content "$env:USERPROFILE\PersonalAgent\postgres-admin.secret"
+```
+
+Put your backup's file name in place of `BACKUP.dump`:
+
+```powershell
+& "$env:ProgramFiles\PostgreSQL\16\bin\pg_restore.exe" -h 127.0.0.1 -p 5433 -U postgres -d pa_demo --clean --if-exists --single-transaction "$env:USERPROFILE\PersonalAgent\backups\BACKUP.dump"
+```
+
+```powershell
+Remove-Item Env:PGPASSWORD
+```
+
+```powershell
+.\.venv\Scripts\python.exe deploy\native\run.py db-stop
+```
+
+The restore is one transaction: if it fails, the database is left as it was. On a new computer, do step 1 first (it
+makes the role and the empty database), then restore.
 
 ## Settings (all in the settings file; steps 1 and 3 fill in the secrets)
 

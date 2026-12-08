@@ -4,16 +4,13 @@ is set, a fresh schema of the local test PostgreSQL.
 - The G2 task store on the shared database takes its time from the database's clock: approval expiry and the hosted
   deadline agree on every worker, however their own clocks drift (shared_state.DatabaseClock).
 - pa_usage_totals' cost and neurons are kept in full precision too, by an additive, idempotent migration that keeps
-  every existing record and what older code reads.
-- The contention benchmark (scripts/w8_contention_benchmark.py) runs and reports, with nothing refused or failed."""
+  every existing record and what older code reads."""
 
 from __future__ import annotations
 
 import datetime
-import importlib.util
 import time as real_time
 from contextlib import closing
-from pathlib import Path
 
 import pytest
 from pgtest import fresh_schema, requires_postgres
@@ -23,7 +20,6 @@ from personal_agent.task_store import StepSpec, TaskLimits, TaskStore
 from personal_agent.usage_controls import (Estimate, Price, ProviderLimits, UsageLedger, UsagePolicy, UserLimits)
 
 BACKENDS = ["sqlite", pytest.param("postgres", marks=[pytest.mark.postgres, requires_postgres])]
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(params=BACKENDS)
@@ -203,29 +199,3 @@ def test_a_refused_or_released_call_still_never_goes_below_zero(database):
         ledger._add(conn, "2026-11-23", "user", "bob", 1, Estimate(10, 5, 0.002, 2.0), sign=-1)
         totals = ledger._totals(conn, "2026-11-23", "user", "bob")
     assert totals.cost_usd == 0 and totals.neurons == 0 and totals.requests == 0
-
-
-# --- contention ---
-
-def _benchmark():
-    spec = importlib.util.spec_from_file_location("w8_contention_benchmark",
-                                                  ROOT / "scripts" / "w8_contention_benchmark.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_the_contention_benchmark_runs_and_reports(database):
-    result = _benchmark().measure(database, threads=12)
-    assert result["errors"] == [] and result["refused"] == []
-    steps = result["steps"]
-    assert steps["total"]["n"] == 12 and all(steps[s]["n"] == 12 for s in ("usage_admit", "window_reserve"))
-    assert all(steps[s]["p50"] <= steps[s]["p95"] <= steps[s]["max"] for s in steps)
-    assert steps["total"]["p95"] < 30_000  # a sanity bound only; the numbers themselves go in the report
-
-
-def test_percentiles():
-    p = _benchmark().percentile
-    assert p([1, 2, 3, 4], 0.5) == 2.5 and p([5], 0.95) == 5 and p([], 0.5) == 0.0
-    assert p(list(range(1, 101)), 0.95) == pytest.approx(95.05)
-

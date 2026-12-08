@@ -12,8 +12,9 @@ Checked:
 - every one of them refuses when the database can't be used (fail closed);
 - the database's clock decides the day and the window;
 - the settings refuse unsafe combinations;
-- the API and the Streamlit app both use them when told to, and on one database they share one daily budget:
-  neither can get around the other's count."""
+- the API's workers use them when told to, and on one database they share one daily budget: neither can get around
+  the other's count;
+- they are shared by default only on PostgreSQL with usage limits on, and ending every session spares later ones."""
 
 from __future__ import annotations
 
@@ -29,10 +30,10 @@ from pgtest import fresh_schema, requires_postgres
 from personal_agent import budget
 from personal_agent import db as pa_db
 from personal_agent.budget import BudgetExhausted, TokenBudget
-from personal_agent.demo.config import DemoConfigError, StorageConfig, load_shared_state
+from personal_agent.demo.config import DemoConfigError, StorageConfig, default_shared_state, load_shared_state
 from personal_agent.demo.limits import LimitUnavailable
-from personal_agent.shared_state import (DbTokenBudget, SharedConcurrency, SharedDailyLedger, database_now,
-                                         transaction)
+from personal_agent.shared_state import (DbTokenBudget, SessionFloor, SharedConcurrency, SharedDailyLedger,
+                                         database_now, transaction)
 
 MODEL = "groq/test-model"
 BACKENDS = ["sqlite", pytest.param("postgres", marks=[pytest.mark.postgres, requires_postgres])]
@@ -373,7 +374,7 @@ def api_world(tmp_path, monkeypatch):
     """Two API "workers" (two app instances, each with its own chat hub and process-like state) on one database, with
     the shared limits in it and a daily budget of one message."""
     from fastapi.testclient import TestClient
-    from test_api_w2 import FakeIdentity, claims, env_for
+    from test_api_w2 import claims, env_for
     from test_api_w4 import Model, build  # noqa: F401
 
     from personal_agent.api import create_app
@@ -433,47 +434,30 @@ def test_two_api_workers_share_one_concurrency_cap(tmp_path, monkeypatch):
         budget.disable()
 
 
-def test_streamlit_and_the_api_on_one_database_share_one_daily_budget(page, env, db, database_mode, usage_on,
-                                                                      monkeypatch, tmp_path):
-    """The Streamlit page uses the day's one message; the API, on the same database, can't send another."""
-    from fastapi.testclient import TestClient
-    from test_api_w2 import FakeIdentity, claims, env_for
-    from test_api_w4 import done, send
+# --- the default, and the session cut-off ---
 
-    from personal_agent.api import create_app
-    from personal_agent.api.config import load_config
-    from personal_agent.demo.config import DEMO_KEY_ENV
+def test_the_limits_default_to_shared_only_on_postgresql_with_usage_limits_on():
+    pg = StorageConfig("database", url="postgresql://pa_test@127.0.0.1:5432/pa_test")
+    file = StorageConfig("database", path="C:/somewhere/shared.db")
+    assert default_shared_state(pg, True) == "database"
+    assert default_shared_state(pg, False) == "local"  # not stopped by the new default; as before W8
+    assert default_shared_state(file, True) == "local"  # one machine's file
+    assert default_shared_state(StorageConfig(), False) == "local"  # folders: the anonymous demo
+    assert load_shared_state(pg, True, default_shared_state(pg, True), {}) == "database"
+    assert load_shared_state(pg, True, default_shared_state(pg, True), {"PA_SHARED_STATE": "local"}) == "local"
+    from personal_agent.demo.config import DemoConfigError
 
-    monkeypatch.setenv("PA_SHARED_STATE", "database")
-    monkeypatch.setenv("PA_DEMO_DAILY_BUDGET", "1")
-    alice = sign_in(database_mode, page, "alice-123")
-    say(alice, "tell me a short joke")
-    sent = len(env["sent"])
-    assert sent >= 1 and isinstance(budget.active(), DbTokenBudget)
-    with transaction(db_of(db)) as conn:
-        assert conn.execute("SELECT requests FROM pa_usage_totals WHERE scope = 'app_messages'").fetchone()[0] == 1
-
-    import os
-    api_env = env_for(tmp_path, PA_DATABASE_PATH=str(db), PA_SHARED_STATE="database", PA_DEMO_DAILY_BUDGET="1",
-                      PA_DEMO_ROOT=os.environ["PA_DEMO_ROOT"])
-    monkeypatch.setenv(DEMO_KEY_ENV, api_env[DEMO_KEY_ENV])
-    identity = FakeIdentity()
-    client = TestClient(create_app(load_config(api_env), identity=identity), raise_server_exceptions=False)
-    try:
-        identity.current = claims("bob")
-        reply = done(send(client, "tell me a short joke"))
-        assert "daily" in reply["text"].lower() or "today" in reply["text"].lower()
-        assert len(env["sent"]) == sent  # nothing more reached the model
-    finally:
-        client.app.state.chat_hub.close()
-        budget.disable()
+    with pytest.raises(DemoConfigError):  # an explicit "database" without usage limits is still refused (D2)
+        load_shared_state(pg, False, default_shared_state(pg, False), {"PA_SHARED_STATE": "database"})
 
 
-def db_of(path) -> pa_db.Database:
-    return pa_db.Database.sqlite(Path(path))
-
-
-# the Streamlit page's fixtures (test_g35_app's), imported for the last test
-from test_demo import env, page  # noqa: E402,F401
-from test_g35_app import database_mode, say, sign_in, usage_on  # noqa: E402,F401
-from test_storage_integration import db  # noqa: E402,F401,F811
+def test_a_session_issued_after_the_cut_off_is_not_ended(tmp_path):
+    clock = [1_800_000_000.0]
+    floor = SessionFloor(pa_db.Database.sqlite(tmp_path / "shared.db"), clock=lambda: clock[0])
+    assert floor.ended("t1", 1_799_999_000.0) is False  # no deletion: nothing ended
+    floor.end_all("t1", 3600)
+    assert floor.ended("t1", 1_799_999_999.0) is True
+    assert floor.ended("t1", 1_800_000_001.0) is False
+    assert floor.ended("t2", 1_799_999_999.0) is False  # another person
+    clock[0] += 3600 + 61  # past the longest session: the row is no longer needed
+    assert floor.ended("t1", 1_799_999_999.0) is False

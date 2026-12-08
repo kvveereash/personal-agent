@@ -1,11 +1,9 @@
 """G0.4b: the backup cloud model (GPT-OSS 120B on Groq) only when the person chooses it for one message. The same
 privacy gateway as cloud mode: checks first, then the exact text and the model shown for approval, then one request
 with the generic instruction and that text only. Never a silent switch, never automatic, never on the hosted app.
-Offline: fake Groq (test_cloud_gateway.py's seeded private workspace), Streamlit's AppTest for the page
+Offline: fake Groq (test_cloud_gateway.py's seeded private workspace)
 (docs/g0.4-backup-model-plan.md)."""
-import dataclasses
 import json
-import re
 
 import litellm
 import pytest
@@ -21,7 +19,7 @@ from test_cloud_gateway import (  # noqa: F401  (cloud is a fixture)
     payload_text,
 )
 from test_demo import env, make  # noqa: F401  (env is a fixture)
-from test_ui import FakeAssistant, _mode, fake_groq, fresh_fakes, page, streamlit_test, wait  # noqa: F401  (fixtures)
+from test_ui import fresh_fakes  # noqa: F401  (autouse fixture: Ollama counts as running, no request)
 
 from personal_agent.cloud_gateway import BACKUP_OFF_REPLY, CLOUD_SYSTEM_PROMPT, NOT_APPROVED_REPLY, cloud_messages
 from personal_agent.demo.session import NO_BACKUP_MODEL
@@ -182,53 +180,3 @@ def test_the_hosted_app_has_no_backup_to_choose(env):
     assert result.text == NO_BACKUP_MODEL and env["sent"] == []
     assert "providers.toml" not in result.text and "backup_mode" not in result.text
     s.close()
-
-
-# --- the web UI ---
-
-def test_the_page_offers_backup_for_one_message_and_names_the_model(page, fake_groq):
-    at = page()
-    assert _mode(at).options == ["Local (private)", "Cloud", "Backup"]
-    _mode(at).set_value("Backup").run()
-    assert any("only this message goes to the backup model GPT-OSS 120B (groq-backup, openai/gpt-oss-120b)"
-               in c.value for c in at.caption)
-    at.chat_input[0].set_value("Explain vector databases in three sentences.").run()
-    worker = at.session_state["worker"]
-    assert wait(lambda: worker.pending_confirmation() is not None)
-    at.run()
-    question = worker.pending_confirmation()
-    assert "the backup model GPT-OSS 120B" in question and '"Explain vector databases in three sentences."' in question
-    assert not fake_groq  # nothing sent before the person's "yes"
-    worker.answer_confirmation(True)
-    assert wait(lambda: not worker.busy)
-    at.run()
-    assert [m["model"] for m in fake_groq] == [BACKUP]
-    chips = [m.value for m in at.markdown if 'class="pa-chips"' in m.value]
-    assert re.search(r'pa-chip-model">.*?</span>GPT-OSS 120B</span>', chips[-1])
-    assert _mode(at).value == "Local (private)"  # the next message is local again
-    assert FakeAssistant.asked == []
-
-
-def test_a_declined_backup_message_on_the_page_sends_nothing(page, fake_groq):
-    at = page()
-    _mode(at).set_value("Backup").run()
-    at.chat_input[0].set_value("Write a haiku about autumn.").run()
-    worker = at.session_state["worker"]
-    assert wait(lambda: worker.pending_confirmation() is not None)
-    worker.answer_confirmation(False)
-    assert wait(lambda: not worker.busy)
-    at.run()
-    assert not fake_groq and FakeAssistant.asked == []
-
-
-def test_without_manual_mode_the_page_has_no_backup_choice(page, fake_groq, monkeypatch):
-    from personal_agent.ui import app as private_app
-
-    from personal_agent import config
-
-    original = config.load_settings
-    off = lambda *a, **k: dataclasses.replace(original(*a, **k), backup_mode="off")  # noqa: E731
-    monkeypatch.setattr(config, "load_settings", off)  # the page script imports it afresh
-    monkeypatch.setattr(private_app, "load_settings", off)
-    at = page()
-    assert _mode(at).options == ["Local (private)", "Cloud"]

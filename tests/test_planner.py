@@ -445,6 +445,20 @@ def test_a_task_keeps_its_text_and_loses_only_the_details_in_its_name():
     assert parse_task("study (2 hours) and practise (1 hour)").minutes is None  # two durations: not guessed
 
 
+@pytest.mark.parametrize("text,name,minutes", [
+    ("write the report for 2 hours", "Write the report", 120),
+    ("call the bank for 15 minutes", "Call the bank", 15),
+    ("read for about half an hour, optional", "Read", 30),
+    ("gym (for 1 hour)", "Gym", 60),
+    ("email Sam for 20 min by 3pm", "Email Sam", 20),
+    ("book a table for two", "Book a table for two", None),  # not a duration
+    ("look for 2 hour parking", "Look for parking", 120),  # "for" belongs to the task, not to the duration
+])
+def test_a_for_before_a_duration_leaves_the_name_with_it(text, name, minutes):
+    task = parse_task(text)
+    assert (task.name, task.minutes, task.text) == (name, minutes, text)
+
+
 @pytest.mark.parametrize("request_text,expected", [
     ("Plan my day in 4 hours: a (1 hour)", (None, 240)),
     ("plan my day from 9am to 1pm: a (1 hour)", (540, 240)),

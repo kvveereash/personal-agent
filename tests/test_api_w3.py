@@ -6,7 +6,7 @@ exchange is replaced by a function returning the signed token. Any other outgoin
 Everything Authlib really checks still runs: state, nonce, PKCE, the token's signature, issuer, audience and expiry.
 Then the app's own rules (auth.identify, the allowlist hook) and the session cookie.
 
-Checked: the sign-in round trip; the same tenant id as the Streamlit app (Tenant.from_claims) for the same account;
+Checked: the sign-in round trip; the tenant id derived from the verified claims (Tenant.from_claims) for the same account;
 each failure lands on a short code and never shows the provider's text; cookie flags; a tampered, foreign or expired
 cookie is refused; sign-out and the CSRF/Origin check; configuration refused when half done or unsafe."""
 
@@ -151,7 +151,7 @@ def test_sign_in_round_trip_gives_the_person_their_own_data(world):
     assert titles and all(t.startswith("alice ") for t in titles)
 
 
-def test_the_tenant_is_the_one_the_streamlit_app_derives_for_the_same_account(world):
+def test_the_tenant_is_the_one_derived_from_the_accounts_verified_claims(world):
     cfg, _provider, client = world
     r = sign_in(world, "bob")
     token = client.cookies.get(session.COOKIE)

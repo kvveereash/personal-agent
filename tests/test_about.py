@@ -5,7 +5,6 @@ no model call. The assistant here fails the test if any model route is used wher
 """
 
 import dataclasses
-import time
 
 import pytest
 from memfakes import FakeIndex
@@ -306,39 +305,3 @@ def test_compact_prompt_separates_general_knowledge_from_research():
 def test_compact_prompt_stays_compact():
     total = sum(len(m["content"]) for m in agent.chat_messages("hi"))
     assert total < 1600  # ~357 tokens at 4.19 characters per token (calibrated on Ollama), vs ~2,750 for the agent
-
-
-# --- the UI shows the fixed answer and keeps it in the conversation --------------------------------
-
-def test_page_shows_the_identity_answer_without_a_model_call(tmp_path, monkeypatch):
-    pytest.importorskip("streamlit", reason="the web UI needs the ui extra")
-    from streamlit import config as st_config
-    from streamlit.testing.v1 import AppTest
-
-    from personal_agent.ui import launch
-    from personal_agent.ui import worker as backend
-
-    st_config.set_option("server.address", "127.0.0.1")
-    monkeypatch.setattr(backend, "start_worker",
-                        lambda settings: backend.ChatWorker(lambda confirm, write: session(tmp_path)))
-    monkeypatch.setattr(backend, "check_health", lambda settings: backend.Health(True, (), ()))
-    at = AppTest.from_file(str(launch.APP), default_timeout=30)
-    try:
-        at.run()
-        w = at.session_state["worker"]
-        assert w.ready.wait(10)
-        at.run()
-        for question in ("Who are you?", "What can you help me do?"):
-            at.chat_input[0].set_value(question).run()
-            end = time.monotonic() + 10
-            while w.busy and time.monotonic() < end:
-                time.sleep(0.02)
-            at.run()
-        users = [m.markdown[0].value for m in at.chat_message if m.name == "user"]
-        bots = [m.markdown[0].value for m in at.chat_message if m.name == "assistant"]
-        assert users == ["Who are you?", "What can you help me do?"]
-        assert bots[0].startswith("I'm Personal Agent") and "Here is what I can do:" in bots[1]
-        assert Recorder.calls == []
-    finally:
-        at.session_state["worker"].stop()
-        st_config.set_option("server.address", None)

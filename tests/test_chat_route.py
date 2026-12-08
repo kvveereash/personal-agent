@@ -4,7 +4,6 @@ Offline: the router is plain code, the streaming call is checked against a fake 
 and ChatSession, the UI worker and the page use fake assistants. No model or network is used.
 """
 
-import re
 import threading
 import time
 from types import SimpleNamespace
@@ -295,44 +294,6 @@ def test_worker_exposes_the_reply_while_it_streams(tmp_path):
     [result] = w.results()
     assert result.reply.text == "Hi there!" and w.progress() is None
     w.stop()
-
-
-def test_page_shows_the_streaming_reply(tmp_path, monkeypatch):
-    pytest.importorskip("streamlit", reason="the web UI needs the ui extra")
-    from streamlit import config as st_config
-    from streamlit.testing.v1 import AppTest
-
-    from personal_agent.ui import launch
-    from personal_agent.ui import worker as backend
-
-    st_config.set_option("server.address", "127.0.0.1")
-    monkeypatch.setattr(backend, "start_worker",
-                        lambda settings: backend.ChatWorker(lambda confirm, write: session(tmp_path)))
-    monkeypatch.setattr(backend, "check_health", lambda settings: backend.Health(True, (), ()))
-    RouteAssistant.gate = threading.Event()
-    at = AppTest.from_file(str(launch.APP), default_timeout=30)
-    try:
-        at.run()
-        w = at.session_state["worker"]
-        assert w.ready.wait(10)
-        at.run()
-        at.chat_input[0].set_value("hi").run()
-        assert wait(lambda: (w.progress() or SimpleNamespace(text="")).text == "Hi ")
-        at.run()
-        # the partial reply, still being written: word by word in the stream block, with the caret (2026-10-30 UI)
-        # (a word already on screen is plain, a new one fades in inside a pa-word span)
-        [stream] = [m.value for m in at.markdown if 'class="pa-stream"' in m.value]
-        assert stream.endswith('<span class="pa-caret" aria-hidden="true"></span></div>')
-        assert re.sub(r"<[^>]+>", "", stream) == "Hi "
-        RouteAssistant.gate.set()
-        assert wait(lambda: not w.busy)
-        at.run()
-        bots = [m for m in at.chat_message if m.name == "assistant"]
-        assert bots[-1].markdown[0].value == "Hi there!"
-    finally:
-        RouteAssistant.gate.set()
-        at.session_state["worker"].stop()
-        st_config.set_option("server.address", None)
 
 
 def test_a_requested_sentence_count_is_restated_after_the_request():

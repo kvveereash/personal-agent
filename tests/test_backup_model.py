@@ -2,7 +2,6 @@
 Model settings are checked per family when they load, the hosted Qwen sends reasoning_effort "none" explicitly,
 each model has its own per-minute budget window, and every reply says which model wrote it. Offline: LiteLLM is
 faked, budget files and visitor folders are in pytest's tmp (docs/g0.4-backup-model-plan.md)."""
-import inspect
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -197,14 +196,6 @@ def test_any_other_hosted_backup_mode_stops_the_demo(value):
         load_backup_mode({BACKUP_MODE_ENV: value})
 
 
-def test_the_hosted_page_checks_the_backup_mode_before_anything_runs():
-    from personal_agent.demo import app as hosted
-
-    assert BACKUP_MODE_ENV in hosted.SECRET_NAMES
-    setup = inspect.getsource(hosted.DemoProfile.setup)
-    assert setup.index("load_backup_mode()") < setup.index("st.stop()")  # inside the fail-closed block
-
-
 # --- the backup is never used ---
 
 def groq_error(status):
@@ -230,13 +221,12 @@ def test_a_failing_primary_never_reaches_the_backup(env, status):
 
 def test_only_manual_mode_lets_anything_reach_the_backup():
     """Besides config.py, which defines and checks it: the hosted settings and doctor read the backup, and the chat
-    session and the private web UI take it only with backup_mode "manual" (for a message the person chooses)."""
+    session takes it only with backup_mode "manual" (for a message the person chooses)."""
     readers = sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*.py")
                      if re.search(r"\.backup_mode\b|settings\.backup\b|demo_backup_provider\(", p.read_text("utf-8")))
-    assert readers == ["chat.py", "demo/config.py", "doctor.py", "ui/app.py"]
-    for name in ("chat.py", "ui/app.py"):
-        assert 'settings.backup if' in (SRC / name).read_text("utf-8")
-        assert 'backup_mode == "manual" else None' in (SRC / name).read_text("utf-8")
+    assert readers == ["chat.py", "demo/config.py", "doctor.py"]
+    assert 'settings.backup if' in (SRC / "chat.py").read_text("utf-8")
+    assert 'backup_mode == "manual" else None' in (SRC / "chat.py").read_text("utf-8")
 
 
 def test_doctor_reports_how_the_backup_may_be_used():
@@ -273,12 +263,6 @@ def test_guarded_calls_count_against_their_own_model(tmp_path):
 def test_without_a_primary_model_there_is_one_window(tmp_path):
     window = TokenBudget(tmp_path / "tokens.json")
     assert window.for_model("groq/anything") is window  # the G0.3 behaviour, unchanged
-
-
-def test_the_hosted_budget_names_its_primary_model():
-    from personal_agent.demo import app as hosted
-
-    assert "primary_model=demo_provider().litellm_model" in inspect.getsource(hosted._token_budget)
 
 
 # --- 4. every reply says which model wrote it ---

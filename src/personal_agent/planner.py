@@ -168,6 +168,12 @@ _DURATION = re.compile(
     r"|\b(?P<m>\d+)\s*(?:minutes?|mins?)\b",                                                 # 30 minutes, 45 min
     re.IGNORECASE,
 )
+# "for 2 hours", "for about 30 minutes" at the end of a task: the "for" goes with the duration. Elsewhere it stays
+# ("look for 2 hour parking").
+_FOR_DURATION = re.compile(
+    r"\bfor\s+(?:(?:about|around|roughly|approximately)\s+)?(?:" + _DURATION.pattern + r")(?=\s*(?:$|[,;:.()-]))",
+    re.IGNORECASE,
+)
 # "must-see", "must-have", "must-read" are part of a task's name, not a label ("watch the must-see documentary").
 _MUST = re.compile(r"\b(?:must[\s-]?do|must(?!-(?!do\b)\w)|required|essential|high[\s-]priority|top[\s-]priority)\b",
                    re.IGNORECASE)
@@ -204,15 +210,20 @@ class PlanTask:
     deadline: str | None  # "due 3pm" as written, else None
 
 
+def _without_details(text: str) -> str:
+    """The text without priority, deadline and duration notes."""
+    text = _DEADLINE.sub("", _OPTIONAL.sub("", _MUST.sub("", text)))
+    return _DURATION.sub("", _FOR_DURATION.sub("", text))
+
+
 def _strip_details(text: str) -> str:
     def drop(match: re.Match) -> str:
-        rest = _DEADLINE.sub("", _OPTIONAL.sub("", _MUST.sub("", _DURATION.sub("", match.group(1)))))
+        rest = _without_details(match.group(1))
         return "" if not re.sub(r"[\s,;:/&+-]|and\b", "", rest, flags=re.IGNORECASE) else match.group(0)
 
     name = re.sub(r"\s*\(([^()]*)\)", drop, text)  # "(must do, 1 hour)" goes; "(the Q3 one)" stays whole
     parts = re.split(r"(\([^()]*\))", name)  # details outside a kept bracket go too ("review, must do")
-    name = "".join(p if p.startswith("(") else _DEADLINE.sub("", _OPTIONAL.sub("", _MUST.sub("", _DURATION.sub("", p))))
-                   for p in parts)
+    name = "".join(p if p.startswith("(") else _without_details(p) for p in parts)
     name = re.sub(r"[\s,;:-]+$", "", re.sub(r"\s{2,}", " ", name)).strip(" ,;:-")
     return name[:1].upper() + name[1:] if name else text
 

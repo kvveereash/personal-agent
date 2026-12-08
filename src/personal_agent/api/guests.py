@@ -19,7 +19,7 @@ revocation and sign-out. What differs:
 Telling visitors apart (rate limiting only): the connection's own address, or, when it is a proxy listed in
 PA_GUEST_TRUSTED_PROXIES, the last address that proxy wrote into X-Forwarded-For; anyone else's X-Forwarded-For is
 ignored. IPv6 is grouped by /64. Only a keyed hash of it is stored, for as long as the windows need; no address is
-ever logged. The server must run with --no-proxy-headers, so nothing else rewrites the address (preflight.py).
+ever logged. The server must run with --no-proxy-headers, so nothing else rewrites the address (deploy/native/run.py does).
 
 Removal (purge) runs whether or not the demo is on, touches only tenants recorded as guests AND derived again from the
 guest issuer, so it can never reach a signed-in person's data; and never while a task or a reply of theirs holds a live
@@ -179,8 +179,8 @@ def parse_proxies(raw: str) -> tuple:
     is refused: anyone could then claim any address."""
     raw = raw.strip()
     if not raw:
-        raise GuestError(f"{MODE_ENV} = on needs {PROXIES_ENV}: \"none\", or the proxy's address (behind Docker, the "
-                         "container network's gateway).")
+        raise GuestError(f"{MODE_ENV} = on needs {PROXIES_ENV}: \"none\", or the address of the proxy or tunnel in "
+                         "front of the app.")
     if raw.lower() == "none":
         return ()
     networks = []

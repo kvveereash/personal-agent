@@ -591,3 +591,5 @@ def test_the_shared_limits_use_the_hosted_apps_files(world):
     assert hub.ledger.path == cfg.root / "usage.json"
     assert budget.active() is not None and budget.active().path == cfg.root / "tokens.json"
     assert budget.active().admission is True
+    # a backup model is counted in its own window, so the budget must know which model is the primary one
+    assert budget.active().primary_model == MODEL

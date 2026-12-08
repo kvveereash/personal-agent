@@ -1,14 +1,14 @@
 """G0.5a: the calculator in the chat. Plain arithmetic is answered by code with no model call in both apps; anything
 that might be something else (a date, a time, a phone number, a version, a score, a word problem, a to-do) keeps its
-route; Cloud and Backup mode keep a calculation on this computer; the page says "Calculated by code" and names no
-model (docs/g0.5-calculator-plan.md). Offline: fake models, fake Groq, Streamlit's AppTest."""
+route; Cloud and Backup mode keep a calculation on this computer; the capability text says it is done by code
+(docs/g0.5-calculator-plan.md). Offline: fake models, fake Groq."""
 import json
 
 import pytest
 from memfakes import FakeIndex
 from test_cloud_gateway import LocalModel, cloud  # noqa: F401  (cloud is a fixture)
 from test_demo import env, make  # noqa: F401  (env is a fixture)
-from test_ui import chips, fresh_fakes, page, send, streamlit_test  # noqa: F401  (fixtures)
+from test_ui import fresh_fakes  # noqa: F401  (autouse fixture: Ollama counts as running, no request)
 
 import personal_agent.chat as chat
 from personal_agent import diagnostics
@@ -16,7 +16,6 @@ from personal_agent.about import CALCULATOR, Status, about_reply
 from personal_agent.calculator import DONE_BY_CODE, parse_calculation
 from personal_agent.config import DEFAULT_CONFIG_PATH, load_settings
 from personal_agent.demo.session import HOSTED_HELP
-from personal_agent.ui.page import ROUTE_CHIPS
 
 SETTINGS = load_settings(DEFAULT_CONFIG_PATH, env={"GROQ_API_KEY": "gsk_FAKE_CALC_KEY_0123456789"})
 LOCAL = SETTINGS.providers["ollama-local"]
@@ -198,14 +197,7 @@ def test_a_message_that_is_not_a_calculation_can_still_be_offered_to_the_cloud(c
     assert len(cloud.asked) == 1 and len(cloud.sent) == 1 and result.kind == "answer"
 
 
-# --- the page and the capability text ---
-
-def test_the_page_shows_calculated_by_code_and_no_model(page):
-    at = page()
-    send(at, "what is 15% of 240?")
-    [calc_chips] = chips(at)
-    assert ">Calculated by code</span>" in calc_chips and "pa-chip-model" not in calc_chips
-    assert ROUTE_CHIPS["calc"] == ("calculate", "Calculated by code", "Calculated by code")
+# --- the capability text ---
 
 
 def test_the_private_help_and_capabilities_name_the_calculator():

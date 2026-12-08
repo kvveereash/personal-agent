@@ -148,6 +148,22 @@ def test_one_persons_sign_out_never_affects_another(instances):
 
 # --- account deletion ---
 
+def test_deleting_the_account_removes_only_that_persons_task_leases(cfg, instances):
+    from personal_agent.api.deps import shared_database
+    from personal_agent.shared_state import ensure_schema, transaction
+
+    a = instances()
+    alice, _cookie = sign_in(a, "alice")
+    ensure_schema(shared_database(cfg))
+    with transaction(shared_database(cfg)) as conn:
+        for owner, task in ((tenant("alice").id, "a1"), (tenant("bob").id, "b1")):
+            conn.execute("INSERT INTO pa_task_leases (task_id, owner, holder, fence, lease_expires_at) "
+                         "VALUES (?, ?, 'w', 1, 0)", (task, owner))
+    r = alice.request("DELETE", "/api/account", json={"confirm": "DELETE"}, headers=GOOD)
+    assert r.status_code == 204
+    assert [row[0] for row in table(cfg, "pa_task_leases")] == ["b1"]
+
+
 def test_deleting_the_account_ends_every_session_of_that_person_on_every_instance(cfg, instances):
     a, b = instances(), instances()
     laptop, laptop_cookie = sign_in(a, "alice")

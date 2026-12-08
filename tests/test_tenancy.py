@@ -1,7 +1,6 @@
 """G3.2a: tenant identity and tenant-scoped storage (personal_agent/tenancy.py), offline. Two synthetic users, Alice
 and Bob, each with their own tenant; every test tries to reach the other's data and must fail. A leak here is a
 release blocker (docs/g3-architecture.md §9). No real data: pytest's tmp only; the real workspace/ is never opened."""
-import ast
 import datetime
 import hashlib
 import threading
@@ -9,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from personal_agent.config import PROJECT_ROOT, WORKSPACE_DIR
+from personal_agent.config import WORKSPACE_DIR
 from personal_agent.memory import MemoryStoreError
 from personal_agent.notes import NoteError
 from personal_agent.task_store import StepSpec, TaskNotFound
@@ -251,21 +250,19 @@ def test_every_backend_implements_the_whole_interface():
 
 # --- the cache rule (G3.1 groundwork): no user data in Streamlit's shared caches ---
 
-ALLOWED_SHARED_CACHES = {("src/personal_agent/demo/app.py", "_shared")}  # one ledger and limiter per process: no user data
 
+def test_the_agents_tools_reach_only_their_own_persons_data(alice, bob):
+    """What the model can call is built over one person's stores: a to-do number only the other has finds nothing."""
+    from personal_agent.tenant_storage import storage_for
+    from personal_agent.tools import build_tools
 
-def test_no_streamlit_cache_holds_user_data_without_review():
-    """st.cache_data and st.cache_resource are shared by every user of the app by default. Each cached function must
-    be reviewed and listed here: a new one fails this test until it is (or until it takes the tenant as an argument
-    or uses scope="session")."""
-    found = set()
-    for path in list((PROJECT_ROOT / "src").rglob("*.py")) + list((PROJECT_ROOT / "demo").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for dec in node.decorator_list:
-                    target = dec.func if isinstance(dec, ast.Call) else dec
-                    name = ast.unparse(target)
-                    if name.endswith(("cache_data", "cache_resource")):
-                        found.add((path.relative_to(PROJECT_ROOT).as_posix(), node.name))
-    assert found == ALLOWED_SHARED_CACHES
+    mine, theirs = storage_for(alice), storage_for(bob)
+    mine.todos.add("renew passport")
+    theirs.todos.add("fix the bike")
+    only_theirs = theirs.todos.add("plan the weekend")
+    tools = {t.name: t for t in build_tools(mine.todos, mine.notes, groups=frozenset({"todos"}), full_fallback=False)}
+    assert tools["complete_todo"]._run(todo_id=only_theirs.id).startswith("Error")
+    assert tools["delete_todo"]._run(todo_id=only_theirs.id).startswith("Error")
+    assert not theirs.todos.get(only_theirs.id).done
+    listed = tools["list_todos"]._run()
+    assert "renew passport" in listed and "fix the bike" not in listed and "plan the weekend" not in listed

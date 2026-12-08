@@ -1,11 +1,10 @@
-"""Runs one ChatSession on its own thread for the web UI.
+"""Runs one ChatSession on its own thread for the web API.
 
-Streamlit reruns the page script on a new thread for every interaction, and a local
-research request can take minutes. So each browser session gets one ChatWorker: a
-single thread that builds the ChatSession, owns it, and answers one request at a time,
-while the page only submits requests and reads progress and results. Confirmations
-(delete, forget, restore, clear history) pause the worker until the person clicks Yes
-or No in the page; no answer within CONFIRM_TIMEOUT_S means no.
+A request can take minutes (a local research request, say). So each person gets one
+ChatWorker: a single thread that builds the ChatSession, owns it, and answers one
+request at a time, while the API only submits requests and reads progress and results.
+Confirmations (delete, forget, restore, clear history) pause the worker until the
+person answers Yes or No; no answer within CONFIRM_TIMEOUT_S means no.
 """
 
 from __future__ import annotations

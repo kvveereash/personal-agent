@@ -1,18 +1,15 @@
-"""G3.1: sign-in (personal_agent/auth.py, ui/auth_gate.py, the hosted app), offline. Identities are synthetic claims
-handed to the page in place of Streamlit's st.user; no identity provider, Authlib or network is involved. Checked:
-valid, missing, forged and expired identities; the tenant mapping; logout; several people at once; a tab switching
-person; nothing protected shown or created before sign-in; the app unchanged with sign-in off."""
+"""G3.1: sign-in (personal_agent/auth.py), offline. Identities are synthetic claims; no identity provider, Authlib or
+network is involved. Checked: valid, missing, forged and expired identities; the tenant mapping; the configuration;
+logout; several people at once; a session switching person."""
 import datetime
 import hashlib
 import threading
 
 import pytest
-from test_demo import env, page  # noqa: F401  (fixtures: the demo's key, root and fake Groq; the page runner)
 
 from personal_agent import auth
 from personal_agent.auth import AuthError, AuthSettings, bind_session, identify, load_auth_settings
 from personal_agent.tenancy import Tenant
-from personal_agent.ui import auth_gate
 
 GOOGLE = "https://accounts.google.com"
 NOW = datetime.datetime(2026, 11, 11, 12, 0, tzinfo=datetime.timezone.utc)
@@ -115,17 +112,6 @@ def test_unsafe_configuration_stops_rather_than_weakens(env_vars):
     assert err.value.code == "config"
 
 
-def test_readiness_names_what_is_missing_without_values():
-    problems = auth_gate.readiness_problems({})
-    assert any("[auth] secrets section is missing" in p for p in problems)
-    secrets = {"auth": {"redirect_uri": "https://app.example/oauth2callback", "cookie_secret": "s3cr3t-value",
-                        "google": {"client_id": "id", "client_secret": "client-s3cr3t",
-                                   "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration"}}}
-    problems = auth_gate.readiness_problems(secrets)
-    assert all("s3cr3t" not in p for p in problems)
-    assert [p for p in problems if not p.startswith("Authlib")] == []  # only Authlib may be missing here
-
-
 # --- the session binding ---
 
 class Worker:
@@ -184,102 +170,3 @@ def test_simultaneous_people_have_separate_sessions():
     for name, state in states.items():
         assert set(state["messages"]) == {name} and len(state["messages"]) == 50
     assert len({s[auth.TENANT_KEY] for s in states.values()}) == 4
-
-
-# --- the hosted page with sign-in on (AppTest; claims stand in for st.user) ---
-
-@pytest.fixture
-def signed(monkeypatch, env):
-    """Sign-in on, configured, and a claims source the test controls."""
-    monkeypatch.setenv("PA_AUTH_MODE", "oidc")
-    monkeypatch.setenv("PA_AUTH_ISSUERS", GOOGLE)
-    monkeypatch.setattr(auth_gate, "readiness_problems", lambda secrets=None: [])
-    current = {"claims": {"is_logged_in": False}}
-    monkeypatch.setattr(auth_gate, "read_claims", lambda: current["claims"])
-    logouts = []
-    monkeypatch.setattr(auth_gate.st, "logout", lambda: logouts.append(1))
-    fresh = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)
-    current["sign_in"] = lambda sub: current.update(claims=claims(sub, issued=fresh))
-    current["sign_out"] = lambda: current.update(claims={"is_logged_in": False})
-    current["logouts"] = logouts
-    return current
-
-
-def test_nothing_protected_is_shown_or_created_before_sign_in(page, env, signed):
-    at = page()
-    assert any(b.label == "Sign in" for b in at.button)
-    assert "worker" not in at.session_state and "sandbox" not in at.session_state
-    assert not at.chat_input  # no chat at all
-    assert not (env["root"] / "tenants").exists() and not list(env["root"].glob("visitor-*"))
-
-
-def test_a_signed_in_person_gets_their_own_space(page, env, signed):
-    signed["sign_in"]("alice-123")
-    at = page()
-    alice = Tenant.from_claims(GOOGLE, "alice-123")
-    assert at.session_state[auth.TENANT_KEY] == alice.id
-    box = at.session_state["sandbox"]
-    assert box.parent == (env["root"] / "tenants").resolve() and box.name == alice.id
-    assert not list(env["root"].glob("visitor-*"))  # no anonymous folder for a signed-in person
-
-
-def test_two_people_at_once_never_share_storage(page, env, signed):
-    signed["sign_in"]("alice-123")
-    alice = page()
-    signed["sign_in"]("bob-456")
-    bob = page()
-    assert alice.session_state["sandbox"] != bob.session_state["sandbox"]
-    assert alice.session_state[auth.TENANT_KEY] != bob.session_state[auth.TENANT_KEY]
-
-
-def test_sign_out_ends_access_to_protected_views(page, env, signed):
-    signed["sign_in"]("alice-123")
-    at = page()
-    assert "worker" in at.session_state and at.chat_input  # signed in: the chat is there
-    signed["sign_out"]()
-    at.run()
-    assert any(b.label == "Sign in" for b in at.button) and not at.chat_input
-    for key in ("worker", "sandbox", "messages", auth.TENANT_KEY):
-        assert key not in at.session_state, key
-
-
-def test_a_new_person_in_the_same_tab_starts_clean(page, env, signed):
-    signed["sign_in"]("alice-123")
-    at = page()
-    alice_box = at.session_state["sandbox"]
-    signed["sign_in"]("bob-456")
-    at.run()
-    assert at.session_state["sandbox"] != alice_box
-    assert at.session_state[auth.TENANT_KEY] == Tenant.from_claims(GOOGLE, "bob-456").id
-
-
-def test_an_expired_session_is_signed_out(page, env, signed):
-    signed["claims"] = claims("alice-123", issued=datetime.datetime.now(datetime.timezone.utc)
-                              - datetime.timedelta(hours=13))
-    at = page()
-    assert signed["logouts"] and any("expired" in i.value for i in at.info)
-    assert "sandbox" not in at.session_state and not at.chat_input
-
-
-def test_a_refused_issuer_sees_no_protected_view(page, env, signed):
-    signed["claims"] = claims("x", iss="https://evil.example",
-                              issued=datetime.datetime.now(datetime.timezone.utc))
-    at = page()
-    assert any("not accepted" in i.value for i in at.info) and not at.chat_input
-    assert "sandbox" not in at.session_state
-
-
-def test_sign_in_on_but_not_configured_stops_the_app(page, env, monkeypatch):
-    monkeypatch.setenv("PA_AUTH_MODE", "oidc")
-    monkeypatch.setenv("PA_AUTH_ISSUERS", GOOGLE)
-    monkeypatch.setattr(auth_gate, "readiness_problems", lambda secrets=None: ["the [auth] secrets section is missing"])
-    at = page()
-    assert any("not configured" in e.value for e in at.error) and not at.chat_input
-    assert "sandbox" not in at.session_state
-
-
-def test_with_sign_in_off_the_demo_is_unchanged(page, env, monkeypatch):
-    monkeypatch.delenv("PA_AUTH_MODE", raising=False)
-    at = page()
-    assert not any(b.label == "Sign in" for b in at.button)
-    assert at.session_state["sandbox"].name.startswith("visitor-") and auth.TENANT_KEY not in at.session_state

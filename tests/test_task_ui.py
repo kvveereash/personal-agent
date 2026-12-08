@@ -1,12 +1,11 @@
-"""G2.8: the Tasks view and its service (ui/tasks.py, task_service.py), offline. The service against real stores
-with a stand-in model and research; the view in Streamlit's AppTest (no server). State transitions, redraws that
-never duplicate a task, the preview, approval, step confirmation, cancellation, resume, visitor isolation and a
-session restart. No model, network or real workspace is used."""
+"""G2.8: the task service (task_service.py), offline. The service against real stores
+with a stand-in model and research. State transitions, repeated submissions that never duplicate a task, approval,
+step confirmation, cancellation, resume, visitor isolation and a session restart. No model, network or real
+workspace is used."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +18,6 @@ from personal_agent.todos import TodoStore
 
 CONDITIONS = frozenset({"web", "memory", "model_routes"})
 PLAN = "plan my day: gym 1h, groceries 30m"
-RESEARCH = "research the best AI agent frameworks and save the findings in my notes"
 
 
 def plan_model(request, tasks, available, from_todos):
@@ -129,96 +127,3 @@ def test_the_service_refuses_before_the_chat_has_started(tmp_path):
     with pytest.raises(TaskStoreError, match="still starting"):
         svc.start(PLAN, "t")
     assert svc.recover() == []
-
-
-# --- the view, in Streamlit (AppTest) ---
-
-@pytest.fixture
-def apptest():
-    pytest.importorskip("streamlit", reason="the web UI needs the ui extra")
-    from streamlit.testing.v1 import AppTest
-
-    def script():
-        import streamlit as st
-        from personal_agent.ui.tasks import render_tasks
-        render_tasks(st.session_state.get("svc"), st.session_state, lambda: st.session_state.update(back=True))
-
-    def open_view(svc):
-        at = AppTest.from_function(script, default_timeout=30)
-        at.session_state["svc"] = svc
-        at.run()
-        assert not at.exception, at.exception
-        return at
-    return open_view
-
-
-def texts(at):
-    return " ".join(el.value for kind in ("markdown", "caption", "info", "warning", "error", "subheader", "header")
-                    for el in getattr(at, kind))
-
-
-def button(at, label):
-    return next(b for b in at.button if b.label == label)
-
-
-def test_the_view_creates_previews_and_runs_a_task(tmp_path, apptest):
-    svc = make(tmp_path)
-    at = apptest(svc)
-    assert "No tasks yet." in texts(at)
-    at.text_input(key="task_request").set_value(PLAN)
-    button(at, "Prepare the plan").click().run()
-    for _ in range(3):
-        at.run()  # redraws
-    assert len(svc.tasks()) == 1
-    assert "Here is what I would do" in texts(at) and "covered by your approval" in texts(at)
-    button(at, "Approve").click().run()
-    assert svc.tasks()[0].status == "ready"
-    button(at, "Run").click().run()
-    assert svc.wait(20)
-    at.run()
-    assert svc.tasks()[0].status == "completed" and "Verification: verified" in texts(at)
-    assert [t.title for t in svc.todos.list()] == ["gym 1h", "groceries 30m"]
-
-
-def test_the_view_rejects_and_cancels(tmp_path, apptest):
-    svc = make(tmp_path)
-    at = apptest(svc)
-    at.text_input(key="task_request").set_value(PLAN)
-    button(at, "Prepare the plan").click().run()
-    button(at, "Reject").click().run()
-    assert svc.tasks()[0].outcome_code == "rejected" and svc.todos.list() == []
-    at.text_input(key="task_request").set_value(RESEARCH)
-    button(at, "Prepare the plan").click().run()
-    button(at, "Cancel").click().run()
-    assert svc.tasks()[0].status == "cancelled" and svc.notes.list() == []
-
-
-def test_the_view_says_when_a_request_is_not_a_task(tmp_path, apptest):
-    svc = make(tmp_path)
-    at = apptest(svc)
-    at.text_input(key="task_request").set_value("tell me a joke")
-    button(at, "Prepare the plan").click().run()
-    assert "isn't a multi-step task" in texts(at) and svc.tasks() == []
-
-
-def test_the_view_asks_for_a_step_s_own_yes(tmp_path, apptest):
-    from personal_agent.task_validation import ProposedStep, ValidationContext, validate
-    svc = make(tmp_path)
-    svc.todos.add("old")
-    plan = validate([ProposedStep("d", "tool.delete_todo", {"todo_id": 1})],
-                    ValidationContext("private", conditions=CONDITIONS))
-    task = svc.store.create_task("Delete one", plan.step_specs())
-    svc.store.submit(task.id)
-    svc.run(task.id)
-    at = apptest(svc)
-    at.session_state["task_open"] = task.id
-    at.run()
-    assert "This step asks first" in texts(at)
-    button(at, "No, skip it").click().run()
-    assert [t.title for t in svc.todos.list()] == ["old"]
-    assert svc.store.steps(task.id)[0].status == "skipped"
-
-
-def test_the_view_before_the_chat_has_started(apptest):
-    at = apptest(None)
-    assert "available once the chat has started" in texts(at)

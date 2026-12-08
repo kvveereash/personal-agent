@@ -356,7 +356,7 @@ def port_is_free(port: int) -> bool:
 
 
 def prepare(env: Mapping[str, str]) -> None:
-    """The folders the server writes to, and CrewAI's first-run question answered "no" (as the Dockerfile does)."""
+    """The folders the server writes to, and CrewAI's first-run question answered "no"."""
     Path(env["PA_DEMO_ROOT"]).mkdir(parents=True, exist_ok=True)
     crewai = Path(env["CREWAI_STORAGE_DIR"])
     crewai.mkdir(parents=True, exist_ok=True)

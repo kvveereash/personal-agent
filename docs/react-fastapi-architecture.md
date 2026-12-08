@@ -1,5 +1,9 @@
 # React + FastAPI architecture (W1 audit and design)
 
+> **Historical design record.** The Streamlit pages and the Docker deployment it mentions have since been removed;
+> they, and the other documents it names, are kept at the git tag `archive/pre-cleanup`. The app now runs natively
+> on Windows: see [deploy/native/README.md](../deploy/native/README.md).
+
 Date 2026-11-19. Repository state audited: branch `hosted-parity` at `4442ffe` (= `main` = `demo-staging`).
 **Design only.** No code, database, credential or deployment change was made. Companion:
 `docs/react-fastapi-migration-roadmap.md`.

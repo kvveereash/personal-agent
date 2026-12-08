@@ -11,8 +11,8 @@ import litellm
 import pytest
 from pgtest import fresh_schema, requires_postgres
 from test_auth import GOOGLE
-from test_demo import env, groq_reply, page  # noqa: F401  (fixtures: the demo's key, root and fake Groq; the page)
-from test_storage_integration import ALICE, BOB, database_mode, db, session_for  # noqa: F401  (fixtures, helper)
+from test_demo import env  # noqa: F401  (fixtures: the demo's key, root and fake Groq; the page)
+from test_storage_integration import ALICE, BOB, db, session_for  # noqa: F401  (fixtures, helper)
 
 from personal_agent import budget, decisions, usage_controls
 from personal_agent import db as database
@@ -686,31 +686,6 @@ def test_a_hosted_task_step_is_refused_by_the_persons_limits(env, db, clock):
     assert refused.value.code == "usage_quota"
     release = hosted_admission(hosted(env, db, BOB, pol, led))("plan")  # Bob's step is admitted, then released
     release()
-
-
-# --- the hosted page ---
-
-USAGE_ON = {"PA_USAGE_CONTROLS": "on", "PA_USAGE_PRICE_INPUT_PER_M": "0.3", "PA_USAGE_PRICE_OUTPUT_PER_M": "0.6"}
-
-
-def test_usage_limits_need_database_storage(page, env, monkeypatch):
-    for name, value in USAGE_ON.items():
-        monkeypatch.setenv(name, value)
-    at = page()
-    assert any("need database storage" in e.value for e in at.error) and not at.chat_input
-
-
-def test_the_page_gives_a_signed_in_person_their_usage_scope_and_drops_it_on_sign_out(page, env, db, database_mode,
-                                                                                         monkeypatch):
-    for name, value in USAGE_ON.items():
-        monkeypatch.setenv(name, value)
-    database_mode["sign_in"]("alice-123")
-    at = page()
-    scope = at.session_state["usage"]
-    assert scope.user_id == ALICE.id and scope.provider == "groq"
-    database_mode["claims"] = {"is_logged_in": False}
-    at.run()
-    assert "usage" not in at.session_state
 
 
 # --- the same ledger on each database (PostgreSQL only with PA_TEST_DATABASE_URL, a local test database) ---

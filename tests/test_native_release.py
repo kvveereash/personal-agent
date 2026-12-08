@@ -6,7 +6,9 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -337,3 +339,75 @@ def test_the_groq_key_goes_into_the_settings_file_and_is_never_printed(tmp_path)
         with pytest.raises(run.Problem):
             run.set_key(config, ask_secret=lambda prompt: bad, say=said.append, models=lambda c, say: True)
     assert run.read_settings(config)["GROQ_DEMO_API_KEY"] == KEY
+
+
+# --- the local model tag ----------------------------------------------------------------------------------------------
+
+def test_the_model_tag_is_the_installed_model_with_an_8k_context():
+    lines = [line for line in (NATIVE / "Modelfile").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    assert lines == ["FROM qwen3.5:2b", "PARAMETER num_ctx 8192"]
+    assert run.OLLAMA["PA_OLLAMA_MODEL"] == "qwen3.5:2b-8k"
+
+
+# --- CrewAI telemetry and trace uploads -------------------------------------------------------------------------------
+
+NETGUARD = Path(__file__).resolve().parent / "w9_netguard"  # refuses and records any attempt to leave this computer
+CREW = """
+from crewai import Agent, BaseLLM, Crew, Task
+class Fake(BaseLLM):
+    def call(self, messages, *args, **kwargs):
+        return "Final Answer: done"
+agent = Agent(role="r", goal="g", backstory="b", llm=Fake(model="fake"))
+Crew(agents=[agent], tasks=[Task(description="say done", expected_output="done", agent=agent)]).kickoff()
+print("kicked off")
+"""
+QUIET = ("CREWAI_DISABLE_TELEMETRY", "CREWAI_DISABLE_TRACKING", "CREWAI_TRACING_ENABLED", "OTEL_SDK_DISABLED")
+
+
+def clean_environment() -> dict[str, str]:
+    """This computer's variables without any of the app's settings or the telemetry switches."""
+    return {k: v for k, v in os.environ.items()
+            if k not in QUIET and k != "CREWAI_TESTING" and not run.INHERITED.search(k)}
+
+
+def run_crew(folder: Path, native: bool) -> tuple[subprocess.CompletedProcess, str]:
+    """A crew run as the native server would make it (the package imported, run.py's settings and prepared folders),
+    or, as a control, with none of those."""
+    folder.mkdir(parents=True)
+    storage, log = folder / "crewai", folder / "netguard.log"
+    env = clean_environment()
+    if native:
+        env = run.build_environment(env, {})
+        env.update({"PA_DEMO_ROOT": str(folder / "data"), "CREWAI_STORAGE_DIR": str(storage)})
+        run.prepare(env)
+    else:
+        storage.mkdir()
+        env.update({"CREWAI_STORAGE_DIR": str(storage), "LITELLM_LOCAL_MODEL_COST_MAP": "True"})
+    env.update({"PYTHONPATH": str(NETGUARD), "W9_NETGUARD_LOG": str(log)})
+    code = ("import personal_agent" + chr(10) if native else "") + CREW
+    done = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(folder), capture_output=True, text=True,
+                          timeout=300, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    return done, log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_a_crew_run_under_the_native_settings_tries_to_reach_nothing(tmp_path):
+    done, attempts = run_crew(tmp_path / "native", native=True)
+    assert done.returncode == 0 and "kicked off" in done.stdout, done.stderr[-3000:]
+    assert attempts == "", attempts
+    said = (done.stdout + done.stderr).lower()
+    assert "would you like to view" not in said and "trace batch" not in said
+    # control: without them the same run does try, so an empty record above means something
+    done, attempts = run_crew(tmp_path / "control", native=False)
+    assert attempts != "", "the control run recorded nothing: this test can no longer detect telemetry"
+
+
+def test_the_prepared_folder_stops_crewais_first_run_trace_collection(tmp_path):
+    env = clean_environment()
+    env.update({"PA_DEMO_ROOT": str(tmp_path / "data"), "CREWAI_STORAGE_DIR": str(tmp_path / "crewai")})
+    run.prepare(env)
+    env["PYTHONPATH"] = str(NETGUARD)
+    code = ("from crewai.events.listeners.tracing import utils as t; "
+            "print(t.should_auto_collect_first_time_traces(), t.has_user_declined_tracing(), t.should_enable_tracing())")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=240)
+    assert done.stdout.strip().splitlines()[-1] == "False True False", done.stdout + done.stderr[-2000:]

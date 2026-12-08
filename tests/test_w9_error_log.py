@@ -53,7 +53,7 @@ def nothing_sensitive(text: str) -> None:
 
 @pytest.fixture(autouse=True)
 def errors_are_recorded(caplog):
-    """The Streamlit and command-line entry points call logging.disable(ERROR), and their tests (test_about.py first)
+    """The command-line entry points call logging.disable(ERROR), and their tests (test_about.py first)
     leave it on; the API server never calls it. set_level lifts it for this test and puts it back."""
     caplog.set_level(logging.WARNING)
 

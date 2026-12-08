@@ -62,7 +62,20 @@ flowchart LR
 - **Limits:** counted per person, for all guests together and per minute, in the database. Refused when they cannot
   be checked. The paid providers are blocked.
 
-More: [docs/react-fastapi-architecture.md](docs/react-fastapi-architecture.md).
+More: [docs/react-fastapi-architecture.md](docs/react-fastapi-architecture.md). Earlier designs, and the removed
+Streamlit and Docker versions, are kept at the git tag `archive/pre-cleanup`; a `docs/...` file that a code comment
+cites and that is not here is in that tag.
+
+### How the model is kept in check
+
+- **Only the tools a request needs**, chosen by code: to-do tools for a to-do request, read-only lookup for a
+  question about you, none for a general question. Every tool keeps its confirmation.
+- **Bounded context:** the saved facts that match the request first, then the newest whole exchanges that fit the
+  turn's room under the per-minute token budget. Your request is always sent in full.
+- **Checked tool arguments:** a malformed to-do title or note name written by the model is refused before anything
+  is stored, and the reply is checked against what was really stored.
+- **Allergy guard:** with a saved allergy, a model answer that suggests that food is never shown (see
+  [Known limitations](#known-limitations)).
 
 ### Run it on Windows
 
@@ -159,12 +172,7 @@ and it can research public web pages read-only. By default it runs entirely on a
    .\.venv\Scripts\crewai.exe traces disable   # once per machine: decline CrewAI's first-run trace upload
    ```
 
-   `constraints.txt` pins every package to the version the test suite passed with. For the optional web UI,
-   install the `ui` extra as well (with the virtual environment's Python, as above):
-
-   ```powershell
-   python -m pip install -c constraints.txt -e ".[dev,ui]"
-   ```
+   `constraints.txt` pins every package to the version the test suite passed with.
 
    Always run Personal Agent with the virtual environment's Python (`.\.venv\Scripts\python.exe`). A plain
    `python` may be another Python installation without Personal Agent, which fails with
@@ -201,7 +209,7 @@ fast route: a short prompt without the tool definitions, so the model has far le
 agent (see [Response times](#response-times) for what that means on a CPU). That route cannot use tools: anything that mentions your to-dos, notes,
 memories or yourself, or current or online information, goes to the full agent as before. One exception: a
 plain statement about how you are, such as `I'm tired` or `I had a long day`, takes the fast route as long
-as it asks for nothing. The web UI shows the fast route's reply as it is written.
+as it asks for nothing.
 
 When you ask for a number of sentences ("in one sentence, what is DNA?"), the request is repeated to the model
 as an exact count, and a plain-prose answer with more sentences than asked is cut to the first ones. Answers
@@ -216,7 +224,7 @@ contact).
 
 Plain arithmetic is worked out by code (`calculator.py`), never by the model: exactly, the same way every time,
 with the working shown and "Worked out by code, not by the model." at the end. No model is called and nothing is
-sent anywhere, in the private and the hosted app alike; the web UI marks the reply **Calculated by code**.
+sent anywhere, in the command line and the web app alike; the web page labels the reply **Handled by code**.
 
 - `what is 15% of 240?`, `calculate 12 * (3 + 4)`, `2^10`, `84 ÷ 12`, `12x(3+4)`, `1,234 + 1`, `0.1 + 0.2` (exactly
   0.3), `1 / 3` (0.333333333333, exactly 1/3).
@@ -250,14 +258,14 @@ These checks were added after the model benchmark (G0.6) caught real failures:
 - **Invented to-dos are flagged.** An answer that says "you have these to-dos" and lists items that aren't on your
   list gets a note.
 
-What changed is shown in the "Checked by code" chip. Code-made answers (commands, the calculator) are never checked.
+Code-made answers (commands, the calculator) are never checked.
 The rules are deterministic, and no extra model is called.
 
 ### Decision records and model profiles
 
 Each message writes one line to `workspace/logs/decisions.jsonl` saying how it was handled: the capability, the
 route, the model, tool names and counts, confirmations, the outcome, the check codes, the time and the reported
-tokens. It never records what was said. On the hosted app the file lives in the visitor's own folder.
+tokens. It never records what was said. In the web app the file lives in the account's own folder.
 `PA_DECISIONS=off` turns recording off.
 
 What each model was measured to do is in `model_profiles.py`, built from the G0.6 benchmark evidence
@@ -267,7 +275,7 @@ never measured.
 
 The record's `selection` section notes which model the evidence would recommend, and why (`model_selection.py`).
 This is **advisory only**: it never changes which model answers, the defaults, privacy or the Cloud and Backup
-approvals, and nothing switches models on its own. See `docs/g1c-model-selection-plan.md`.
+approvals, and nothing switches models on its own.
 
 ### To-dos and notes
 
@@ -341,10 +349,8 @@ reader. It gets no memories or conversation history. Other requests can also use
 
 ### Cloud mode (optional, one message at a time)
 
-Everything runs on the local model by default. For a general question you may send one message to the cloud
-model (`cloud = "groq"` under `[settings]`, `GROQ_API_KEY` in `.env`): in the web UI choose **Cloud** above the
-message box (it goes back to **Local (private)** after each message), or in the command line type
-`/cloud <message>`.
+In the command line, everything runs on the local model by default. For a general question you may send one message to the cloud
+model (`cloud = "groq"` under `[settings]`, `GROQ_API_KEY` in `.env`) by typing `/cloud <message>`.
 
 - A privacy check runs first, on this computer. The message stays local when the app would handle it as a command
   or a request about your data; when it is about you ("my", "me", "I'm ..."); when it names your to-dos, notes,
@@ -360,123 +366,16 @@ message box (it goes back to **Local (private)** after each message), or in the 
    {"role": "user", "content": "<your approved message>"}]
   ```
 - If the cloud request fails (rate limit, timeout, rejected key), the reply says so; it is never answered locally
-  behind your back. In the web UI, **Answer on this computer** sends the same message to the local model.
+  behind your back.
 - The answer is labelled as coming from the cloud, links in it are marked `[unverified link]`, and the exchange
   is kept in your local history only. Turn cloud mode off with `cloud = ""`.
 - A backup cloud model, GPT-OSS 120B on the same Groq key (`cloud_backup = "groq-backup"`,
-  `backup_mode = "manual"`), only when you choose it for one message: `/backup <message>` in the command line, or
-  **Backup** next to Local and Cloud in the web UI. It goes through the same privacy gateway. The approval names
+  `backup_mode = "manual"`), only when you choose it for one message with `/backup <message>`. It goes through the
+  same privacy gateway. The approval names
   GPT-OSS 120B and shows the exact text, and it is sent the same two messages, with no memories, notes, to-dos,
   history, files or tools. Text only: image data is refused. Nothing switches to it on its own, and there is no
   automatic fallback. After the usual cloud model fails (busy, slow, down), the reply may suggest `/backup`; you
-  choose. `backup_mode = "off"` removes the choice. Every reply in the web UI names the model that wrote it.
-
-### Public demo (staging, separate from this app)
-
-This is the earlier Streamlit demo; the web app described [above](#the-web-app) replaces it for new visitors.
-`demo/streamlit_app.py` is a separate entry point for a hosted demo on Streamlit Community Cloud, with the same
-page design as this app (`ui/page.py`, shared by both) and the same chat logic (`ChatSession`), on Groq
-(Qwen 3.8 27B) through the `GROQ_DEMO_API_KEY` secret only. The staging app runs the `demo-staging` branch, which
-has Phase H1 and the G0.3 work (checked live on 2026-11-03, see
-[docs/g0.3-staging-research-test.md](docs/g0.3-staging-research-test.md)). Each visitor gets, in their own
-temporary folder:
-
-- **To-dos and notes**, starting from made-up samples, with the same confirmations (delete asks first).
-- **Memory**: "remember that ...", recall, change and forget (asks first), `memory status`, backups and restore,
-  and chat history the model can use. Search is by keywords: the host has no embedding model.
-- **Daily planning**: "plan my day: ..." on Groq, checked by code like the private app's planner.
-- **Calculator**: plain arithmetic and percentages worked out by code, with no Groq call (see
-  [Calculator](#calculator)).
-- **Web research and verification**: Wikipedia search and page reads with the same source, link and quote checks,
-  and research saved to notes or to-dos. Search needs the hosted app's own contact secret,
-  `PA_DEMO_WEB_CONTACT` (a project email or URL for Wikimedia's User-Agent rule, never the owner's); without it,
-  research and help say search is off.
-- **Download my data**: a zip of that visitor's to-dos, notes, saved memories and history, and **Reset demo data**.
-- "Who are you?", "what can you do?" and `help` are built by code from what that session really has.
-
-Limits and privacy boundaries:
-
-- **Cloud processing**: messages, and the to-dos, notes, memories and history a request needs, go to Groq;
-  research questions also go to Wikipedia and the pages it reads. The page says so before the first message.
-- **Not durable**: a visitor's data lasts for the browser session (until the tab closes, a reset, or the sweeper
-  after `PA_DEMO_SANDBOX_TTL_S`). There are no accounts and nothing survives a redeploy (durable accounts are
-  phase H2).
-- **Isolation**: visitors never share a folder, memory or history; a backup name cannot reach another folder.
-  Replies say "your hosted storage", never a server path.
-- **Never the owner's data**: the demo does not load `.env`, `config/providers.toml`, `workspace/` or the owner's
-  keys and contact. There is no Local/Cloud switch, and `/cloud` only replies that everything already runs in the
-  cloud.
-- **Limits**: messages per session, per day and at the same time, a length limit, a personal-data check, and a
-  per-minute model token budget shared by all visitors ([docs/g0.3-token-budget.md](docs/g0.3-token-budget.md));
-  refused when the limits cannot be checked. The daily limit and the token budget are not durable on that host.
-- **Smaller agent requests**: the demo's agent gets only the tools a request can need, chosen by code: to-do
-  tools for a to-do request, read-only lookup for a question about you, the web tools for research, and none for a
-  general question. It never gets all 14 at once unless the request names every kind of data. So a turn fits the
-  per-minute budget. Every tool keeps its confirmation. The private app is unchanged.
-- **Bounded conversation context**: the demo's agent gets the saved facts that match the request first, then the
-  newest whole exchanges that fit the turn's room under the per-minute budget (at most 2,000 characters), so a long
-  session keeps fitting. Your request is always sent in full, nothing is summarised, and your stored history is
-  kept whole. A follow-up such as "delete the second one" is refused, with nothing sent, if the exchange it refers
-  to cannot be sent. The private app is unchanged.
-- **Allergy guard**: when you have told Personal Agent you are allergic to something (a saved memory, or in your
-  message), a model answer that suggests it is never shown: those parts are taken out, or the answer is replaced,
-  before you see it, on every route and with every model. It does not suggest alternatives itself, and it says when a
-  dish can't be checked by name.
-- **Checked tool arguments**: a to-do title or note name the model writes is refused before anything is stored
-  when it is malformed (stray closing punctuation, pieces of the tool call, hidden characters). Valid text, with
-  its punctuation and any script, is stored exactly as given. The reply is checked against what the tool actually
-  stored: it never says something was added when it was not, and quotes the saved item when the wording differs.
-
-See [docs/phase-2.3-public-demo.md](docs/phase-2.3-public-demo.md) for the deployment steps and
-[docs/hosted-parity.md](docs/hosted-parity.md) for the feature parity with this app.
-
-### Web UI (optional)
-
-A local web page for the same chat. It needs the `ui` extra (see Setup); then:
-
-```powershell
-.\.venv\Scripts\python.exe -m personal_agent ui              # or: ui --port 8600
-```
-
-Open <http://127.0.0.1:8501> in your browser. **To stop it, press Ctrl+C in that terminal**; closing the
-browser tab does not stop it.
-
-- Every message goes through the same code as the command-line chat: commands such as `help` and
-  `memory status`, to-dos, notes, memory, and web research with its "Sources checked" list, shown as context
-  cards for the pages the research tools really read: the page title and how much text was fetched, the start
-  of the page, and a chip for the site that opens it. When saved memories were given to the model for an
-  answer, "Saved memories used" shows them the same way (the fact, its number and category). Verification
-  markers are summarised under the answer.
-- On the fast route the reply appears as it is written: each new word resolves out of a blur, with a thin
-  caret where the model is writing. The finished reply is then shown with its formatting.
-- Under each reply, small chips say how it was made (handled by code, the local model, the planner, the
-  agent with tools, or web research), **"Checked by code"** when the app had to correct the model's words
-  (hover it to see what changed), and how long it took.
-- While a request runs, the page shows how long it has taken and what it is doing, with moving dots while the
-  model has not written its first word. During web research each step is a task row: a check, what was done
-  (the search it ran, the page it read), a "Done" pill, and a spinning mark on the current step. The input is
-  disabled until the answer arrives. Each model call keeps its 120-second limit.
-- Deleting, forgetting, restoring and clearing history ask you in the page, on a "Needs your OK" card
-  (Yes / No). Nothing changes unless you click Yes; no answer within 5 minutes counts as No. The model can
-  never confirm.
-- The sidebar has **New chat** (a fresh chat; the one before it is kept, and saved memories, notes, to-dos
-  and history stay), the shortcuts (Help, Memory status, Memory backups), and **Chats**: every chat of this
-  browser tab, named by its first question, newest first, with the open one highlighted. Click a chat to open
-  it again as it was; search finds chats by anything said in them. A highlight glides to the row under the
-  pointer. The chats live in the browser tab: closing or reloading the tab starts afresh (saved memories and
-  conversation history are kept on disk as before).
-- The reply chips, loading state, streaming text, task rows, approval card, context cards and the sidebar
-  follow component ideas from
-  [Beautiful UI](https://www.beautifului.dev/) (MIT), redrawn in this app's own style with Streamlit and CSS.
-- At the foot of the sidebar, one line says whether the local model is ready (the `doctor` checks, without
-  keys or your contact); problems are shown in full. "Settings and help" folds away the model, "Check again",
-  the session notes and how to stop the UI.
-- The page listens on 127.0.0.1 only, so it is not reachable from other computers, and refuses to run if
-  Streamlit was started on a network address. Streamlit's usage statistics are turned off.
-- Each browser tab is its own chat: the conversation on screen is not shared between tabs. Saved memories
-  and conversation history are shared, as they are between command-line sessions.
-- Use either the web UI or the command-line chat at a time: the same `workspace/` used by both at once is
-  not tested.
+  choose. `backup_mode = "off"` removes the choice.
 
 ## Configuration
 
@@ -519,7 +418,6 @@ chat is closed.
 | `Config error: ...` | `config/providers.toml` has an invalid value; the message names it. |
 | `Unknown provider '...'` | Use a provider name from `config/providers.toml`. |
 | `No module named personal_agent` | Use the virtual environment's Python: `.\.venv\Scripts\python.exe -m personal_agent`. |
-| `The web UI needs Streamlit` | Install the `ui` extra: `python -m pip install -c constraints.txt -e ".[dev,ui]"`. |
 
 `python -m personal_agent doctor` shows the active provider, whether paid providers are blocked and
 whether each provider's key is set (never the key itself). It then checks, in three parts: the local
@@ -531,13 +429,29 @@ missing, and 2 when `config/providers.toml` is invalid.
 
 ## Tests
 
+The backend tests need the web app's packages too:
+
 ```powershell
-.\.venv\Scripts\python.exe -m pytest      # offline suite
+.\.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[dev,api,postgres]"
 ```
 
-The offline suite never touches the network (every connection is blocked), never loads your real `.env`,
-and checks that your real `workspace/`, `.env` and `config/providers.toml` are unchanged afterwards. The web
-UI's page tests run in-process (no server) and need the `ui` extra; without it they are skipped.
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+The offline suite never touches the network (every connection is blocked), never loads your real `.env`, and checks
+that your real `workspace/`, `.env` and `config/providers.toml` are unchanged afterwards. The PostgreSQL tests are
+skipped unless `PA_TEST_DATABASE_URL` names a test database on this computer (its name must contain `test`).
+
+The web page's tests, and its type check and build:
+
+```powershell
+npm.cmd --prefix web test
+```
+
+```powershell
+npm.cmd --prefix web run build
+```
 
 Live tests are opt-in:
 
@@ -657,7 +571,7 @@ web or in your data gets every tool. An answer that says it searched when no sea
 config/providers.toml          providers, models, [memory] and [web] settings
 constraints.txt                exact package versions of the tested environment
 src/personal_agent/
-  __main__.py                  command line: chat, doctor, ping, ui
+  __main__.py                  command line: chat, doctor, ping, eval, benchmark
   config.py                    loads and validates the config (paid block, limits)
   llm.py                       the only place that builds model clients
   agent.py                     the assistant and the research agent (CrewAI)
@@ -674,9 +588,9 @@ src/personal_agent/
   evals.py                     the opt-in live evaluation runner (python -m personal_agent eval)
   benchmark.py                 the opt-in model benchmark (python -m personal_agent benchmark)
   style.py                     the rule-based style check shared by the tests and the evaluation
-  ui/                          optional web UI: app.py (Streamlit page), worker.py (chat thread), launch.py
+  ui/                          worker.py: the chat worker thread the web API runs on
   api/                         the web app's FastAPI server: sign-in, guests, limits, chat, tasks
-  demo/                        the public demo's rules and made-up starting data
+  demo/                        the web app's demo engine: settings, limits, per-account data, made-up samples
 web/                           the web app's React page (npm --prefix web test)
 deploy/native/                 run the web app on Windows
 tests/                         offline tests (and opt-in live tests)

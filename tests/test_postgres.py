@@ -332,3 +332,71 @@ def test_pg_several_processes_opening_a_new_shared_store_at_once(pg):
         t.join(timeout=120)
     assert not errors, errors
     assert _sql(pg, "SELECT count(*) FROM pa_todos") == [(6,)]
+
+
+class Crash(BaseException):
+    """The app stopping mid-step."""
+
+
+@requires_postgres
+def test_pg_a_task_cut_off_mid_step_recovers_and_stays_its_owners(pg, tmp_path, monkeypatch):
+    """The task engine on PostgreSQL: a task cut off mid-step is recovered from the stores (nothing repeated) and
+    finishes verified; the other person can't see, run, cancel or delete it."""
+    from personal_agent.demo.config import DEMO_KEY_ENV, DemoLimits
+    from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
+    from personal_agent.demo.session import DemoChatSession
+    from personal_agent.task_service import TaskService, conditions_for, services_for
+    from personal_agent.task_validation import ProposedStep, validate
+    from personal_agent.tenant_storage import storage_for
+
+    monkeypatch.setenv(DEMO_KEY_ENV, "gsk_FAKE_PG_RECOVERY_0123456789")  # no model is called: the steps are tools
+
+    def session_of(tenant):  # the hosted chat session a person gets, on this PostgreSQL
+        logs = tmp_path / "tenant-logs" / tenant.id
+        logs.mkdir(parents=True, exist_ok=True)
+        store = _store(pg, tenant)
+        s = DemoChatSession(logs, lambda q: False, lambda _t: None, DemoLimits(), SessionQuota(20),
+                            DailyLedger(tmp_path / "usage.json", 50), Concurrency(2), storage=storage_for(store))
+        s.keep_warm = lambda provider: False
+        return s, store
+
+    def service(session, store):
+        return TaskService(session.workspace, store.tenant.id, "hosted", conditions_for(session),
+                           lambda: services_for(session), False, store=store.tasks())
+
+    alice, alice_store = session_of(ALICE)
+    svc = service(alice, alice_store)
+    plan = validate([ProposedStep("a", "tool.add_todo", {"title": "buy stamps"}),
+                     ProposedStep("b", "tool.add_todo", {"title": "post the letter"})],
+                    svc.context("Add two things"))
+    assert plan.ok, plan.errors
+    task = svc.store.submit(svc.store.create_task("Add two things", plan.step_specs(), svc.limits).id)
+    if task.status == "awaiting_confirmation":
+        svc.approve(task.id, svc.view(task.id).preview.fingerprint)
+    real_add, adds = alice.todos.add, []
+
+    def crashing_add(title):
+        todo = real_add(title)
+        adds.append(title)
+        if len(adds) == 2:
+            raise Crash()  # the app stops after the second write, before the step is marked done
+        return todo
+
+    alice.todos.add = crashing_add
+    with pytest.raises(Crash):
+        svc.run(task.id)
+    assert len(svc.store.running_steps()) == 1
+    bob_svc = service(*session_of(BOB))
+    assert bob_svc.recover() == [] and bob_svc.store.running_steps() == []
+    for action in (lambda: bob_svc.view(task.id), lambda: bob_svc.run(task.id), lambda: bob_svc.cancel(task.id),
+                   lambda: bob_svc.delete(task.id)):
+        with pytest.raises(TaskNotFound):
+            action()
+    again = service(*session_of(ALICE))  # a restart: a new session and service, the same database
+    assert [i.verdict for i in again.recover()] == ["applied"]  # found done from the store: not run twice
+    again.run(task.id)
+    final = again.store.get_task(task.id)
+    assert (final.status, final.verification) == ("completed", "verified")
+    todos = _sql(pg, "SELECT title FROM pa_todos WHERE tenant_id = %s", (ALICE.id,))
+    assert sorted(title for (title,) in todos) == ["buy stamps", "post the letter"]  # each once
+    assert _sql(pg, "SELECT owner FROM tasks") == [(ALICE.id,)]

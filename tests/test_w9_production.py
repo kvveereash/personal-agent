@@ -140,7 +140,7 @@ def wait_until(check, timeout: float = 30.0, step: float = 0.1) -> bool:
 
 class Production:
     """The production command in its own process group, its output in one file. command/cwd: another command to run the
-    same way (test_w9_docker runs the Dockerfile's own); it is given the port as "{port}"."""
+    same way; it is given the port as "{port}"."""
 
     def __init__(self, tmp_path: Path, *, workers: int = 2, env: dict | None = None, extra_args=(),
                  command: list[str] | None = None, cwd: Path | None = None):

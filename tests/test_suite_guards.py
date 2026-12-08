@@ -8,18 +8,6 @@ import os
 
 import pytest
 
-from personal_agent.config import PROJECT_ROOT
-
-
-def test_streamlit_never_reads_the_projects_secrets_file():
-    import streamlit as st
-    from streamlit import config
-
-    files = [os.path.normcase(os.path.abspath(f)) for f in config.get_option("secrets.files")]
-    real = os.path.normcase(str(PROJECT_ROOT / ".streamlit" / "secrets.toml"))
-    assert real not in files and len(files) == 1
-    assert "PA_DATABASE_URL" not in st.secrets and "GROQ_DEMO_API_KEY" not in st.secrets
-
 
 def test_a_remote_database_is_refused_before_any_connection():
     psycopg = pytest.importorskip("psycopg")

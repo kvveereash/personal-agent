@@ -1,8 +1,8 @@
 """W4: chat through the API, on the hosted app's own engine.
 
-Each signed-in person gets one chat at a time: a `ChatWorker` (ui/worker.py, the thread the Streamlit app uses) that
+Each signed-in person gets one chat at a time: a `ChatWorker` (ui/worker.py) that
 builds and owns a `DemoChatSession` (demo/session.py) on that person's store in the shared database. So every message
-goes through exactly what the hosted app does, in the same order: help, input length, personal data, the session's
+goes through the engine's checks in this order: help, input length, personal data, the session's
 quota, the app-wide concurrency limit, the person's usage limits (G3.4), the daily budget; inside, every model call
 is checked again against the person's and the shared limits and the G0.3 per-minute budget, tried once, never on
 another model. The engine saves the exchange to the person's history and records their usage on its own thread.

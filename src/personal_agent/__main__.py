@@ -51,7 +51,6 @@ def main(argv: list[str] | None = None) -> int:
     chat_cmd = sub.add_parser("chat", help="interactive chat with the agent (default)")
     sub.add_parser("doctor", help="check setup without calling any remote model")
     ping_cmd = sub.add_parser("ping", help="send one tiny request to a model")
-    ui_cmd = sub.add_parser("ui", help="open the local web UI at http://127.0.0.1:8501 (needs the ui extra)")
     eval_cmd = sub.add_parser("eval", help="opt-in live evaluation on the local model (evals/cases.json)")
     bench_cmd = sub.add_parser("benchmark", help="model benchmark on synthetic cases (benchmarks/cases.json); "
                                                  "a dry run unless --live")
@@ -85,8 +84,6 @@ def main(argv: list[str] | None = None) -> int:
     bench_cmd.add_argument("--rescore-version", metavar="DIR",
                            help="score the saved answers in DIR with the case file's current criteria into "
                                 "<run>/rescored-v<N>/ (originals untouched); send nothing")
-    ui_cmd.add_argument("--port", type=int, default=8501, choices=range(1024, 65536), metavar="PORT",
-                        help="port on 127.0.0.1 (default: 8501)")
     args = parser.parse_args(argv)
     command = args.command or "chat"
 
@@ -101,11 +98,6 @@ def main(argv: list[str] | None = None) -> int:
         diagnosis = diagnose(settings)
         print(diagnosis.text)
         return diagnosis.exit_code
-
-    if command == "ui":  # the page loads the settings and starts the chat itself
-        from personal_agent.ui.launch import run_ui
-
-        return run_ui(args.port)
 
     if command == "benchmark":  # dry run unless --live; one provider per run, never a fallback (benchmark.py)
         from pathlib import Path

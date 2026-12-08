@@ -1,7 +1,6 @@
 """diagnostics.py: safe facts about each remote model call (status, model, tokens, latency, Groq's rate-limit
 headers and the numbers in its 429 text), never keys, prompts or private text. Off unless turned on; the hosted app
 turns it on. Offline: litellm.completion is faked."""
-import inspect
 
 import httpx
 import litellm
@@ -94,14 +93,6 @@ def test_recording_is_off_unless_turned_on(key, monkeypatch):
         assert seen is None
     single_request(GROQ, messages(), 50)
     assert diagnostics.active() is None and len(sent) == 1
-
-
-def test_the_hosted_page_turns_recording_on_and_the_private_app_does_not():
-    from personal_agent.demo import app as hosted
-    from personal_agent.ui import page
-
-    assert "diagnostics.enable()" in inspect.getsource(hosted.DemoProfile.setup)
-    assert "diagnostics" not in inspect.getsource(page)
 
 
 def test_enable_keeps_the_recorder_already_on():

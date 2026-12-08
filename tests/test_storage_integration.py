@@ -5,14 +5,12 @@ call), and Groq is the demo tests' fake. The folder mode stays exactly as before
 
 from __future__ import annotations
 
-import datetime
 import sqlite3
 
 import pytest
-from test_auth import GOOGLE, claims
-from test_demo import env, page  # noqa: F401  (fixtures: the demo's key, root and fake Groq; the page runner)
+from test_auth import GOOGLE
+from test_demo import env  # noqa: F401  (fixtures: the demo's key, root and fake Groq; the page runner)
 
-from personal_agent import auth
 from personal_agent.demo.config import DemoLimits, load_storage
 from personal_agent.demo.limits import Concurrency, DailyLedger, SessionQuota
 from personal_agent.demo.session import DemoChatSession
@@ -21,7 +19,6 @@ from personal_agent.task_service import TaskService, conditions_for, services_fo
 from personal_agent.task_store import TaskNotFound
 from personal_agent.tenancy import Tenant
 from personal_agent.tenant_storage import NO_FILE_BACKUPS, storage_for
-from personal_agent.ui import auth_gate
 
 ALICE, BOB = Tenant.from_claims(GOOGLE, "alice-123"), Tenant.from_claims(GOOGLE, "bob-456")
 
@@ -150,20 +147,6 @@ def test_tasks_run_on_the_persons_store_and_nobody_elses(env, db):
 
 # --- the hosted page in database mode, with sign-in ---
 
-@pytest.fixture
-def database_mode(monkeypatch, env, db):
-    monkeypatch.setenv("PA_STORAGE", "database")
-    monkeypatch.setenv("PA_DATABASE_PATH", str(db))
-    monkeypatch.setenv("PA_AUTH_MODE", "oidc")
-    monkeypatch.setenv("PA_AUTH_ISSUERS", GOOGLE)
-    monkeypatch.setattr(auth_gate, "readiness_problems", lambda secrets=None: [])
-    current = {"claims": {"is_logged_in": False}}
-    monkeypatch.setattr(auth_gate, "read_claims", lambda: current["claims"])
-    monkeypatch.setattr(auth_gate.st, "logout", lambda: None)
-    fresh = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)
-    current["sign_in"] = lambda sub: current.update(claims=claims(sub, issued=fresh))
-    return current
-
 
 def _wait(at):
     import threading
@@ -173,53 +156,6 @@ def _wait(at):
     while worker.busy and not done.wait(0.05):
         pass
     at.run()
-
-
-def test_the_page_gives_each_person_their_database_store(page, env, db, database_mode):
-    database_mode["sign_in"]("alice-123")
-    alice = page()
-    _wait(alice)
-    alice.chat_input[0].set_value("add a to-do called renew passport").run()
-    _wait(alice)
-    database_mode["sign_in"]("bob-456")
-    bob = page()
-    _wait(bob)
-    bob.chat_input[0].set_value("show my to-dos").run()
-    _wait(bob)
-    assert alice.session_state["tenant_store"].tenant == ALICE and bob.session_state["tenant_store"].tenant == BOB
-    assert rows(db, "SELECT tenant_id, title FROM pa_todos") == [(ALICE.id, "renew passport")]
-    assert not any("renew passport" in m.value for m in bob.markdown)
-    log_folder = alice.session_state["sandbox"]
-    assert log_folder.parent.name == "tenant-logs" and not (log_folder / "todos.db").exists()
-
-
-def test_signing_out_drops_the_database_store_from_the_tab(page, env, db, database_mode):
-    database_mode["sign_in"]("alice-123")
-    at = page()
-    assert "tenant_store" in at.session_state
-    database_mode["claims"] = {"is_logged_in": False}
-    at.run()
-    assert "tenant_store" not in at.session_state and auth.TENANT_KEY not in at.session_state
-
-
-def test_database_mode_needs_sign_in(page, env, db, monkeypatch):
-    monkeypatch.setenv("PA_STORAGE", "database")
-    monkeypatch.setenv("PA_DATABASE_PATH", str(db))
-    monkeypatch.delenv("PA_AUTH_MODE", raising=False)
-    at = page()
-    assert any("needs sign-in" in e.value for e in at.error) and not at.chat_input
-    assert not db.exists()  # nothing was opened
-
-
-def test_an_unusable_database_stops_the_app_without_falling_back(page, env, database_mode, monkeypatch, tmp_path):
-    bad = tmp_path / "not-a-db.sqlite"
-    bad.write_text("this is not a database", encoding="utf-8")
-    monkeypatch.setenv("PA_DATABASE_PATH", str(bad))
-    database_mode["sign_in"]("alice-123")
-    at = page()
-    # W8f: the session check (in the same database) is the first thing that reads it, so it stops there
-    assert any("can't be opened" in e.value or "can't be checked" in e.value for e in at.error) and not at.chat_input
-    assert "sandbox" not in at.session_state  # no folder fallback
 
 
 @pytest.mark.parametrize("env_vars,error", [
@@ -237,13 +173,3 @@ def test_a_database_url_is_never_shown(tmp_path):
     with pytest.raises(DemoConfigError) as err:
         load_storage(tmp_path, {"PA_STORAGE": "database", "PA_DATABASE_URL": "mysql://u:s3cret-pw@h/db"})
     assert "s3cret" not in str(err.value)
-
-
-def test_the_tasks_view_uses_the_signed_in_persons_tenant_tasks(page, env, db, database_mode):
-    database_mode["sign_in"]("alice-123")
-    at = page()
-    _wait(at)
-    from personal_agent.demo.app import DemoProfile
-    service = DemoProfile().task_service(at.session_state)
-    assert service is not None and service.store.owner == ALICE.id
-    assert service.store.database.path == db  # the shared database, not a folder's tasks.db

@@ -2,6 +2,6 @@
 # (llm._register_ollama_model). Ollama's own default on a computer without a GPU is 4,096. Nothing is downloaded: the
 # new tag shares the original's files, and the original stays as it is.
 #
-#   ollama create qwen3.5:2b-8k -f deploy/local-demo/Modelfile
+#   ollama create qwen3.5:2b-8k -f deploy/native/Modelfile
 FROM qwen3.5:2b
 PARAMETER num_ctx 8192
