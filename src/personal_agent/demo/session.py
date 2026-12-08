@@ -41,6 +41,7 @@ from personal_agent.memory_service import BACKUP_NAME
 from personal_agent import usage_controls
 
 STORAGE = "your hosted storage"  # what replies say instead of the server path of the visitor's folder
+GUEST_STORAGE = "your demo account"  # a guest's data is in the demo's own database: no hosting service to speak of
 TOO_LONG = "That message is too long for the demo ({length} characters; the limit is {limit}). Nothing was sent."
 PERSONAL = ("Not sent: the message seems to contain {what}. This demo sends messages to Groq in the cloud, so "
             "please leave sensitive personal information out.")
@@ -134,14 +135,20 @@ def hosted_words(text: str) -> str:
     return text
 
 
-def earlier_chats(turns, limit: int) -> list[list[dict]]:
+def guest_words(text: str) -> str:
+    """The hosted app's words as a guest of the demo should read them."""
+    return text.replace(STORAGE, GUEST_STORAGE)
+
+
+def earlier_chats(turns, limit: int, guest: bool = False) -> list[list[dict]]:
     """G3.5: a person's saved turns (oldest first) as chats for a new tab's Chats list, one per chat session, the
     newest `limit` of them. Replies are shown in the hosted app's words, as they were when first shown (G3.6 trial:
     the stored text keeps the private app's wording)."""
     chats: dict[str, list[dict]] = {}
     for turn in turns:
         if turn.role == "assistant":
-            message = {"role": "assistant", "text": hosted_words(turn.content), "kind": "answer"}
+            text = hosted_words(turn.content)
+            message = {"role": "assistant", "text": guest_words(text) if guest else text, "kind": "answer"}
         else:
             message = {"role": turn.role, "text": turn.content}
         chats.setdefault(turn.session_id, []).append(message)
@@ -371,6 +378,8 @@ class DemoChatSession(ChatSession):
                             self.sandbox.resolve().as_posix()}, key=len, reverse=True):
             text = text.replace(path, STORAGE)
         text = hosted_words(text)
+        if self.demo_guest:
+            text = guest_words(text)
         return text.replace(NO_CLOUD_MODE, LOCAL_NO_CLOUD_MODE) if self.local_model else text
 
     def _memory_status(self) -> str:
@@ -382,5 +391,6 @@ class DemoChatSession(ChatSession):
             f"in {STORAGE}",
             f"Search:   {SEARCH} (there is no embedding model on the host)",
             f"Backups:  {len(backups)}" + (f" (latest {backups[-1]})" if backups else ""),
+            "Kept:     with this temporary demo account, until the demo is removed" if self.demo_guest else
             "Kept:     for this browser session; Download my data under Settings and help saves a copy",
         ))

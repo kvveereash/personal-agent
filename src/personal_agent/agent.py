@@ -259,10 +259,27 @@ def one_try_per_call():
         flag.reset(token)
 
 
+class _KeepsNoRunRecord:
+    """Stands in for CrewAI's record of a crew's last run. CrewAI 1.15.28 writes that run's whole conversation (the
+    request, saved facts, recent history and the answer) to latest_kickoff_task_outputs.db, outside the app's own
+    storage, so deleting an account or removing an expired demo would leave it there. Only `crewai replay` reads it,
+    and this app doesn't use it. If CrewAI changes, test_an_agent_run_leaves_no_conversation_on_disk fails."""
+
+    def reset(self) -> None: ...
+
+    def add(self, *args, **kwargs) -> None: ...
+
+    def update(self, *args, **kwargs) -> None: ...
+
+    def load(self) -> None:
+        return None
+
+
 def _kickoff(crew: Crew, inputs: dict):
     """Run a crew, one try per model call, as one agent run of the shared token budget (budget.run: on the hosted
     app its first call holds room for its second). CrewAI 1.15 reports an empty final answer as this ValueError; say
     what happened."""
+    crew._task_output_handler = _KeepsNoRunRecord()
     try:
         with one_try_per_call(), budget.run():
             return crew.kickoff(inputs=inputs)

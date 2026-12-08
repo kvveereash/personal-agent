@@ -3,15 +3,49 @@
 React page and FastAPI server in one process (one worker), your local PostgreSQL, Groq (or Ollama) for the model. No
 Docker, no WSL. It listens on this computer only: nothing here makes it public.
 
-All commands are typed in PowerShell, in `C:\Personal agent`.
+All commands are typed in PowerShell, in the project folder.
 
-## Step 0. Once
+## Step 0. On a new computer (once)
 
-The virtual environment and the built web page are already there. Rebuild the page only after changing `web\src`:
+Install these with their usual installers, then open a new PowerShell:
+
+- [Git](https://git-scm.com/download/win).
+- [Python 3.12](https://www.python.org/downloads/release/python-31210/), "Windows installer (64-bit)".
+- [Node.js 22 LTS](https://nodejs.org), used only to build the web page.
+- [PostgreSQL 16](https://www.postgresql.org/download/windows/): version 16, in the default folder. Its installer asks
+  for a password for its own service; the demo never uses that service or password.
+
+Get the code (use your repository's address; for a private one, sign in as its owner when Git asks) and enter it:
 
 ```powershell
-npm --prefix web run build
+git clone https://github.com/<owner>/personal-agent.git
 ```
+
+```powershell
+cd personal-agent
+```
+
+Create the environment, install the app and build the page:
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[api,postgres]"
+```
+
+```powershell
+npm.cmd --prefix web ci
+```
+
+```powershell
+npm.cmd --prefix web run build
+```
+
+Copy nothing over from another computer: no `.env`, no secrets file, no `PersonalAgent` folder. The steps below make a
+new database with new passwords, and you add a Groq key of your own. After pulling an update, run the install and build
+commands again.
 
 ## Step 1. The demo's own PostgreSQL (once, nothing to type)
 
@@ -21,8 +55,7 @@ holds one restricted role, `pa_demo`, with its own database. The PostgreSQL serv
 signed into or changed.
 
 ```powershell
-.\.venv\Scripts\python.exe deploy
-ativeun.py database
+.\.venv\Scripts\python.exe deploy\native\run.py database
 ```
 
 Every password is generated and stored in `%USERPROFILE%\PersonalAgent`, never shown. The command never writes into a
@@ -39,8 +72,7 @@ method**, so nothing can be charged. Keep it in your password manager.
 ## Step 3. Add the key (you, once)
 
 ```powershell
-.\.venv\Scripts\python.exe deploy
-ativeun.py key
+.\.venv\Scripts\python.exe deploy\native\run.py key
 ```
 
 Paste the key (nothing is shown) and press Enter. It then asks Groq whether the key may use the demo's model, which
@@ -49,13 +81,13 @@ uses no tokens. Check again later with `run.py models`.
 ## Step 4. Check, then start
 
 ```powershell
-.\deploy\native\start.ps1 --check-only
+.\.venv\Scripts\python.exe deploy\native\run.py start --check-only
 ```
 
 It should print the model, `database : pa_demo as pa_demo`, the address, and "everything is in order". Then:
 
 ```powershell
-.\deploy\native\start.ps1
+.\.venv\Scripts\python.exe deploy\native\run.py start
 ```
 
 Open **<http://localhost:8000>**, exactly that (with `127.0.0.1` in the address bar, the app refuses your clicks as
@@ -63,7 +95,8 @@ coming from another site). The script starts the private PostgreSQL if it is not
 then that PostgreSQL; the data stays. If a terminal was closed abruptly and PostgreSQL is still running,
 `run.py db-stop` stops it.
 
-To use this computer's Ollama instead of Groq for one run: `.\deploy\native\start.ps1 --provider ollama`.
+To use this computer's Ollama instead of Groq for one run, add `--provider ollama`. `deploy\native\start.ps1` is a
+shorthand for the start command, if your PowerShell is allowed to run scripts.
 
 ## Step 5. Smoke test in the browser (about 10 minutes, real model)
 
@@ -87,8 +120,13 @@ Type the messages in **Chat** exactly. Each guest has 15 messages a day, and thi
 | 14 | **Sign out**, then press the browser's Back button | the data is not shown again |
 
 Pass: every row as expected, and no message mentions a setting, a file or an error code. Write down anything else, with
-the row number. Known product gaps (research is offered but off for guests, the help text, to-dos can't be ticked on
-their page) are the next phase.
+the row number.
+
+## Before anyone else can reach it
+
+Run it under [a separate, restricted Windows account](restricted-account.md). This computer's folders under `C:\` are
+open to every account until you close them there. Then follow
+[public access through Tailscale Funnel](public-access.md).
 
 ## Settings (all in the settings file; steps 1 and 3 fill in the secrets)
 
@@ -102,8 +140,8 @@ their page) are the next phase.
 | `PA_STORAGE`, `PA_SHARED_STATE` | `database` |
 | `PA_ENVIRONMENT`, `PA_PREVIEW_DATABASE_HOST`, `PA_MAIN_DATABASE_HOSTS` | the database guard: only `127.0.0.1`, never your main database |
 | `PA_AUTH_MODE`, `PA_AUTH_ISSUERS`, `PA_GUEST_MODE` | guest sign-in only |
-| `PA_GUEST_TRUSTED_PROXIES` | `none` until a tunnel is set up and checked |
-| `PA_USAGE_*`, `PA_DEMO_*`, `PA_GUEST_*` | message and token limits; the template's values are the Docker demo's |
+| `PA_GUEST_TRUSTED_PROXIES` | `none` privately; `127.0.0.1` behind [Funnel](public-access.md) |
+| `PA_USAGE_*`, `PA_DEMO_*`, `PA_GUEST_*` | message and token limits |
 
 `run.py` itself sets `PA_WEB_DIR`, `PA_DEMO_ROOT` and CrewAI's folder.
 
@@ -123,7 +161,7 @@ their page) are the next phase.
 | Can't use the database / did not start | see `%USERPROFILE%\PersonalAgent\postgres.log`; is port 5433 free? |
 | The role has administrator rights / database not owned by the role | the settings point at another server; step 1 |
 | Port 8000 is already in use | stop the other copy |
-| The web page isn't built | step 0 |
+| The web page isn't built | the build command in step 0 |
 | The browser says the request wasn't sent by the app | use `http://localhost:8000`, not `127.0.0.1` |
 | Too many demo accounts | 3 new demos an hour from one computer: wait, or reuse the window |
 | The model's answer is an error | check the key, the model's availability and Groq's limits; try `--provider ollama` |

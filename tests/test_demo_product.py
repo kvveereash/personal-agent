@@ -52,6 +52,18 @@ def test_help_and_what_can_you_do_name_only_what_the_demo_has(demo):
     assert say(guest, "what can you do?") == help_text
 
 
+def test_a_guest_is_told_their_data_is_in_the_demo_account_not_a_hosted_storage(demo):
+    app, _ = demo
+    guest = start(app)
+    replies = [say(guest, "remember that I like window seats"), say(guest, "memory status")]
+    assert "Saved in your demo account." in replies[0] and "until the demo is removed" in replies[1]
+    replies += [t["text"] for chat in guest.get("/api/chat/history").json()["chats"] for t in chat
+                if t["role"] == "assistant"]
+    assert len(replies) > 2
+    for reply in replies:
+        assert "hosted storage" not in reply and "Download my data" not in reply, reply
+
+
 def test_every_example_in_the_help_is_carried_out(demo):
     app, _ = demo
     guest = start(app)

@@ -127,6 +127,29 @@ def test_ask_rejects_empty_result(monkeypatch):
         Assistant(SETTINGS.providers["ollama-local"], env=ENV).ask("hi")
 
 
+def test_an_agent_run_leaves_no_conversation_on_disk(monkeypatch, tmp_path):
+    from crewai.llms.base_llm import BaseLLM
+    from crewai.memory.storage.kickoff_task_outputs_storage import KickoffTaskOutputsSQLiteStorage
+
+    from personal_agent.agent import _kickoff
+
+    monkeypatch.setenv("CREWAI_STORAGE_DIR", str(tmp_path))
+
+    class Answers(BaseLLM):
+        def call(self, messages, *args, **kwargs):
+            return "Thought: done.\nFinal Answer: Noted."
+
+    def run(kickoff):
+        marker = "my-private-words"
+        inputs = {"recent_conversation": "(none)", "memory_context": marker, "request": "hello"}
+        kickoff(build_crew(Answers(model="fake-model"), tools=[]), inputs)
+        return marker in str(KickoffTaskOutputsSQLiteStorage().load())
+
+    assert run(lambda crew, inputs: crew.kickoff(inputs=inputs)), "CrewAI no longer records runs: check the stand-in"
+    KickoffTaskOutputsSQLiteStorage().delete_all()
+    assert not run(_kickoff)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(os.environ.get("RUN_LIVE") != "1", reason="set RUN_LIVE=1 to call local Ollama")
 def test_local_agent_end_to_end():

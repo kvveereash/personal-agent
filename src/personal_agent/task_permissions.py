@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from personal_agent.capabilities import BY_ID, Execution, Privacy
 from personal_agent.decomposition import Draft
+from personal_agent.planner import plan_tasks, structured_plan
 from personal_agent.task_store import (APPROVAL_SOURCES, StepSpec, Task, TaskStore, TaskStoreError,
                                        TransitionError)
 
@@ -118,6 +119,15 @@ _WRITES = {"todos.add": "adds one to-do", "tool.add_todo": "adds one to-do", "to
            "research.task": "saves the research"}
 
 
+def _planned_by_code(cap_id: str, arguments) -> bool:
+    """A daily plan whose every task has a duration is built by code (task_runners.run_plan): no model is asked."""
+    if cap_id != "plan.day":
+        return False
+    request = str((arguments or {}).get("text") or "")
+    tasks = plan_tasks(request)
+    return bool(tasks) and structured_plan(request, tasks) is not None
+
+
 def step_preview(spec, position: int, names: dict[str, str], model_is_local: bool) -> StepPreview:
     """One step's preview, from the registry and the stored step (spec: a task_store.Step)."""
     cap = BY_ID[spec.capability]
@@ -129,7 +139,8 @@ def step_preview(spec, position: int, names: dict[str, str], model_is_local: boo
     if web:
         external.append("sends the search words, never your own data, to the web search service and reads public "
                         "pages")
-    if cap.execution in (Execution.MODEL, Execution.RESEARCH) and not model_is_local:
+    if (cap.execution in (Execution.MODEL, Execution.RESEARCH) and not model_is_local
+            and not _planned_by_code(cap.id, spec.arguments)):
         external.append("the text of this step goes to the hosted model")
     confirm_note = {"none": "no confirmation: it changes nothing",
                     "task": "covered by your approval of this task",
@@ -140,7 +151,9 @@ def step_preview(spec, position: int, names: dict[str, str], model_is_local: boo
         effects = f"{writes} once you approve"
     else:
         effects = "none"
-    leaves = "; ".join(external) if external else "none (stays on this computer)"
+    # on the web app the reader's computer is not the one the work is done on
+    stays = "none (stays on this computer)" if model_is_local else "none (done by the app's own code)"
+    leaves = "; ".join(external) if external else stays
     return StepPreview(position, spec.ref_id or str(position), spec.description, spec.purpose or cap.description,
                        cap.id, cap.name, reads, writes, web, leaves, spec.confirm, confirm_note,
                        tuple(names.get(d, d) for d in spec.depends_on), effects, spec.expected or "")

@@ -220,7 +220,10 @@ def test_the_preview_shows_every_step_and_the_plans_fingerprint(world):
     assert preview["fingerprint"] == store(cfg, "alice").tasks().plan_fingerprint(task["id"])
     assert preview["needs_task_approval"] is True and preview["asks_separately"] == []
     assert [s["writes"] for s in preview["steps"]] == ["nothing", "nothing", "adds one to-do", "adds one to-do"]
-    assert all("the hosted model" in s["external"] for s in preview["steps"][:1])  # the plan step may use it
+    assert {s["external"] for s in preview["steps"]} == {"none (done by the app's own code)"}  # timed: no model
+    asking = create(client, MODEL_PLAN)["task"]
+    steps = client.get(f"/api/tasks/{asking['id']}/preview").json()["steps"]
+    assert "the hosted model" in steps[0]["external"]  # untimed: the plan step asks it
     assert "**Task:** plan my day" in preview["text"] and 'Reply "approve"' in preview["text"]
     assert client.get("/api/tasks/no-such-task/preview").status_code == 404
 

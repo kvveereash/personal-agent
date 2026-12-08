@@ -1,9 +1,133 @@
 # Personal Agent
 
-A local-first personal assistant built on CrewAI. It keeps your to-dos, notes and memories on your own
-computer, and it can research public web pages read-only. By default it runs entirely on a local model
-through [Ollama](https://ollama.com); free hosted models (Groq, OpenRouter `:free`) are optional, and
-paid providers are blocked.
+A personal assistant built on CrewAI: to-dos, notes, memory and multi-step tasks, with the everyday actions done
+by code and a model asked only when one is needed. It runs for free, and it comes in two forms:
+
+- **[The web app](#the-web-app)**: a React page and a FastAPI server with accounts, per-person limits and a
+  one-click temporary demo. This is the one to look at first.
+- **[The command-line assistant](#command-line-assistant)**: the original local-first app, on a local model through
+  [Ollama](https://ollama.com), with read-only web research.
+
+## The web app
+
+![A chat: the to-do list answered by code, then a short answer from the model, each labelled with how it was made](docs/images/chat.png)
+
+| | |
+|---|---|
+| ![The sign-in page with one Try Demo button](docs/images/sign-in.png) | ![The to-do page: add, tick off and delete](docs/images/todos.png) |
+| ![A task's plan waiting for approval, step by step](docs/images/tasks.png) | <img src="docs/images/mobile-chat.png" width="300" alt="The demo chat on a phone, with example messages"> |
+
+### What a visitor can do
+
+**Try Demo** opens a temporary account with made-up to-dos and notes. No sign-up.
+
+- **Chat.** To-do, note and memory requests ("add buy stamps to my list", "remember that I like window seats") and
+  plain arithmetic are done by code, at once. Other questions go to the model. Each reply says which of the two made
+  it. Deleting and forgetting ask first, and the model cannot answer that question.
+- **To-dos:** add, tick off and delete on the page or in the chat.
+- **Notes and memory:** written in the chat, browsed and searched on their pages.
+- **Tasks:** "plan my day: ..." makes a plan you read and approve before anything changes. Each step is then run and
+  checked by code against what was really stored.
+- **Usage:** what the account has used of its daily allowance.
+
+Not in the demo: web research (the command-line assistant has it), and downloading or deleting the account (it
+removes itself).
+
+### Demo limits
+
+Each demo lasts 2 hours, with 15 messages, 5 new tasks and 8 task runs a day, 50 to-dos and 2,000 characters a
+message. All demo visitors together get 50 model messages a day, so a busy day ends early. These are the shipped
+values ([deploy/native/demo.env.example](deploy/native/demo.env.example)).
+
+### Architecture
+
+```mermaid
+flowchart LR
+  B["Browser<br/>React"] -->|"localhost:8000"| A["FastAPI, one worker<br/>serves the page and the API"]
+  A --> C["Code handlers<br/>to-dos, notes, memory,<br/>calculator, tasks"]
+  A --> D[("PostgreSQL 16<br/>private instance<br/>127.0.0.1:5433")]
+  C --> D
+  A -->|"only when a model is needed"| G["Groq<br/>Qwen 3.8 27B"]
+```
+
+- **One process**, listening on `127.0.0.1` only. It is not reachable from outside unless you add a tunnel yourself.
+- **Accounts:** a signed, HttpOnly, SameSite session cookie. The server also supports Google sign-in; the demo uses
+  temporary accounts only.
+- **Isolation:** every stored row belongs to one account, and the owner comes from the session, never from the
+  request.
+- **Request checks:** only the app's own `Host` names, bodies up to 256 KB, a CSRF header and origin check on every
+  change, and a strict Content-Security-Policy (no third-party scripts, fonts or analytics).
+- **Database:** its own instance, password-only (SCRAM-SHA-256), with one role that cannot create databases or roles,
+  read server files or run programs.
+- **Limits:** counted per person, for all guests together and per minute, in the database. Refused when they cannot
+  be checked. The paid providers are blocked.
+
+More: [docs/react-fastapi-architecture.md](docs/react-fastapi-architecture.md).
+
+### Run it on Windows
+
+Needs Windows, Python 3.12, PostgreSQL 16 (its programs only; the demo makes its own private instance), Node.js to
+build the page, and a free Groq key or Ollama. No Docker, no WSL.
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -c constraints.txt -e ".[api,postgres]"
+```
+
+```powershell
+npm.cmd --prefix web ci
+```
+
+```powershell
+npm.cmd --prefix web run build
+```
+
+```powershell
+.\.venv\Scripts\python.exe deploy\native\run.py database
+```
+
+```powershell
+.\.venv\Scripts\python.exe deploy\native\run.py key
+```
+
+```powershell
+.\.venv\Scripts\python.exe deploy\native\run.py start
+```
+
+Then open <http://localhost:8000>. Details, settings and troubleshooting:
+[deploy/native/README.md](deploy/native/README.md). Before letting anyone else reach it:
+[deploy/native/restricted-account.md](deploy/native/restricted-account.md), then
+[deploy/native/public-access.md](deploy/native/public-access.md).
+
+### Privacy of the demo
+
+**Please do not type personal information into the demo.** It is a portfolio project on the author's own computer,
+not a service.
+
+- **Where your data is:** your chats, saved facts, notes, to-dos and tasks are stored in a database on the computer
+  running the demo, which its owner can read.
+- **What goes to the cloud:** when a model is needed, [Groq](https://groq.com) receives your message and what the
+  answer needs from your demo account: matching saved facts, recent messages, and any to-dos or notes the assistant
+  reads for it. Requests done by code send nothing at that moment, but their words can be part of a later question's
+  recent messages.
+- **What Groq keeps:** Groq says it does not retain inference data by default, but may keep inputs and outputs for up
+  to 30 days to troubleshoot failures or investigate abuse
+  ([Groq's data page](https://console.groq.com/docs/your-data), read 2026-12-08).
+- **When it is deleted:** the account and everything in it are removed a few minutes after its 2 hours end, or at the
+  next start if the app is off then. Signing out ends your access at once; the data goes at the same 2-hour mark.
+- **What remains:** daily counts of messages and tokens with no content, and for about an hour a keyed hash of your
+  network address, used to limit how many demos one visitor starts.
+- **Logs:** each request's method, route, status and time. No message text, no address, no identity.
+- **Cookies:** one, to keep you signed in. No analytics or advertising.
+
+## Command-line assistant
+
+The rest of this document is about the original app. It keeps your to-dos, notes and memories on your own computer,
+and it can research public web pages read-only. By default it runs entirely on a local model; free hosted models
+(Groq, OpenRouter `:free`) are optional, and paid providers are blocked.
 
 ## Requirements
 
@@ -249,6 +373,7 @@ message box (it goes back to **Local (private)** after each message), or in the 
 
 ### Public demo (staging, separate from this app)
 
+This is the earlier Streamlit demo; the web app described [above](#the-web-app) replaces it for new visitors.
 `demo/streamlit_app.py` is a separate entry point for a hosted demo on Streamlit Community Cloud, with the same
 page design as this app (`ui/page.py`, shared by both) and the same chat logic (`ChatSession`), on Groq
 (Qwen 3.8 27B) through the `GROQ_DEMO_API_KEY` secret only. The staging app runs the `demo-staging` branch, which
@@ -550,6 +675,10 @@ src/personal_agent/
   benchmark.py                 the opt-in model benchmark (python -m personal_agent benchmark)
   style.py                     the rule-based style check shared by the tests and the evaluation
   ui/                          optional web UI: app.py (Streamlit page), worker.py (chat thread), launch.py
+  api/                         the web app's FastAPI server: sign-in, guests, limits, chat, tasks
+  demo/                        the public demo's rules and made-up starting data
+web/                           the web app's React page (npm --prefix web test)
+deploy/native/                 run the web app on Windows
 tests/                         offline tests (and opt-in live tests)
 evals/                         live evaluation cases (cases.json) and how to run them
 benchmarks/                    benchmark cases (cases.json, synthetic) and how to run them

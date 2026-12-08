@@ -79,6 +79,15 @@ def test_the_research_preview_shows_the_web_and_what_leaves_the_computer(store, 
     assert "hosted model" in hosted.external  # the hosted app's model is not on this computer
 
 
+def test_a_hosted_plan_that_code_builds_is_not_said_to_reach_the_model(store, gate):
+    # every task has a duration, so run_plan builds the plan itself and asks no model
+    timed = gate.create(decompose("plan my day: gym 1h, groceries 30 minutes", PRIVATE))
+    steps = build_preview(store, timed.id, model_is_local=False).steps
+    assert {s.external for s in steps} == {"none (done by the app's own code)"}
+    untimed = gate.create(decompose("plan my day: gym, write the report", PRIVATE))
+    assert "hosted model" in build_preview(store, untimed.id, model_is_local=False).steps[0].external
+
+
 def test_a_read_only_task_needs_no_approval(store, gate):
     plan = validate([ProposedStep("list", "todos.list", {"action": "list"})], PRIVATE)
     from personal_agent.decomposition import Draft

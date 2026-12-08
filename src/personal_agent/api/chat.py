@@ -557,11 +557,11 @@ async def new_chat(user: AuthUser = Depends(current_user), chats: ChatHub = Depe
 
 
 @router.get("/history")
-def history(store=Depends(tenant_store)):
+def history(user: AuthUser = Depends(current_user), store=Depends(tenant_store)):
     from personal_agent.demo.session import earlier_chats
 
     try:
         turns = store.recent_turns(HISTORY_EXCHANGES)
     except Exception:
         raise ApiError(503, "data_unavailable", "Your saved chats can't be read right now.") from None
-    return {"chats": earlier_chats(turns, HISTORY_CHATS)}
+    return {"chats": earlier_chats(turns, HISTORY_CHATS, guest=is_guest(user))}
