@@ -19,10 +19,11 @@ import logging
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api_w2 import GOOGLE
+from test_api_w2 import GOOGLE, env_for
 from test_api_w3 import APP  # the app's own address: a request naming another host is refused
 from test_api_w4 import model  # noqa: F401  (a fixture the world needs)
 from test_w8b_revocation import cfg  # noqa: F401  (a config on SQLite, and on a fresh local PostgreSQL schema)
@@ -31,6 +32,7 @@ from test_w8c_task_leases import (GROCERIES, GYM, Clock, Stores, a_task, databas
 from test_w9_serving import make_app
 
 from personal_agent.api import create_app
+from personal_agent.api.config import ApiConfigError, load_config
 from personal_agent.api.deps import shared_database
 from personal_agent.api.tasks import TaskHub, _no_tasks_table
 from personal_agent.task_recovery import Recovery
@@ -378,6 +380,35 @@ def test_a_task_left_by_a_stopped_worker_is_recovered_at_startup_with_no_request
         assert wait_until(lambda: store(cfg_, "alice").tasks().get_task(task["id"]).status == "waiting", 15)
         assert app.state.task_hub._entries == {}  # nobody opened a task page: the sweep did it
     assert not app.state.task_hub._sweeper.is_alive()
+
+
+# --- how often it runs ---
+
+def test_the_sweep_period_is_a_minute_unless_pa_sweep_seconds_says_otherwise(tmp_path):
+    assert load_config(env_for(tmp_path)).sweep_s is None
+    assert create_app(load_config(env_for(tmp_path))).state.task_hub.SWEEP_S == TaskHub.SWEEP_S == 60.0
+    longer = create_app(load_config(env_for(tmp_path, PA_SWEEP_SECONDS="1800")))
+    assert longer.state.task_hub.SWEEP_S == 1800.0 and TaskHub.SWEEP_S == 60.0
+
+
+@pytest.mark.parametrize("value", ["0", "59", "3601", "-1800", "1800.5", "30m", "١٨٠٠"])
+def test_a_sweep_period_out_of_range_or_not_a_whole_number_stops_the_start(tmp_path, value):
+    with pytest.raises(ApiConfigError, match="PA_SWEEP_SECONDS"):
+        load_config(env_for(tmp_path, PA_SWEEP_SECONDS=value))
+
+
+def test_with_a_long_period_the_sweep_and_the_clean_up_run_once_at_start_and_then_wait(world, monkeypatch):
+    cfg_, identity, *_ = world
+    app = create_app(replace(cfg_, sweep_s=3600.0), identity=identity)
+    hub: TaskHub = app.state.task_hub
+    ran = []
+    monkeypatch.setattr(hub, "sweep", lambda **kwargs: ran.append("sweep"))
+    hub.housekeeping = lambda: ran.append("clean-up")
+    with TestClient(app, raise_server_exceptions=False):
+        assert wait_until(lambda: len(ran) >= 2, 5)
+        time.sleep(0.5)
+        assert ran == ["sweep", "clean-up"]
+    assert not hub._sweeper.is_alive()  # shutting down does not wait out the period
 
 
 # --- several workers starting together ---

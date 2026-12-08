@@ -42,6 +42,10 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 WEB_DIR_ENV = "PA_WEB_DIR"
 # W9: one structured log line per request (api/access_log.py): "on" (default) or "off"
 ACCESS_LOG_ENV = "PA_ACCESS_LOG"
+# How often the task sweep (and with it the removal of expired guests) runs, in seconds. Unset: every minute. A database
+# that sleeps when nobody asks it anything (Neon Free) needs a longer period, or the sweep alone keeps it awake.
+SWEEP_ENV = "PA_SWEEP_SECONDS"
+SWEEP_RANGE = (60, 3600)
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,7 @@ class ApiConfig:
     access_log: bool = True  # W9: one structured line per request (no query, no headers, no bodies, no identity)
     environment: str | None = None  # W9 stage 3: "preview" (the database guard passed), "local", or None (unspecified)
     guest: guests.GuestConfig | None = None  # the guest demo mode (api/guests.py), or None: off
+    sweep_s: float | None = None  # PA_SWEEP_SECONDS, or None: the task sweep's own period
 
     @property
     def local_model(self) -> bool:
@@ -179,7 +184,7 @@ def load_config(env: Mapping[str, str] | None = None) -> ApiConfig:
                      allowed_emails=allowed, shared_state=shared_state, web_dir=load_web_dir(env),
                      access_log=load_access_log(env), guest=guest, provider=provider,
                      model_name=provider.model if local else DEMO_MODEL_NAME,
-                     provider_name="Ollama" if local else "Groq")
+                     provider_name="Ollama" if local else "Groq", sweep_s=load_sweep(env))
 
 
 def refuse_local_state_in_worker_process(cfg: ApiConfig) -> None:
@@ -202,6 +207,16 @@ def load_access_log(env: Mapping[str, str]) -> bool:
     if value not in ("on", "off"):
         raise ApiConfigError(f"{ACCESS_LOG_ENV} must be on or off.")
     return value == "on"
+
+
+def load_sweep(env: Mapping[str, str]) -> float | None:
+    raw = (env.get(SWEEP_ENV) or "").strip()
+    if not raw:
+        return None
+    low, high = SWEEP_RANGE
+    if not (raw.isascii() and raw.isdigit()) or not low <= int(raw) <= high:
+        raise ApiConfigError(f"{SWEEP_ENV} must be a whole number of seconds from {low} to {high}.")
+    return float(raw)
 
 
 def load_web_dir(env: Mapping[str, str]) -> Path | None:

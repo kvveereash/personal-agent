@@ -206,6 +206,8 @@ class TaskHub:
     def __init__(self, cfg: ApiConfig, chats: api_chat.ChatHub, *, idle_s: float = IDLE_S,
                  max_services: int = MAX_SERVICES, clock=time.monotonic):
         self.cfg, self.chats, self.idle_s, self.max_services, self._clock = cfg, chats, idle_s, max_services, clock
+        if cfg.sweep_s is not None:
+            self.SWEEP_S = cfg.sweep_s
         self._entries: dict[str, Entry] = {}
         self._lock = threading.Lock()
         self._sweeper: threading.Thread | None = None
