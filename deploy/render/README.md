@@ -95,19 +95,23 @@ visitor typed into a header. `--workers 1` overrides Render's own worker count.
    worth loading the AI libraries at startup.
 4. Neon **Monitoring**: the compute should go idle within 5 minutes of the last use.
 
-## 5. Visitor addresses (do not skip, do not guess)
+## 5. Visitor addresses (checked on 2026-12-09)
 
-Until this is done, every visitor counts as one: three new demos an hour **for everybody together**. Render does not
-document its forwarded headers, so look first:
+The probe (`proxy_probe.py`, set as the Start Command for a few minutes) showed what reaches the app on Render:
 
-1. Set the Start Command to `python deploy/render/proxy_probe.py` and deploy.
-2. Open the address from two different networks (for example Wi-Fi and a phone's mobile data), and once with a forged
-   header (`curl.exe -H "X-Forwarded-For: 1.2.3.4" https://<name>.onrender.com/`). Each answer shows only that
-   caller's own addresses.
-3. Trust only the proxies seen between the forged part and the connection, in `PA_GUEST_TRUSTED_PROXIES`. The app takes
-   the **last** address in `X-Forwarded-For` that is not a trusted proxy, so anything a visitor typed stays ignored. If
-   the real address cannot be told apart reliably, keep `none` and decide the limits separately.
-4. Put the app's Start Command back.
+- The connection comes from `127.0.0.1` (a proxy on the instance), so a visitor's address is only in headers.
+- `X-Forwarded-For` arrives as `<anything the caller typed>,<the caller's real address>, <a Cloudflare address>, <a 10.x
+  address>`. Cloudflare and Render each add an entry on the right, and the Cloudflare address changes between requests.
+  `True-Client-IP` and `CF-Connecting-IP` carry the real address too; a request that forges the Cloudflare ones is
+  refused by Cloudflare itself (error 1000).
+- The app takes the **last** address in `X-Forwarded-For` that is not a trusted proxy. `PA_GUEST_TRUSTED_PROXIES` therefore
+  lists `127.0.0.0/8`, `10.0.0.0/8` and Cloudflare's published ranges (www.cloudflare.com/ips-v4 and ips-v6; they change
+  rarely: compare now and then). What a caller types sits to the left of the real address and is never reached.
+- A caller who reaches the app by another way gets no borrowed address; a chain without a real address counts as the
+  proxy itself (one shared bucket, never a free one). `tests/test_render_deploy.py` keeps these cases.
+
+To look again, set the Start Command to `python deploy/render/proxy_probe.py`, deploy, request the address (once with
+`curl.exe -H "X-Forwarded-For: 1.2.3.4" https://<name>.onrender.com/`), then put the app's Start Command back.
 
 ## Staying free
 

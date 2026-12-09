@@ -21,6 +21,7 @@ RENDER = REPO / "deploy" / "render"
 GUIDE = (RENDER / "README.md").read_text(encoding="utf-8")
 SECRETS = ("PA_SESSION_SECRET", "GROQ_DEMO_API_KEY", "PA_DATABASE_URL", "PA_PREVIEW_DATABASE_HOST")
 HOST = "ep-made-up-123456-pooler.ap-southeast-1.aws.neon.tech"
+ENV_EXAMPLE = RENDER / "render.env.example"
 
 
 def settings(path: Path) -> dict[str, str]:
@@ -45,7 +46,7 @@ def as_deployed(tmp_path, **changes) -> dict[str, str]:
 def test_the_app_accepts_the_settings_as_written(tmp_path):
     cfg = load_config(as_deployed(tmp_path))
     assert cfg.environment == "preview" and cfg.shared_state == "database" and cfg.oidc is None
-    assert cfg.guest.secure and cfg.guest.trusted_proxies == () and cfg.sweep_s == 1800.0
+    assert cfg.guest.secure and len(cfg.guest.trusted_proxies) > 2 and cfg.sweep_s == 1800.0
 
 
 def test_the_database_guard_still_refuses_another_host(tmp_path):
@@ -56,7 +57,7 @@ def test_the_database_guard_still_refuses_another_host(tmp_path):
 def test_limits_and_sign_in_are_the_native_demos(tmp_path):
     render, native = settings(RENDER / "render.env.example"), settings(REPO / "deploy/native/demo.env.example")
     shared = [name for name in native if re.match(r"PA_(GUEST|DEMO|USAGE|AUTH|STORAGE|SHARED|ENVIRONMENT)", name)
-              and name != "PA_PREVIEW_DATABASE_HOST"]
+              and name not in ("PA_PREVIEW_DATABASE_HOST", "PA_GUEST_TRUSTED_PROXIES")]
     assert len(shared) > 20
     assert {name: render.get(name) for name in shared} == {name: native[name] for name in shared}
 
@@ -105,3 +106,44 @@ def test_the_probe_shows_only_the_callers_addresses(monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# --- who is the visitor behind Render (checked on the live service, 2026-12-09) ---
+
+def _trusted():
+    from personal_agent.api import guests
+
+    line = next(x for x in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines() if x.startswith("PA_GUEST_TRUSTED_PROXIES="))
+    return guests.parse_proxies(line.split("=", 1)[1])
+
+
+def _scope(forwarded: str, peer: str = "127.0.0.1"):
+    return {"client": (peer, 5000), "headers": [(b"x-forwarded-for", forwarded.encode())]}
+
+
+def test_behind_render_the_visitor_is_the_address_cloudflare_saw_whatever_the_caller_typed():
+    from personal_agent.api.guests import visitor_group
+
+    trusted = _trusted()
+    # what the probe showed: the caller's own address, then a Cloudflare address, then Render's private address
+    assert visitor_group(_scope("203.0.113.7, 172.68.147.172, 10.29.62.5"), trusted) == "203.0.113.7"
+    # the same caller through another Cloudflare address is still one visitor
+    assert visitor_group(_scope("203.0.113.7, 104.22.66.160, 10.28.62.74"), trusted) == "203.0.113.7"
+    # a caller who types addresses of their own in front: Cloudflare and Render add theirs on the right
+    for typed in ("1.2.3.4", "1.2.3.4, 5.6.7.8", "10.0.0.1", "172.68.1.1, 127.0.0.1", ""):
+        chain = f"{typed}, 203.0.113.7, 172.68.147.172, 10.29.62.5" if typed else "203.0.113.7, 172.68.147.172, 10.29.62.5"
+        assert visitor_group(_scope(chain), trusted) == "203.0.113.7", typed
+    # two different callers are two visitors, an IPv6 caller counts by its /64
+    assert visitor_group(_scope("198.51.100.9, 172.68.147.172, 10.29.62.5"), trusted) == "198.51.100.9"
+    assert visitor_group(_scope("2001:db8:1:2:aaaa::1, 172.68.147.172, 10.29.62.5"), trusted) == "2001:db8:1:2::/64"
+
+
+def test_a_caller_who_reaches_the_app_without_render_gets_no_borrowed_address():
+    from personal_agent.api.guests import visitor_group
+
+    trusted = _trusted()
+    # not from the local proxy: the header is the caller's word and is ignored
+    assert visitor_group(_scope("1.2.3.4", peer="198.51.100.9"), trusted) == "198.51.100.9"
+    # a chain with no address of the caller's own counts as the proxy itself: one shared bucket, never a free one
+    assert visitor_group(_scope("172.68.147.172, 10.29.62.5"), trusted) == "127.0.0.1"
+    assert visitor_group({"client": ("127.0.0.1", 1), "headers": []}, trusted) == "127.0.0.1"
