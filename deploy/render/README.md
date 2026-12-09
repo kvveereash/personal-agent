@@ -50,7 +50,7 @@ reuse your local demo's key. Under **Settings > Limits**, note the limits of `qw
 
 | Field | Value |
 |---|---|
-| Name | `personal-agent-demo` (the address becomes `https://<name>.onrender.com`) |
+| Name | `personal-agent-demo` (the address becomes `https://<name>.onrender.com`; Render may add a random suffix, as in `personal-agent-1i23`) |
 | Language | Python 3 |
 | Branch | `hosted-parity` |
 | Region | Singapore |
@@ -91,8 +91,18 @@ visitor typed into a header. `--workers 1` overrides Render's own worker count.
 
 1. Open the address, press **Try Demo**, and walk the [smoke test](../native/README.md#step-5-smoke-test-in-the-browser-about-10-minutes-real-model).
 2. **Metrics**: memory while an answer and a task run must stay well under 512 MB.
-3. Leave it 20 minutes, then time the first page and the first message. Only if the first message is too slow is it
-   worth loading the AI libraries at startup.
+3. Leave it until Render has put it to sleep (15 idle minutes, the log shows `Shutting down`), then time the first page
+   and the first message. Measured on 2026-12-09 on the free instance (0.1 CPU, 512 MB):
+
+   | | Without `PA_WARMUP` | With `PA_WARMUP=on` |
+   |---|---|---|
+   | first page after sleep | about 30 s | about 30 s |
+   | AI libraries ready | on the first use: 30 s for history plus 48 s for a to-do command | about 55 s after start, in the background |
+   | a to-do, note or memory command | 0.1 to 0.2 s once loaded | the same; 5 s when sent within a minute of waking, 80 to 90 s after the first click if sent at once |
+   | a model answer (Groq) | about 5 s | about 5 s |
+
+   Memory: 337 to 349 MB at its peak, of 512 MB. The app logs `rss_mb`, `peak_mb` and `warmup_s` itself (Render's free plan
+   hides memory graphs). The page tells a visitor who has waited 15 s that the free server is starting.
 4. Neon **Monitoring**: the compute should go idle within 5 minutes of the last use.
 
 ## 5. Visitor addresses (checked on 2026-12-09)
