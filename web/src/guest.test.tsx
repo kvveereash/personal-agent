@@ -175,6 +175,35 @@ describe('the temporary demo', () => {
     }
   });
 
+  it('tells a guest waiting on the free cloud server that it may be starting up', async () => {
+    vi.useFakeTimers({shouldAdvanceTime: true});
+    try {
+      const slow: Handler = ({method, path}) => {
+        if (method !== 'POST' || path !== '/api/chat/messages') return undefined;
+        const body = new ReadableStream<Uint8Array>({start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: status\ndata: {"stage":"Thinking..."}\n\n'));
+        }});
+        return new Response(body, {headers: {'Content-Type': 'text/event-stream'}});
+      };
+      fakeApi(({path}) => (path === '/api/me' ? json(GUEST) : undefined), slow, signedIn);
+      renderApp('/chat');
+      await userEvent.type(await screen.findByRole('textbox'), 'hello{Enter}', {advanceTimers: vi.advanceTimersByTime});
+      expect(await screen.findByText('Thinking...')).toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(8000));
+      expect(screen.queryByText(/free server that sleeps/)).not.toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTimeAsync(10000));
+      expect(screen.getByText(/free server that sleeps.*still starting up/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says on the first page that the free server sleeps', async () => {
+    fakeApi(options(true), demo());
+    renderApp('/');
+    expect(await screen.findByText(/sleeps when nobody is using it, so the first reply/)).toBeInTheDocument();
+  });
+
   it('tells a guest on Groq that questions go to the cloud, never to this computer', async () => {
     fakeApi(({path}) => (path === '/api/me' ? json(GUEST) : undefined), signedIn);
     renderApp('/chat');

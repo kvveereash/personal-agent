@@ -46,6 +46,8 @@ ACCESS_LOG_ENV = "PA_ACCESS_LOG"
 # that sleeps when nobody asks it anything (Neon Free) needs a longer period, or the sweep alone keeps it awake.
 SWEEP_ENV = "PA_SWEEP_SECONDS"
 SWEEP_RANGE = (60, 3600)
+# "on": load the AI libraries on a background thread when the server starts (api/warmup.py). Default off.
+WARMUP_ENV = "PA_WARMUP"
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class ApiConfig:
     environment: str | None = None  # W9 stage 3: "preview" (the database guard passed), "local", or None (unspecified)
     guest: guests.GuestConfig | None = None  # the guest demo mode (api/guests.py), or None: off
     sweep_s: float | None = None  # PA_SWEEP_SECONDS, or None: the task sweep's own period
+    warmup: bool = False  # PA_WARMUP = on: import the AI libraries in the background after start
 
     @property
     def local_model(self) -> bool:
@@ -184,7 +187,8 @@ def load_config(env: Mapping[str, str] | None = None) -> ApiConfig:
                      allowed_emails=allowed, shared_state=shared_state, web_dir=load_web_dir(env),
                      access_log=load_access_log(env), guest=guest, provider=provider,
                      model_name=provider.model if local else DEMO_MODEL_NAME,
-                     provider_name="Ollama" if local else "Groq", sweep_s=load_sweep(env))
+                     provider_name="Ollama" if local else "Groq", sweep_s=load_sweep(env),
+                     warmup=load_warmup(env))
 
 
 def refuse_local_state_in_worker_process(cfg: ApiConfig) -> None:
@@ -206,6 +210,13 @@ def load_access_log(env: Mapping[str, str]) -> bool:
     value = (env.get(ACCESS_LOG_ENV) or "on").strip().lower()
     if value not in ("on", "off"):
         raise ApiConfigError(f"{ACCESS_LOG_ENV} must be on or off.")
+    return value == "on"
+
+
+def load_warmup(env: Mapping[str, str]) -> bool:
+    value = (env.get(WARMUP_ENV) or "off").strip().lower()
+    if value not in ("on", "off"):
+        raise ApiConfigError(f"{WARMUP_ENV} must be on or off.")
     return value == "on"
 
 

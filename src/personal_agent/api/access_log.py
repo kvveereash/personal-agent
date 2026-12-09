@@ -109,7 +109,8 @@ def emit(scope, original_path: str, status: int, ms: float, request_id: str | No
 
 
 LIFECYCLE_FIELDS = frozenset({"shared_state", "environment", "database_guard", "sweeper", "sweeper_stopped", "web",
-                              "pool_leases", "pool_connections_opened", "pool_wait_max_ms", "pool_wait_total_ms"})
+                              "pool_leases", "pool_connections_opened", "pool_wait_max_ms", "pool_wait_total_ms",
+                              "warmup_s", "rss_mb", "peak_mb"})
 
 
 def lifecycle(event: str, **fields) -> None:

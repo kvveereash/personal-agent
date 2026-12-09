@@ -15,7 +15,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from starlette.middleware.sessions import SessionMiddleware
 
-from personal_agent.api import access_log, account, chat, error_log, errors, guest_routes, oidc, session, tasks, web
+from personal_agent.api import (access_log, account, chat, error_log, errors, guest_routes, oidc, session, tasks, warmup,
+                                web)
 from personal_agent.api import config as config_module
 from personal_agent.api.config import ApiConfig, ApiConfigError, load_config
 from personal_agent.api.deps import IdentitySource, _connector, shared_database
@@ -40,13 +41,16 @@ async def _lifespan(app: FastAPI):
         access_log.lifecycle("startup", shared_state=cfg.shared_state, environment=cfg.environment or "unspecified",
                              database_guard="passed" if cfg.environment == "preview" else "not_applicable",
                              sweeper=app.state.task_hub.sweeping, web=cfg.web_dir is not None)
+    if cfg.warmup:  # the AI libraries load while the page is already being served (api/warmup.py)
+        warmup.start(logging_on=cfg.access_log)
     try:
         yield
     finally:
         app.state.task_hub.close()  # the sweep stops and is waited for; a task still running keeps its lease until it lapses
         app.state.chat_hub.close()  # every open chat's thread stops; replies already finished are saved
         if cfg.access_log:
-            access_log.lifecycle("shutdown", sweeper_stopped=not app.state.task_hub.sweeping, **_pool_totals(cfg))
+            access_log.lifecycle("shutdown", sweeper_stopped=not app.state.task_hub.sweeping, **_pool_totals(cfg),
+                                 **warmup.memory_mb())  # this process's memory now and at its peak (Linux only)
         undo_error_log()
 
 

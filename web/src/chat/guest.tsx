@@ -63,6 +63,7 @@ export function Shortcuts({onSend, onDraft, isDisabled}: {
 }
 
 const SLOW_AFTER_S = 5;
+const STARTING_AFTER_S = 15;
 
 /** The working line of a reply being written: the engine's own stage, how long so far and, once it is clearly the
  * model that is working, what to expect. */
@@ -87,6 +88,12 @@ export function Waiting({stage, since}: {stage: string; since: number}) {
             ? "The small model on the demo's own computer is working on it, often for 20 to 60 seconds."
             : 'The model on Groq is still working on it.'}{' '}
           Nothing is shown until the reply has been checked.
+        </Text>
+      )}
+      {!local && seconds >= STARTING_AFTER_S && (
+        <Text type="supporting" color="secondary">
+          This demo runs on a free server that sleeps when nobody is using it. If it was asleep it is still starting up,
+          and the first reply can take a minute or two. Later replies are quick.
         </Text>
       )}
     </VStack>

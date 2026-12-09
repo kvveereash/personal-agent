@@ -122,6 +122,12 @@ export default function LoginPage({reason}: {reason: SignedOutReason | null}) {
               {options.local_model ? "a model on the demo's own computer" : 'Groq in the cloud'}.
             </Text>
           )}
+          {options?.guest && !options.local_model && (
+            <Text type="supporting" color="secondary">
+              The demo runs on a free server that sleeps when nobody is using it, so the first reply after a quiet spell
+              can take a minute or two.
+            </Text>
+          )}
         </VStack>
       </Card>
     </Center>
